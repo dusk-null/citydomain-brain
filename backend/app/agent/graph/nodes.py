@@ -21,6 +21,7 @@ from app.application.layer_builder import build_layers
 from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
 from app.application.workspace import TaskWorkspace
 from app.core.exceptions import AppError, TaskCancelledError
+from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode, TaskStatus
 from app.domain.events import utc_now_iso
 from app.domain.task import ClarificationFieldModel, ClarificationState
@@ -413,8 +414,32 @@ class WorkflowNodes:
 
         self._enter(task_id, "NORMALIZING_DATA")
         ws.acquisition = outcome
-        region_geom = shape_from_geojson(region.geometry)
-        normalized = self.normalizer.normalize_all(outcome.datasets, region_geom, check_cancel=lambda: self._checkpoint(task_id))
+        # 阶段 13：空间数据标准化改由白名单 Skill `spatial.normalize`（Registry）执行；
+        # 内部仍调用同一 SpatialNormalizer.normalize_all（坐标统一/裁剪/几何有效性处理），输出重建为 UnifiedDataset。
+        raw_payload = {key: ds.model_dump(mode="json") for key, ds in outcome.datasets.items()}
+        skill_result = self.container.skills.execute(
+            "spatial.normalize",
+            {"regionId": region.regionId, "datasets": raw_payload},
+            container=self.container,
+            preconditions={},
+        )
+        if not skill_result.success or not isinstance(skill_result.output, dict):
+            error = skill_result.error or {}
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"空间标准化工具执行失败：{error.get('message', '未知错误')}",
+                {"skill": "spatial.normalize", "error": error},
+                status_code=422,
+            )
+        try:
+            normalized = {key: UnifiedDataset.model_validate(value) for key, value in skill_result.output["datasets"].items()}
+        except Exception as exc:  # noqa: BLE001
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"空间标准化工具输出无法解析为 UnifiedDataset：{type(exc).__name__}",
+                {"skill": "spatial.normalize"},
+                status_code=500,
+            ) from exc
         self._checkpoint(task_id)
         ws.datasets = normalized
         meta = [ds.metadata() for ds in normalized.values()]

@@ -46,7 +46,7 @@ def test_confirm_capability_plan_lists_registry_tool_plan_for_full_analysis(clie
     by_skill = {item["skill"]: item for item in steps}
     assert by_skill["task.create_analysis"]["execution"] == "conversation_planner"
     assert by_skill["task.create_analysis"]["invokedViaRegistry"] is True
-    registry_executed = {"environment.detect", "explanation.compose", "coverage.euclidean"}
+    registry_executed = {"spatial.normalize", "environment.detect", "explanation.compose", "coverage.euclidean"}
     for name in plan["delegatedSkills"]:
         if name in registry_executed:
             assert by_skill[name]["execution"] == "task_executor_registry" and by_skill[name]["invokedViaRegistry"] is True
@@ -54,7 +54,7 @@ def test_confirm_capability_plan_lists_registry_tool_plan_for_full_analysis(clie
             assert by_skill[name]["execution"] == "task_executor_equivalent" and by_skill[name]["invokedViaRegistry"] is False
     assert len(plan["delegatedSkills"]) == 10 and plan["skippedSkills"] == []
     assert "尚未逐节点通过 SkillRegistry 调用" in plan["toolPlanNote"]
-    assert "environment.detect、explanation.compose 与 coverage.euclidean 由 TaskExecutor 节点" in plan["toolPlanNote"]
+    assert "spatial.normalize、environment.detect、coverage.euclidean 与 explanation.compose 由 TaskExecutor 节点" in plan["toolPlanNote"]
     task = confirmed["taskCreated"]
     assert task is not None and wait_task(client, task["taskId"])["status"] == "COMPLETED"
 
