@@ -1,0 +1,33 @@
+# Python / backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/data/osm/*.osm.pbf
+backend/data/osm/*.pbf
+backend/data/cache/
+backend/data/tmp/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+frontend/.vite/
+frontend/coverage/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 日志与临时产物
+*.log
+e2e-failure.png
+real-view-failure.png

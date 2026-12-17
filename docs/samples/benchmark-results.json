@@ -1,0 +1,135 @@
+{
+  "generatedAt": "2026-12-17T04:38:15Z",
+  "environment": "Windows 11 x64 / Python 3.14.10 / deterministic synthetic grid, threshold 500m, k=3, uniform demand proxy, 2 facilities per km², no road layer (roadAccessibility unavailable)",
+  "results": [
+    {
+      "label": "small",
+      "description": "约 4 km² 小区块（约 2 km 见方）",
+      "areaSquareKilometers": 4.014,
+      "facilityCount": 8,
+      "thresholdMeters": 500.0,
+      "k": 3,
+      "timingsMs": {
+        "coverageAnalysis": 1.47,
+        "demandGrid": 2.44,
+        "candidateGenerationAndScoring": 26.39,
+        "mclpOptimization": 789.05,
+        "totalMeasuredCore": 823.4
+      },
+      "steps": {
+        "coverage": {
+          "areaCoverageRatio": 0.749502,
+          "coveredAreaKm2": 3.008
+        },
+        "demandGrid": {
+          "pointCount": 64,
+          "spacingMeters": 250.0
+        },
+        "candidates": {
+          "candidateCount": 80,
+          "unavailableDimensions": [
+            "roadAccessibility"
+          ],
+          "weightsApplied": {
+            "demandDensity": 0.5625,
+            "coverageGap": 0.4375
+          }
+        },
+        "optimization": {
+          "status": "OPTIMAL",
+          "objectiveValue": 15.0,
+          "selectedCount": 3,
+          "solveTimeMs": 5.96,
+          "gap": null
+        }
+      },
+      "peakTracedMemoryMB": 33.21
+    },
+    {
+      "label": "medium",
+      "description": "约 64 km² 中型区块（约 8 km 见方）",
+      "areaSquareKilometers": 64.221,
+      "facilityCount": 128,
+      "thresholdMeters": 500.0,
+      "k": 3,
+      "timingsMs": {
+        "coverageAnalysis": 13.04,
+        "demandGrid": 30.93,
+        "candidateGenerationAndScoring": 34.41,
+        "mclpOptimization": 1252.51,
+        "totalMeasuredCore": 1389.18
+      },
+      "steps": {
+        "coverage": {
+          "areaCoverageRatio": 0.777893,
+          "coveredAreaKm2": 49.957
+        },
+        "demandGrid": {
+          "pointCount": 1030,
+          "spacingMeters": 250.0
+        },
+        "candidates": {
+          "candidateCount": 76,
+          "unavailableDimensions": [
+            "roadAccessibility"
+          ],
+          "weightsApplied": {
+            "demandDensity": 0.5625,
+            "coverageGap": 0.4375
+          }
+        },
+        "optimization": {
+          "status": "OPTIMAL",
+          "objectiveValue": 37.0,
+          "selectedCount": 3,
+          "solveTimeMs": 1242.67,
+          "gap": null
+        }
+      },
+      "peakTracedMemoryMB": 5.62
+    },
+    {
+      "label": "large",
+      "description": "约 256 km² 大型区块（约 16 km 见方）",
+      "areaSquareKilometers": 256.884,
+      "facilityCount": 514,
+      "thresholdMeters": 500.0,
+      "k": 3,
+      "timingsMs": {
+        "coverageAnalysis": 57.8,
+        "demandGrid": 51.08,
+        "candidateGenerationAndScoring": 94.19,
+        "mclpOptimization": 10.26,
+        "totalMeasuredCore": 408.74
+      },
+      "steps": {
+        "coverage": {
+          "areaCoverageRatio": 0.791315,
+          "coveredAreaKm2": 203.276
+        },
+        "demandGrid": {
+          "pointCount": 1733,
+          "spacingMeters": 385.33
+        },
+        "candidates": {
+          "candidateCount": 66,
+          "unavailableDimensions": [
+            "roadAccessibility"
+          ],
+          "weightsApplied": {
+            "demandDensity": 0.5625,
+            "coverageGap": 0.4375
+          }
+        },
+        "optimization": {
+          "status": "OPTIMAL",
+          "objectiveValue": 17.0,
+          "selectedCount": 3,
+          "solveTimeMs": 2.72,
+          "gap": null
+        }
+      },
+      "peakTracedMemoryMB": 34.79
+    }
+  ]
+}

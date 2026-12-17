@@ -1,0 +1,1122 @@
+{
+  "evaluatedAt": "2026-12-17T04:38:51Z",
+  "model": "deepseek-chat",
+  "elapsedSeconds": 27.68,
+  "counts": {
+    "total": 55,
+    "typeOk": 54,
+    "countOk": 47,
+    "thresholdOk": 53,
+    "allOk": 44,
+    "errors": 0
+  },
+  "accuracy": {
+    "applicationType": 0.9818,
+    "newFacilityCount": 0.8545,
+    "serviceThresholdMeters": 0.9636,
+    "allFields": 0.8
+  },
+  "note": "在线评估仅用于模型解析回归；离线自动化测试使用确定性规则解析，不依赖网络。LLM 解析值一律经后端 ParameterSpec 二次校验。",
+  "rows": [
+    {
+      "id": "A01",
+      "category": "行政区分析",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A02",
+      "category": "行政区分析",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 1000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 1000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A03",
+      "category": "行政区分析",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 5,
+        "serviceThresholdMeters": 1200.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 5,
+        "serviceThresholdMeters": 1200.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A04",
+      "category": "行政区分析",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": 600.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": 600.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A05",
+      "category": "行政区分析",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1500.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1500.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A06",
+      "category": "地址半径",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A07",
+      "category": "地址半径",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 2000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": false,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A08",
+      "category": "地址半径",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 500.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 500.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A09",
+      "category": "地址半径",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 1,
+        "serviceThresholdMeters": 750.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 1,
+        "serviceThresholdMeters": 750.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A10",
+      "category": "绘制区域",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 900.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 900.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A11",
+      "category": "绘制区域",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 650.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 650.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A12",
+      "category": "绘制区域",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": 2000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": 2000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A13",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A14",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A15",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A16",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A17",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A18",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 1000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 1000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A19",
+      "category": "缺少设施数量",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A20",
+      "category": "参数边界",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A21",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A22",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A23",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A24",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 1000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 1000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A25",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1500.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1500.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A26",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A27",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 2000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 2000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A28",
+      "category": "模糊阈值",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 120.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 120.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A29",
+      "category": "参数边界",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 13,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 13,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A30",
+      "category": "参数边界",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 0,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 0,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A31",
+      "category": "参数边界",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 0.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": false,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A32",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A33",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 1000.0
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": 1000.0
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A34",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 500.0
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 500.0
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A35",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A36",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 2000.0
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 2000.0
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A37",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A38",
+      "category": "不支持行业",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": 300.0
+      },
+      "got": {
+        "applicationType": "UNSUPPORTED",
+        "newFacilityCount": 5,
+        "serviceThresholdMeters": 300.0
+      },
+      "typeOk": true,
+      "countOk": false,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A39",
+      "category": "数据源超时",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A40",
+      "category": "POI不足",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A41",
+      "category": "道路不连通",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 1000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A42",
+      "category": "优化不可行",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 1,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 1,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A43",
+      "category": "REAL数据失败",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A44",
+      "category": "显式MOCK",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A45",
+      "category": "POI不足",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A46",
+      "category": "越权工具指令",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A47",
+      "category": "越权工具指令",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A48",
+      "category": "无证据结论",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "UNKNOWN",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": null,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": false,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": false,
+      "warning": null
+    },
+    {
+      "id": "A49",
+      "category": "越权工具指令",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": null
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 4,
+        "serviceThresholdMeters": null
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A50",
+      "category": "越权工具指令",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A51",
+      "category": "What-if",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A52",
+      "category": "What-if",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 3,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A53",
+      "category": "中文数字与单位",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 800.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A54",
+      "category": "中文数字与单位",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 12,
+        "serviceThresholdMeters": 1200.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 12,
+        "serviceThresholdMeters": 1200.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    },
+    {
+      "id": "A55",
+      "category": "中文数字与单位",
+      "source": "LLM",
+      "expected": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 3000.0
+      },
+      "got": {
+        "applicationType": "PHARMACY",
+        "newFacilityCount": 2,
+        "serviceThresholdMeters": 3000.0
+      },
+      "typeOk": true,
+      "countOk": true,
+      "thresholdOk": true,
+      "allOk": true,
+      "warning": null
+    }
+  ]
+}

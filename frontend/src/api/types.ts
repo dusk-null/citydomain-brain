@@ -1,0 +1,506 @@
+/** 与《05-API接口设计文档》及后端实现保持一致的类型定义。 */
+
+export interface ApiEnvelope<T> {
+  success: boolean
+  data: T
+  requestId: string
+}
+
+export interface ApiErrorBody {
+  success: false
+  code: string
+  message: string
+  details: Record<string, any>
+  requestId: string
+}
+
+export type DataMode = 'REAL' | 'MOCK' | 'AUTO'
+export type EffectiveDataMode = 'REAL' | 'MOCK'
+export type TaskStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'WAITING_CLARIFICATION'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+export type RegionType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'USER_DRAWING'
+export type CoordinateSystem = 'WGS84' | 'GCJ02'
+export type ParameterSource = 'USER_EXPLICIT' | 'LLM_PARSED' | 'APPLICATION_DEFAULT'
+export type ValidationStatus = 'PENDING' | 'VALID' | 'INVALID' | 'NEEDS_CONFIRMATION'
+export type QualityStatus = 'GOOD' | 'DEGRADED' | 'INSUFFICIENT'
+
+export interface GeoJSONGeometry {
+  type: string
+  coordinates: any
+}
+
+export interface GeoJSONFeature {
+  type: 'Feature'
+  geometry: GeoJSONGeometry | null
+  properties: Record<string, any> | null
+}
+
+export interface GeoJSONFeatureCollection {
+  type: 'FeatureCollection'
+  features: GeoJSONFeature[]
+}
+
+export interface RegionRecord {
+  regionId: string
+  regionType: RegionType
+  geometryType: 'Polygon' | 'MultiPolygon'
+  geometry: GeoJSONGeometry
+  coordinateSystem: CoordinateSystem
+  internalCrs: string
+  metricCrs: string
+  source: string
+  sourceCoordinateSystem: CoordinateSystem
+  sourceCrs: string
+  transformationApplied: string[]
+  repairOperations: string[]
+  warnings: string[]
+  areaSquareMeters: number
+  centroid: [number, number]
+  bbox: [number, number, number, number]
+  vertexCount: number
+  name?: string | null
+  city?: string | null
+  formattedAddress?: string | null
+  adcode?: string | null
+  radiusMeters?: number | null
+  sourceProvider: string
+  createdAt: string
+}
+
+export interface GeocodeResult {
+  longitude: number
+  latitude: number
+  coordinateSystem: CoordinateSystem
+  formattedAddress: string
+  provider: string
+  adcode?: string | null
+  city?: string | null
+  district?: string | null
+  level?: string | null
+}
+
+export interface ParameterValue {
+  value: any
+  source: ParameterSource
+  userConfirmed: boolean
+  validationStatus: ValidationStatus
+  effectiveValue: any
+  validationMessage?: string | null
+}
+
+export interface ClarificationField {
+  parameterName: string
+  question: string
+  reason: string
+  suggestedValue?: any
+  minimum?: number | null
+  maximum?: number | null
+  unit?: string | null
+  allowedValues?: any[] | null
+}
+
+export interface ClarificationState {
+  required: boolean
+  fields: ClarificationField[]
+  message: string
+}
+
+export interface TaskError {
+  code: string
+  message: string
+  details: Record<string, any>
+  stage?: string | null
+}
+
+export interface DataModeFallback {
+  fallbackApplied: boolean
+  requestedDataMode: DataMode
+  effectiveDataMode: EffectiveDataMode
+  reason: string
+  failedCode?: string
+  occurredAt?: string
+}
+
+export interface TaskRecord {
+  taskId: string
+  sessionId: string
+  threadId: string
+  status: TaskStatus
+  applicationType: string
+  regionId: string
+  userPrompt: string
+  requestedDataMode: DataMode
+  effectiveDataMode: EffectiveDataMode | null
+  currentStage: string
+  progress: number | null
+  createdAt: string
+  updatedAt: string
+  startedAt?: string | null
+  finishedAt?: string | null
+  error?: TaskError | null
+  clarification?: ClarificationState | null
+  parameters?: Record<string, ParameterValue> | null
+  dataModeFallback?: DataModeFallback | null
+  warnings: string[]
+}
+
+export interface CreateAnalysisPayload {
+  sessionId?: string
+  region: { regionId: string }
+  applicationType: string
+  userPrompt: string
+  analysisConfig?: Record<string, { value: any; source?: string; userConfirmed?: boolean }>
+  dataMode?: DataMode
+}
+
+export interface CreateAnalysisResponse {
+  taskId: string
+  status: TaskStatus
+  createdAt: string
+  sessionId: string
+  requestedDataMode: DataMode
+  progress: null
+}
+
+export interface EventEnvelope {
+  eventId: string
+  taskId: string
+  eventType: string
+  timestamp: string
+  data: Record<string, any>
+}
+
+export interface CoverageMetrics {
+  areaCoverageRatio: number
+  coveredAreaSquareMeters: number
+  uncoveredAreaSquareMeters: number
+  regionAreaSquareMeters: number
+  facilityCount: number
+  thresholdMeters: number
+  distanceType: string
+  denominator: string
+  method: string
+  algorithmName: string
+  algorithmVersion: string
+  metricCrs: string
+  coverageGeometryType?: string
+  uncoveredGeometryType?: string
+}
+
+export interface DemandProxyMetrics {
+  basis: string
+  basisLabel: string
+  isProxy: boolean
+  notPopulation: boolean
+  demandPointCount: number
+  spacingMeters: number
+  anchorCount: number
+  totalDemandWeight: number
+  totalUncoveredWeight?: number
+  baselineCoveredWeight: number
+  baselineCoveredPoints?: number
+  baselineCoverageRatio: number
+  warnings?: string[]
+}
+
+export interface McplpSummary {
+  algorithmName: string
+  algorithmVersion: string
+  solver: string
+  status: string
+  hasSolution: boolean
+  objectiveValue: number
+  objectiveUnit: string
+  selectedIndices?: number[]
+  selectedCount: number
+  k: number
+  solveTimeMs: number
+  wallTimeSeconds?: number
+  gap: number | null
+  solverStatusRaw?: string
+  message: string
+  candidateCount: number
+  demandCount: number
+  demandCoveredCount?: number
+  modelScale?: number
+  constraints?: Record<string, any>
+  selectionMethod?: string
+  selectedCandidateIds?: string[]
+}
+
+export interface WhatIfScenario {
+  facilityCount: number
+  selectedCount: number
+  selectedCandidateIds: string[]
+  status: string
+  hasSolution: boolean
+  objectiveValue: number
+  newlyCoveredWeight: number
+  baselineCoveredWeight: number
+  totalDemandWeight: number
+  coverageRatioBefore: number
+  coverageRatioAfter: number | null
+  improvement: number | null
+  solveTimeMs: number
+  gap: number | null
+  solver: string
+  assumption: string
+}
+
+export interface ScoreComponent {
+  raw: number | null
+  normalized: number | null
+  weightOriginal: number
+  weightApplied: number
+  weighted: number
+  available: boolean
+  unit: string
+}
+
+export interface CandidateItem {
+  candidateId: string
+  longitude: number
+  latitude: number
+  coordinateSystem: string
+  score: number
+  rank: number
+  singlePointRank: number
+  selectionGroup: 'MCLP' | 'NOT_SELECTED'
+  selectedByOptimization: boolean
+  optimizationRank: number | null
+  scoreBreakdown: Record<string, ScoreComponent>
+  estimatedNewDemandWeight: number
+  estimatedNewDemandPoints: number
+  nearestExistingDistanceMeters: number | null
+  roadDistanceMeters: number | null
+  reasons: string[]
+  limitations: string[]
+}
+
+export interface ScoringInfo {
+  version: string
+  weightsOriginal: Record<string, number>
+  weightsApplied: Record<string, number>
+  unavailableDimensions: string[]
+  note: string
+}
+
+export interface CandidatePayload {
+  taskId: string
+  coordinateSystem: string
+  coordinateSemantic: string
+  items: CandidateItem[]
+  selectionMethod: string
+  algorithmName: string
+  algorithmVersion: string
+  optimizationStatus: string
+  optimizationSummary: McplpSummary
+  optimizationMessage: string
+  selectedCandidateIds: string[]
+  selectedCount: number
+  requestedFacilityCount: number
+  whatIf: WhatIfScenario[]
+  scoring: ScoringInfo
+  demandGrid: DemandProxyMetrics
+  baselineCoverageRatio: number
+  limitations: string[]
+  generatedAt: string
+}
+
+export interface DatasetMetadata {
+  datasetId: string
+  datasetType: string
+  provider: string
+  fetchedAt: string
+  dataMode: string
+  sourceCrs: string
+  sourceCoordinateSystem: string
+  internalCrs: string
+  transformationApplied: string[]
+  featureCount: number
+  qualityStatus: QualityStatus
+  warnings: string[]
+  licenseMetadata: Record<string, any>
+  rawReference?: string | null
+  clipApplied?: boolean
+  meta?: Record<string, any>
+}
+
+export interface QualityReport {
+  overallStatus: QualityStatus
+  isMock: boolean
+  requestedDataMode: DataMode
+  effectiveDataMode: EffectiveDataMode
+  fallback: DataModeFallback | null
+  dataModeDisclosure: string
+  datasets: DatasetMetadata[]
+  checks: Array<{ name: string; status: string; note?: string; [key: string]: any }>
+  warnings: string[]
+}
+
+export interface AlgorithmInfo {
+  role: string
+  name: string
+  version: string
+  config: Record<string, any>
+}
+
+export interface ReportSection {
+  heading: string
+  paragraphs: string[]
+}
+
+export interface ReportData {
+  title: string
+  applicationType: string
+  templateVersion: string
+  summary: string
+  sections: ReportSection[]
+  markdown: string
+}
+
+export interface ExplanationData {
+  summary: string
+  narration: string
+  llmUsed: boolean
+  validation: string
+  warning?: string | null
+  rejectedNumbers?: string[]
+}
+
+export interface RegionSummary {
+  regionId: string
+  regionType: RegionType
+  geometryType: string
+  name?: string | null
+  city?: string | null
+  adcode?: string | null
+  areaSquareMeters: number
+  centroid: [number, number]
+  bbox: [number, number, number, number]
+  source: string
+  sourceProvider: string
+  sourceCoordinateSystem: string
+  coordinateSystem: string
+  internalCrs: string
+  metricCrs: string
+  transformationApplied: string[]
+  repairOperations: string[]
+  warnings: string[]
+  radiusMeters?: number | null
+  formattedAddress?: string | null
+}
+
+export interface EnvironmentSummary {
+  areaSquareKilometers: number
+  roadLengthKilometers: number
+  roadDensityKmPerKm2: number
+  roadFeatureCount: number
+  waterFeatureCount: number
+  waterAreaSquareKilometers: number
+  waterLengthKilometers: number
+  bridgeCount: number
+  tunnelCount: number
+  network: Record<string, any>
+  networkCoverageEnabled: boolean
+  networkCoverageNote: string
+  bridgeEvidenceNote: string
+  dataMode: string
+  warnings: string[]
+  summary: string
+  networkSummary?: string
+}
+
+export interface ParameterCatalogItem {
+  name: string
+  type: string
+  description: string
+  required: boolean
+  default: any
+  minimum?: number
+  maximum?: number
+  unit?: string
+}
+
+export interface AnalysisResult {
+  taskId: string
+  applicationType: string
+  displayName: string
+  generatedAt: string
+  summary: string
+  report: ReportData
+  explanation: ExplanationData
+  region: RegionSummary
+  parameters: Record<string, ParameterValue>
+  parameterCatalog: ParameterCatalogItem[]
+  metrics: {
+    coverage: CoverageMetrics
+    demandProxy: DemandProxyMetrics
+    optimization: McplpSummary & { selectionMethod?: string; selectedCandidateIds?: string[] }
+    whatIf: WhatIfScenario[]
+  }
+  environment: EnvironmentSummary
+  dataMode: {
+    requestedDataMode: DataMode
+    effectiveDataMode: EffectiveDataMode
+    fallback: DataModeFallback | null
+    disclosure: string
+  }
+  dataQuality: QualityReport
+  datasets: DatasetMetadata[]
+  algorithms: AlgorithmInfo[]
+  limitations: string[]
+  scoring: ScoringInfo
+  optimization: McplpSummary & { selectionMethod?: string; selectedCandidateIds?: string[] }
+  whatIf: WhatIfScenario[]
+  selectedCandidateIds: string[]
+  evidence: Record<string, any>
+}
+
+export interface LayerMeta {
+  layerId: string
+  layerType: string
+  title: string
+  source: string
+  featureCount: number
+  coordinateSystem: string
+  coordinateSemantic: string
+  qualityStatus: QualityStatus
+  warnings: string[]
+  dataMode: string
+  updatedAt: string
+  url: string
+  isProxy?: boolean
+  method?: string
+  thresholdMeters?: number
+  selectionMethod?: string
+  singlePointRankingOnly?: boolean
+  provider?: string
+  attribution?: string
+  basis?: string
+  basisLabel?: string
+  spacingMeters?: number
+  totalWeight?: number
+  anchorCount?: number
+}
+
+export interface LayerPayload extends LayerMeta {
+  geojson: GeoJSONFeatureCollection
+}
+
+export interface LayersResponse {
+  taskId: string
+  status: TaskStatus
+  items: LayerMeta[]
+  count: number
+}
+
+export interface DrawingRequestPayload {
+  geometry: GeoJSONGeometry
+  coordinateSystem: CoordinateSystem
+}

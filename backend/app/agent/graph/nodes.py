@@ -1,0 +1,1170 @@
+"""LangGraph 工作流节点实现。
+
+每个节点：进入时记录 currentStage 并检查协作式取消标志；只调用注册能力对应的
+Application/Domain 服务；返回可序列化的部分 State 更新；重对象保存在 workspace。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import numpy as np
+from pyproj import Transformer
+from shapely.geometry import shape
+from shapely.ops import unary_union
+
+from app.agent.graph.state import AnalysisState
+from app.agent.registry.capabilities import build_default_registry
+from app.application.layer_builder import build_layers
+from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
+from app.application.workspace import TaskWorkspace
+from app.core.exceptions import AppError, TaskCancelledError
+from app.domain.enums import DataMode, TaskStatus
+from app.domain.events import utc_now_iso
+from app.domain.task import ClarificationFieldModel, ClarificationState
+from app.spatial.candidates.generator import generate_candidates
+from app.spatial.coordinate.projection import project_to_metric
+from app.spatial.coverage.euclidean import (
+    ALGORITHM_NAME as COVERAGE_ALGORITHM,
+)
+from app.spatial.coverage.euclidean import (
+    ALGORITHM_VERSION as COVERAGE_VERSION,
+)
+from app.spatial.coverage.euclidean import (
+    analyze_euclidean_coverage,
+)
+from app.spatial.demand.proxy import generate_demand_grid
+from app.spatial.environment.analyzer import analyze_environment
+from app.spatial.geometry.validator import shape_from_geojson
+from app.spatial.optimization.mclp import (
+    ALGORITHM_NAME as MCLP_NAME,
+)
+from app.spatial.optimization.mclp import (
+    ALGORITHM_VERSION as MCLP_VERSION,
+)
+from app.spatial.optimization.mclp import (
+    solve_mclp,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _merge_warnings(existing: list[str] | None, *others: Any) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for source in [existing or [], *others]:
+        if not source:
+            continue
+        items = [source] if isinstance(source, str) else list(source)
+        for item in items:
+            if not item:
+                continue
+            text = str(item)
+            if text not in seen:
+                seen.add(text)
+                out.append(text)
+    return out
+
+
+def _dataset_points(dataset: Any) -> list[tuple[float, float]]:
+    if dataset is None:
+        return []
+    points: list[tuple[float, float]] = []
+    for feature in (dataset.geojson or {}).get("features", []):
+        geom = feature.get("geometry") or {}
+        if geom.get("type") != "Point":
+            continue
+        coords = geom.get("coordinates") or []
+        if len(coords) >= 2:
+            points.append((float(coords[0]), float(coords[1])))
+    return points
+
+
+def _union_metric(dataset: Any, epsg: int) -> Any:
+    if dataset is None or not dataset.geojson:
+        return None
+    geoms = []
+    for feature in dataset.geojson.get("features", []):
+        geom_dict = feature.get("geometry")
+        if not geom_dict:
+            continue
+        try:
+            g = shape(geom_dict)
+            if g.is_empty:
+                continue
+            g_metric, _ = project_to_metric(g, epsg)
+            if not g_metric.is_empty and g_metric.is_valid:
+                geoms.append(g_metric)
+        except Exception:  # noqa: BLE001
+            continue
+    if not geoms:
+        return None
+    try:
+        return unary_union(geoms)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _to_metric_points(points: list[tuple[float, float]], epsg: int) -> np.ndarray:
+    if not points:
+        return np.empty((0, 2), dtype=float)
+    tr = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
+    rows = []
+    for lng, lat in points:
+        x, y = tr.transform(lng, lat)
+        rows.append((x, y))
+    return np.array(rows, dtype=float)
+
+
+class WorkflowNodes:
+    def __init__(self, container: Any) -> None:
+        self.container = container
+        self.store = container.store
+        self.publisher = container.publisher
+        self.applications = container.applications
+        self.parser = container.parser
+        self.explainer = container.explainer
+        self.map_data = container.map_data
+        self.normalizer = container.normalizer
+        self.capabilities = container.capabilities
+
+    # --------------------------------------------------------------- helpers
+    def _ws(self, task_id: str) -> TaskWorkspace:
+        return self.container.get_workspace(task_id)
+
+    def _checkpoint(self, task_id: str) -> None:
+        if self.store.is_cancel_requested(task_id):
+            raise TaskCancelledError("任务已取消：在安全检查点停止执行")
+
+    def _enter(self, task_id: str, stage: str) -> None:
+        try:
+            self.store.update_task(
+                task_id,
+                lambda t: setattr(t, "currentStage", stage) if t.status == TaskStatus.RUNNING else None,
+            )
+        except KeyError as exc:
+            raise TaskCancelledError("任务记录不存在（可能已取消并清理）") from exc
+        self._checkpoint(task_id)
+
+    def _require(self, name: str, context: dict[str, Any]) -> None:
+        result = self.capabilities.check(name, context)
+        if not result["satisfied"]:
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"能力 {name} 的执行前置条件不满足：缺少 {result['missing'] or result.get('disabledReason')}",
+                {"capability": result},
+                status_code=422,
+            )
+
+    # =========================================================== workflow nodes
+    def parse_intent(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "PARSING_INTENT")
+        outcome = self.parser.parse(state.get("user_prompt", ""), state.get("application_type", "PHARMACY"))
+        parsed = outcome.parsed
+        if parsed.applicationType == "UNSUPPORTED":
+            raise AppError(
+                "UNSUPPORTED_APPLICATION",
+                parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景",
+                {"applicationType": "UNSUPPORTED", "requestedApplicationType": state.get("application_type")},
+                status_code=422,
+            )
+        warnings = list(state.get("warnings", []))
+        if outcome.warning:
+            warnings.append(outcome.warning)
+        parsed_intent = {
+            "applicationType": "PHARMACY",
+            "goal": parsed.goal,
+            "confidence": float(parsed.confidence),
+            "source": outcome.source,
+            "extracted": {
+                "newFacilityCount": parsed.newFacilityCount,
+                "serviceThresholdMeters": parsed.serviceThresholdMeters,
+            },
+        }
+        self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
+        return {"parsed_intent": parsed_intent, "parse_source": outcome.source, "warnings": _merge_warnings(warnings)}
+
+    def extract_parameters(self, state: AnalysisState) -> dict[str, Any]:
+        self._checkpoint(state["task_id"])
+        extracted_raw = (state.get("parsed_intent") or {}).get("extracted", {})
+        extracted: dict[str, Any] = {}
+        for name in ("newFacilityCount", "serviceThresholdMeters"):
+            value = extracted_raw.get(name)
+            if value is not None:
+                extracted[name] = value
+        return {"extracted_parameters": extracted}
+
+    def resolve_parameters(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "RESOLVING_PARAMETERS")
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        explicit = self.store.get_explicit_config(task_id)
+        resolution = strategy.resolve(explicit, state.get("extracted_parameters", {}))
+        if resolution.explicit_errors:
+            raise AppError(
+                "ANALYSIS_CONFIG_INVALID",
+                "显式参数不合法：" + "；".join(f"{k}: {v}" for k, v in resolution.explicit_errors.items()),
+                {"errors": resolution.explicit_errors},
+                status_code=422,
+            )
+        parameters_api = resolution.to_api()
+        clarifications = [c.to_dict() for c in resolution.clarifications]
+        self.store.update_task(
+            task_id,
+            lambda t: setattr(t, "parameters", {k: v.model_copy(deep=True) for k, v in resolution.parameters.items()}),
+        )
+        self.publisher.publish(
+            task_id,
+            "parameter_resolution_completed",
+            {
+                "parameters": parameters_api,
+                "clarifications": clarifications,
+                "needsClarification": resolution.needs_clarification,
+                "precedence": "USER_EXPLICIT > LLM_PARSED > APPLICATION_DEFAULT",
+            },
+        )
+        return {
+            "parameters": parameters_api,
+            "clarifications": clarifications,
+            "awaiting_clarification": resolution.needs_clarification,
+        }
+
+    def validate_parameters(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._checkpoint(task_id)
+        if state.get("awaiting_clarification"):
+            return {}
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        parameters = state.get("parameters", {})
+        errors: dict[str, str] = {}
+        for spec in strategy.parameter_specs():
+            item = parameters.get(spec.name)
+            if not item or item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
+                errors[spec.name] = (item or {}).get("validationMessage") or "缺少有效值"
+        if errors:
+            raise AppError("ANALYSIS_CONFIG_INVALID", "参数校验失败", {"errors": errors}, status_code=422)
+        return {}
+
+    def check_clarification(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        if state.get("awaiting_clarification"):
+            self._enter(task_id, "WAITING_CLARIFICATION")
+            message = "缺少必要参数或参数需要确认，请补充后继续任务"
+            fields = [ClarificationFieldModel(**f) for f in state.get("clarifications", [])]
+            self.store.update_task(
+                task_id,
+                lambda t: setattr(t, "clarification", ClarificationState(fields=fields, message=message)),
+            )
+            self.publisher.publish(
+                task_id,
+                "clarification_required",
+                {"message": message, "fields": state.get("clarifications", []), "taskStatus": "WAITING_CLARIFICATION"},
+            )
+            return {}
+        return {}
+
+    def plan_capabilities(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "PLANNING")
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        # 规划阶段仅检查静态前置条件；执行节点会按真实数据再次检查
+        plan_context: dict[str, Any] = {}
+        for cap in self.capabilities.capabilities.values():
+            for req in cap.requires:
+                plan_context.setdefault(req, True)
+        plan = self.capabilities.plan(plan_context)
+        plan["strategy"] = {
+            "applicationType": strategy.applicationType,
+            "version": strategy.version,
+            "configVersion": strategy.configVersion,
+        }
+        plan["note"] = "规划阶段的 capabilities.selected 为静态注册结果；各执行节点在运行前再次检查真实前置条件"
+        return {"algorithm_plan": plan}
+
+    def acquire_region_data(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "ACQUIRING_REGION")
+        region = self.store.get_region(state["region_id"])
+        if region is None:
+            raise AppError("REGION_NOT_FOUND", f"区域不存在或已过期：{state['region_id']}", {"regionId": state["region_id"]}, 404)
+        ws = self._ws(task_id)
+        ws.region = region
+        region_type = region.regionType.value if hasattr(region.regionType, "value") else str(region.regionType)
+        resolved = {
+            "regionId": region.regionId,
+            "regionType": region_type,
+            "geometryType": region.geometryType,
+            "name": region.name,
+            "city": region.city,
+            "areaSquareMeters": region.areaSquareMeters,
+            "centroid": region.centroid,
+            "bbox": region.bbox,
+            "source": region.source,
+            "sourceProvider": region.sourceProvider,
+            "sourceCoordinateSystem": region.sourceCoordinateSystem,
+            "coordinateSystem": "WGS84",
+            "internalCrs": region.internalCrs,
+            "metricCrs": region.metricCrs,
+            "transformationApplied": region.transformationApplied,
+            "repairOperations": region.repairOperations,
+            "warnings": region.warnings,
+        }
+        self.publisher.publish(task_id, "region_resolved", resolved)
+        return {
+            "region_resolved": resolved,
+            "warnings": _merge_warnings(state.get("warnings"), region.warnings),
+        }
+
+    def normalize_spatial_data(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "ACQUIRING_DATA")
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        ws = self._ws(task_id)
+        region = ws.region
+        if region is None:
+            raise AppError("REGION_NOT_FOUND", "区域上下文丢失", status_code=500)
+        requested = DataMode(state.get("requested_data_mode", "REAL"))
+        self.publisher.publish(
+            task_id,
+            "data_acquisition_started",
+            {"requestedDataMode": requested.value, "applicationType": strategy.applicationType},
+        )
+        outcome = self.map_data.acquire(region, requested, strategy)
+        self._checkpoint(task_id)
+        if outcome.fallback:
+            self.publisher.publish(task_id, "data_mode_fallback", dict(outcome.fallback))
+        self.store.update_task(
+            task_id,
+            lambda t: (
+                setattr(t, "effectiveDataMode", DataMode(outcome.effective_mode.value)),
+                setattr(t, "dataModeFallback", outcome.fallback),
+            ),
+        )
+        raw_metadata = [ds.metadata() for ds in outcome.datasets.values()]
+        self.publisher.publish(
+            task_id,
+            "data_acquisition_completed",
+            {
+                "requestedDataMode": outcome.requested_mode.value,
+                "effectiveDataMode": outcome.effective_mode.value,
+                "fallback": outcome.fallback,
+                "datasets": raw_metadata,
+                "timings": outcome.timings,
+                "warnings": outcome.warnings,
+            },
+        )
+
+        self._enter(task_id, "NORMALIZING_DATA")
+        ws.acquisition = outcome
+        region_geom = shape_from_geojson(region.geometry)
+        normalized = self.normalizer.normalize_all(outcome.datasets, region_geom, check_cancel=lambda: self._checkpoint(task_id))
+        self._checkpoint(task_id)
+        ws.datasets = normalized
+        meta = [ds.metadata() for ds in normalized.values()]
+        warnings = _merge_warnings(
+            state.get("warnings"),
+            outcome.warnings,
+            [w for ds in normalized.values() for w in ds.warnings],
+        )
+        pharmacies = normalized.get("pharmacies")
+        if pharmacies is None or pharmacies.feature_count == 0:
+            raise AppError(
+                "DATA_INSUFFICIENT",
+                "按分析区域裁剪后未匹配到任何药店 POI，无法进行覆盖分析；未使用模拟数据替代",
+                {"datasetId": pharmacies.dataset_id if pharmacies else None, "regionId": region.regionId},
+                status_code=422,
+            )
+        self.publisher.publish(
+            task_id,
+            "spatial_data_normalized",
+            {
+                "coordinateSystem": "WGS84",
+                "internalCrs": "EPSG:4326",
+                "datasets": meta,
+                "featureCounts": {key: ds.feature_count for key, ds in normalized.items()},
+                "warnings": warnings,
+            },
+        )
+        self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
+        return {
+            "effective_data_mode": outcome.effective_mode.value,
+            "dataset_refs": [ds.dataset_id for ds in normalized.values()],
+            "warnings": warnings,
+        }
+
+    def detect_environment(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "DETECTING_ENVIRONMENT")
+        ws = self._ws(task_id)
+        self._require("environment_detection", {"region": ws.region is not None, "datasets": bool(ws.datasets)})
+        try:
+            epsg = int(str(ws.region.metricCrs).split(":")[1])
+        except Exception as exc:  # noqa: BLE001
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "区域米制 CRS 无法解析", status_code=500) from exc
+        outcome = ws.acquisition
+        environment = analyze_environment(
+            region_area_square_meters=ws.region.areaSquareMeters,
+            epsg=epsg,
+            datasets=ws.datasets,
+            network_stats=outcome.network_stats if outcome else None,
+            network_diagnostics_reason=outcome.network_diagnostics_reason if outcome else None,
+            data_mode=state.get("effective_data_mode", "REAL"),
+        )
+        ws.environment = environment
+        warnings = _merge_warnings(state.get("warnings"), environment.get("warnings"))
+        self.publisher.publish(
+            task_id,
+            "environment_detected",
+            {"summary": environment.get("summary"), "environment": environment},
+        )
+        return {"environment_summary": environment, "warnings": warnings}
+
+    def select_algorithm(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "SELECTING_ALGORITHM")
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        ws = self._ws(task_id)
+        availability = {
+            "region": ws.region is not None,
+            "datasets": bool(ws.datasets),
+            "pharmacies": bool(ws.datasets.get("pharmacies") and ws.datasets["pharmacies"].feature_count > 0),
+            "threshold": state.get("parameters", {}).get("serviceThresholdMeters", {}).get("effectiveValue") is not None,
+        }
+        self._require("euclidean_coverage", availability)
+        internal = strategy.internal
+        settings = self.container.settings
+        algorithms = {
+            "coverage": {
+                "name": COVERAGE_ALGORITHM,
+                "version": COVERAGE_VERSION,
+                "role": "覆盖分析",
+                "config": {
+                    "distanceType": "EUCLIDEAN",
+                    "thresholdMeters": state.get("parameters", {}).get("serviceThresholdMeters", {}).get("effectiveValue"),
+                    "bufferResolution": internal.get("bufferResolution", 16),
+                    "metricCrs": ws.region.metricCrs,
+                },
+                "reason": "药店服务半径阈值已校验；MVP 采用明确标注的欧氏距离缓冲区覆盖，网络覆盖未启用",
+            },
+            "scoring": {
+                "name": "SINGLE_POINT_WEIGHTED_SCORE",
+                "version": strategy.scoring_version,
+                "role": "候选点单点评分",
+                "config": {
+                    "weights": strategy.weights,
+                    "weightsVersion": strategy.scoring_version,
+                    "note": "缺失维度标记不可用并对有效维度重新归一化；单点评分不是组合最优",
+                },
+            },
+            "optimization": {
+                "name": MCLP_NAME,
+                "version": MCLP_VERSION,
+                "role": "组合优化",
+                "config": {
+                    "k": state.get("parameters", {}).get("newFacilityCount", {}).get("effectiveValue"),
+                    "timeLimitSeconds": settings.mclp_time_limit_seconds,
+                    "numSearchWorkers": 1,
+                    "objective": "maximize sum_i w_i y_i（仅未覆盖代理需求权重）",
+                },
+                "reason": "用户要求推荐新增设施且参数校验通过；从候选集合做 MCLP 组合优化，输出 k 个设施不采用单点评分前 k",
+            },
+            "environment": {
+                "name": "ENVIRONMENT_SUMMARY",
+                "version": "1.0.0",
+                "role": "环境诊断",
+                "config": {"networkType": "walking", "networkCoverageEnabled": False},
+            },
+            "explanation": {
+                "name": "EVIDENCE_TEMPLATE",
+                "version": TEMPLATE_VERSION,
+                "role": "证据化报告",
+                "config": {
+                    "llmPolishAllowed": bool(self.explainer.llm_available),
+                    "groundingCheck": "数字必须出现在结构化证据中",
+                },
+            },
+        }
+        plan = dict(state.get("algorithm_plan") or {})
+        plan["algorithms"] = algorithms
+        plan["networkCoverage"] = {
+            "enabled": False,
+            "reason": self.capabilities.get("network_coverage").disabled_reason,
+        }
+        plan["runtimePreconditions"] = {
+            "euclidean_coverage": self.capabilities.check("euclidean_coverage", availability),
+        }
+        self.publisher.publish(
+            task_id,
+            "algorithm_selected",
+            {
+                "coverage": algorithms["coverage"],
+                "scoring": algorithms["scoring"],
+                "optimization": algorithms["optimization"],
+                "networkCoverage": plan["networkCoverage"],
+            },
+        )
+        return {"algorithm_plan": plan}
+
+    def run_coverage_analysis(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "COVERAGE_ANALYSIS")
+        ws = self._ws(task_id)
+        region = ws.region
+        if region is None or not ws.datasets.get("pharmacies"):
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "覆盖分析缺少区域或药店数据", status_code=422)
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        facilities = _dataset_points(ws.datasets["pharmacies"])
+        threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
+        try:
+            epsg = int(str(region.metricCrs).split(":")[1])
+        except Exception as exc:  # noqa: BLE001
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "区域米制 CRS 无法解析", status_code=500) from exc
+        region_geom = shape_from_geojson(region.geometry)
+        coverage = analyze_euclidean_coverage(
+            region_geom,
+            facilities,
+            threshold,
+            epsg=epsg,
+            buffer_resolution=int(strategy.internal.get("bufferResolution", 16)),
+            check_cancel=lambda: self._checkpoint(task_id),
+        )
+        ws.coverage = coverage
+        metrics = coverage.metrics()
+        self.publisher.publish(task_id, "coverage_analysis_completed", {"metrics": metrics})
+        return {"coverage_metrics": metrics}
+
+    def generate_candidates(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "GENERATING_CANDIDATES")
+        ws = self._ws(task_id)
+        region = ws.region
+        coverage = ws.coverage
+        if region is None or coverage is None:
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "候选点生成缺少覆盖分析结果", status_code=422)
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        internal = strategy.internal
+        self._require(
+            "candidate_scoring",
+            {"region": True, "datasets": bool(ws.datasets), "uncovered_area": True, "demand_grid": True},
+        )
+        epsg = coverage.metric_epsg
+        facilities = _dataset_points(ws.datasets["pharmacies"])
+        anchors = _dataset_points(ws.datasets.get("demand_anchors"))
+        region_geom = shape_from_geojson(region.geometry)
+        threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
+
+        demand_grid = generate_demand_grid(
+            region_geom,
+            spacing_meters=float(internal.get("demandGridMeters", 250.0)),
+            max_points=int(internal.get("maxDemandPoints", 1800)),
+            anchors_lnglat=anchors if anchors else None,
+            anchor_influence_radius_meters=float(internal.get("demandAnchorInfluenceRadiusMeters", 800.0)),
+            weight_floor=float(internal.get("demandWeightFloor", 0.25)),
+            epsg=epsg,
+            check_cancel=lambda: self._checkpoint(task_id),
+        )
+        ws.demand_grid = demand_grid
+        self._checkpoint(task_id)
+
+        water_metric = _union_metric(ws.datasets.get("waterways"), epsg)
+        roads_metric = _union_metric(ws.datasets.get("roads"), epsg)
+        candidate_result = generate_candidates(
+            uncovered_metric=coverage.uncovered_metric,
+            epsg=epsg,
+            existing_lnglat=facilities,
+            demand_points=demand_grid.points,
+            threshold_meters=threshold,
+            grid_spacing_meters=float(internal.get("candidateGridMeters", 500.0)),
+            max_candidates=int(internal.get("maxCandidates", 80)),
+            min_distance_to_existing_meters=float(internal.get("minDistanceToExistingMeters", 80.0)),
+            water_exclusion_buffer_meters=float(internal.get("waterExclusionBufferMeters", 30.0)),
+            water_metric=water_metric,
+            roads_metric=roads_metric,
+            scoring_weights=strategy.weights,
+            scoring_version=strategy.scoring_version,
+            road_score_decay_meters=float(internal.get("roadScoreDecayMeters", 300.0)),
+            facility_label=strategy.facilityLabel,
+            limitations_common=strategy.disclaimers,
+            check_cancel=lambda: self._checkpoint(task_id),
+        )
+        ws.candidate_result = candidate_result
+        warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings, candidate_result.warnings)
+        candidate_summary = {
+            "candidateCount": len(candidate_result.candidates),
+            "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
+            "scoring": {
+                "weightsOriginal": candidate_result.weights_original,
+                "weightsApplied": candidate_result.weights_applied,
+                "unavailableDimensions": candidate_result.unavailable_dimensions,
+                "version": candidate_result.scoringVersion,
+            },
+            "hardConstraints": candidate_result.hardConstraints,
+        }
+        demand_summary = {
+            "pointCount": len(demand_grid.points),
+            "spacingMeters": round(demand_grid.spacing_meters, 2),
+            "basis": demand_grid.basis,
+            "basisLabel": demand_grid.basis_label,
+            "anchorCount": demand_grid.anchor_count,
+            "totalWeight": demand_grid.total_weight,
+            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
+            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
+            "isProxy": True,
+            "notPopulation": True,
+        }
+        self.publisher.publish(
+            task_id,
+            "candidates_generated",
+            {
+                "candidateCount": len(candidate_result.candidates),
+                "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
+                "demandGrid": demand_summary,
+                "scoring": candidate_summary["scoring"],
+                "candidateLimit": int(internal.get("maxCandidates", 80)),
+                "note": "candidates_generated 仅表示单点评分候选已生成；推荐组合在 optimization_completed 中给出",
+            },
+        )
+        return {
+            "candidates_summary": {**candidate_summary, "demandGrid": demand_summary},
+            "warnings": warnings,
+        }
+
+    def run_optimization(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "OPTIMIZING")
+        ws = self._ws(task_id)
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        settings = self.container.settings
+        coverage = ws.coverage
+        demand_grid = ws.demand_grid
+        candidate_result = ws.candidate_result
+        if coverage is None or demand_grid is None or candidate_result is None:
+            raise AppError("OPTIMIZATION_FAILED", "组合优化缺少覆盖/需求/候选结果", status_code=422)
+        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
+        threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
+        epsg = coverage.metric_epsg
+        facilities = _dataset_points(ws.datasets["pharmacies"])
+        cands = list(candidate_result.candidates)
+        by_index = {c.index: c for c in cands}
+        cands_by_index = sorted(cands, key=lambda c: c.index)
+        points = demand_grid.points
+        demand_xy = np.array([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float)
+        demand_w = np.array([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float)
+        existing_xy = _to_metric_points(facilities, epsg)
+        baseline_mask = np.zeros(len(points), dtype=bool)
+        if len(existing_xy) and len(demand_xy):
+            radius_sq = threshold * threshold
+            for start in range(0, len(demand_xy), 500):
+                chunk = demand_xy[start : start + 500]
+                diff = chunk[:, None, :] - existing_xy[None, :, :]
+                dist_sq = np.sum(diff * diff, axis=2)
+                baseline_mask[start : start + 500] = np.any(dist_sq <= radius_sq, axis=1)
+        weights_arr = np.where(baseline_mask, 0.0, demand_w) if len(demand_w) else np.empty(0)
+        weights = [float(v) for v in weights_arr]
+
+        covering: list[list[int]] = []
+        if cands_by_index and len(demand_xy):
+            cand_xy = np.array([(c.x, c.y) for c in cands_by_index], dtype=float)
+            radius_sq = threshold * threshold
+            for start in range(0, len(demand_xy), 500):
+                chunk = demand_xy[start : start + 500]
+                diff = chunk[:, None, :] - cand_xy[None, :, :]
+                dist_sq = np.sum(diff * diff, axis=2)
+                mask = dist_sq <= radius_sq
+                for row in mask:
+                    covering.append(np.flatnonzero(row).astype(int).tolist())
+        else:
+            covering = [[] for _ in range(len(points))]
+
+        time_limit = float(settings.mclp_time_limit_seconds)
+
+        def solve_for(k_value: int):
+            return solve_mclp(
+                weights,
+                covering,
+                k_value,
+                time_limit_seconds=time_limit,
+                candidate_count=len(cands_by_index),
+                cancel_check=lambda: self._checkpoint(task_id),
+            )
+
+        solution = solve_for(k)
+        self._checkpoint(task_id)
+        ws.optimization = solution
+
+        for cand in cands:
+            cand.selectedByOptimization = False
+            cand.optimizationGroupRank = None
+        selected_ids: list[str] = []
+        if solution.has_solution:
+            for rank, idx in enumerate(solution.selected_indices, start=1):
+                cand = by_index.get(idx)
+                if cand is not None:
+                    cand.selectedByOptimization = True
+                    cand.optimizationGroupRank = rank
+                    selected_ids.append(cand.candidateId)
+            selection_method = "MCLP_CP_SAT"
+        elif not cands:
+            selection_method = "NONE_NO_CANDIDATES"
+        else:
+            selection_method = "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED"
+
+        # What-if：同一数据快照、候选集、需求代理权重与算法版本下比较不同设施数量
+        scenarios: list[dict[str, Any]] = []
+        if cands_by_index:
+            requested_counts = {int(c) for c in (strategy.internal.get("whatIfCounts") or []) if int(c) > 0}
+            requested_counts.add(k)
+            for count in sorted(requested_counts):
+                sol = solution if count == k else solve_for(count)
+                self._checkpoint(task_id)
+                if sol.has_solution:
+                    scenario_ids = [by_index[j].candidateId for j in sol.selected_indices if j in by_index]
+                    new_weight = float(sol.objective_weight)
+                    after_ratio = (candidate_result.baselineCoveredWeight + new_weight) / candidate_result.totalDemandWeight if candidate_result.totalDemandWeight > 0 else 0.0
+                    scenarios.append(
+                        {
+                            "facilityCount": count,
+                            "selectedCount": len(scenario_ids),
+                            "selectedCandidateIds": scenario_ids,
+                            "status": sol.status,
+                            "hasSolution": True,
+                            "objectiveValue": round(new_weight, 6),
+                            "newlyCoveredWeight": round(new_weight, 6),
+                            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
+                            "totalDemandWeight": candidate_result.totalDemandWeight,
+                            "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
+                            "coverageRatioAfter": round(min(1.0, after_ratio), 6),
+                            "improvement": round(after_ratio - candidate_result.baselineCoverageRatio, 6),
+                            "solveTimeMs": round(sol.solve_time_ms, 3),
+                            "gap": round(sol.gap, 6) if sol.gap is not None else None,
+                            "solver": "OR-Tools CP-SAT",
+                            "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口或未来收益",
+                        }
+                    )
+                else:
+                    scenarios.append(
+                        {
+                            "facilityCount": count,
+                            "selectedCount": 0,
+                            "selectedCandidateIds": [],
+                            "status": sol.status,
+                            "hasSolution": False,
+                            "objectiveValue": 0.0,
+                            "newlyCoveredWeight": 0.0,
+                            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
+                            "totalDemandWeight": candidate_result.totalDemandWeight,
+                            "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
+                            "coverageRatioAfter": None,
+                            "improvement": None,
+                            "solveTimeMs": round(sol.solve_time_ms, 3),
+                            "gap": round(sol.gap, 6) if sol.gap is not None else None,
+                            "solver": "OR-Tools CP-SAT",
+                            "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；未获得可行解，不能给出覆盖变化结论",
+                        }
+                    )
+        ws.scenarios = scenarios
+        ws.selection_method = selection_method
+
+        demand_payload = {
+            "basis": demand_grid.basis,
+            "basisLabel": demand_grid.basis_label,
+            "isProxy": True,
+            "notPopulation": True,
+            "demandPointCount": len(points),
+            "spacingMeters": round(demand_grid.spacing_meters, 2),
+            "anchorCount": demand_grid.anchor_count,
+            "totalDemandWeight": candidate_result.totalDemandWeight,
+            "totalUncoveredWeight": candidate_result.totalUncoveredWeight,
+            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
+            "baselineCoveredPoints": candidate_result.baselineCoveredPoints,
+            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
+            "warnings": list(demand_grid.warnings),
+        }
+        scoring_payload = {
+            "version": candidate_result.scoringVersion,
+            "weightsOriginal": candidate_result.weights_original,
+            "weightsApplied": candidate_result.weights_applied,
+            "unavailableDimensions": candidate_result.unavailable_dimensions,
+            "note": "单点评分：加权和仅评价候选点自身；某维度数据缺失时标记不可用并仅对有效维度重新归一化",
+        }
+        candidate_payload = {
+            "taskId": task_id,
+            "coordinateSystem": "WGS84",
+            "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+            "items": [c.api_item() for c in cands],
+            "selectionMethod": selection_method,
+            "algorithmName": MCLP_NAME,
+            "algorithmVersion": MCLP_VERSION,
+            "optimizationStatus": solution.status,
+            "optimizationSummary": solution.summary(),
+            "optimizationMessage": solution.message,
+            "selectedCandidateIds": selected_ids,
+            "selectedCount": len(selected_ids),
+            "requestedFacilityCount": k,
+            "whatIf": scenarios,
+            "scoring": scoring_payload,
+            "demandGrid": demand_payload,
+            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
+            "limitations": list(strategy.disclaimers),
+            "generatedAt": utc_now_iso(),
+        }
+        ws.candidate_payload = candidate_payload
+
+        warnings = list(state.get("warnings", []))
+        if solution.status == "FEASIBLE":
+            warnings.append(f"MCLP 在 {time_limit:g} 秒时间限制内仅找到可行解（gap={solution.gap}），未证明最优")
+        elif not solution.has_solution:
+            warnings.append(f"MCLP 未获得可行解（状态 {solution.status}）：候选点列表仅代表单点评分排序，不代表组合最优，不可直接作为推荐方案")
+        if len(cands_by_index) < k and cands_by_index:
+            warnings.append(f"满足硬约束的候选点仅 {len(cands_by_index)} 个，少于请求新增设施数量 {k}")
+        warnings = _merge_warnings(warnings)
+        summary = {
+            "status": solution.status,
+            "hasSolution": solution.has_solution,
+            "selectionMethod": selection_method,
+            "selectedCandidateIds": selected_ids,
+            "selectedCount": len(selected_ids),
+            "objectiveValue": round(solution.objective_weight, 6),
+            "gap": round(solution.gap, 6) if solution.gap is not None else None,
+            "solveTimeMs": round(solution.solve_time_ms, 3),
+            "whatIfCount": len(scenarios),
+        }
+        self.publisher.publish(
+            task_id,
+            "optimization_completed",
+            {
+                "optimization": solution.summary(),
+                "selectionMethod": selection_method,
+                "selectedCandidateIds": selected_ids,
+                "selectedCount": len(selected_ids),
+                "whatIfScenarios": scenarios,
+                "message": solution.message,
+            },
+        )
+        return {"optimization_summary": summary, "warnings": warnings}
+
+    def build_evidence(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "BUILDING_EVIDENCE")
+        ws = self._ws(task_id)
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        coverage_metrics = ws.coverage.metrics() if ws.coverage else {}
+        candidate_result = ws.candidate_result
+        solution = ws.optimization
+        demand_grid = ws.demand_grid
+        environment = ws.environment or {}
+        effective_mode = state.get("effective_data_mode", "REAL")
+        requested_mode = state.get("requested_data_mode", "REAL")
+        outcome = ws.acquisition
+        region = ws.region
+        region_meta = region.api_dump()
+        region_meta.pop("geometry", None)
+
+        datasets_meta = [ds.metadata() for ds in ws.datasets.values()]
+        warnings = _merge_warnings(
+            state.get("warnings"),
+            [w for ds in ws.datasets.values() for w in ds.warnings],
+            environment.get("warnings"),
+        )
+        overall = "GOOD"
+        if effective_mode == "MOCK":
+            overall = "DEGRADED"
+        if any(ds.quality_status != "GOOD" for ds in ws.datasets.values()):
+            overall = "DEGRADED"
+        quality_report = {
+            "overallStatus": overall,
+            "isMock": effective_mode == "MOCK",
+            "requestedDataMode": requested_mode,
+            "effectiveDataMode": effective_mode,
+            "fallback": outcome.fallback if outcome else None,
+            "dataModeDisclosure": (
+                "本次结果显式使用 MOCK 模拟数据，仅用于演示，不代表任何真实地理事实或真实人口分布" if effective_mode == "MOCK" else "本次结果使用 REAL 真实数据源；获取失败不会静默切换 MOCK"
+            ),
+            "datasets": datasets_meta,
+            "checks": [
+                {
+                    "name": "coordinateNormalization",
+                    "status": "PASSED",
+                    "note": "内部统一 WGS84；GCJ-02 数据逐点专用偏移转换，WGS84 数据不重复偏移",
+                },
+                {
+                    "name": "geometryValidity",
+                    "status": "REPAIRED" if (region and region.repairOperations) else "PASSED",
+                    "repairs": region.repairOperations if region else [],
+                },
+                {
+                    "name": "regionClipping",
+                    "status": "PASSED",
+                    "note": "POI 按区域 covers 过滤；道路/水系/桥梁按区域 intersection 裁剪",
+                },
+                {"name": "dataCompleteness", "status": overall, "note": "各数据集要素数与质量状态见 datasets"},
+                {
+                    "name": "dataModeDisclosure",
+                    "status": effective_mode,
+                    "fallbackApplied": bool(outcome and outcome.fallback),
+                },
+                {
+                    "name": "networkDiagnostics",
+                    "status": (environment.get("network") or {}).get("status", "NOT_AVAILABLE"),
+                },
+                {
+                    "name": "networkCoverage",
+                    "status": "NOT_ENABLED",
+                    "note": "网络距离覆盖未启用，覆盖指标为欧氏距离口径",
+                },
+                {
+                    "name": "populationData",
+                    "status": "NOT_AVAILABLE",
+                    "note": "无可靠人口栅格/统计数据，需求为代理估计",
+                },
+                {
+                    "name": "landUseData",
+                    "status": "NOT_AVAILABLE",
+                    "note": "无土地用途/产权/规划审批/禁建区数据，候选点不等于可建设地块",
+                },
+                {
+                    "name": "temporalFreshness",
+                    "status": "UNKNOWN",
+                    "note": "AMap 为实时检索结果；OSM 为本地 PBF 快照；未进行时效性验证",
+                },
+            ],
+            "warnings": warnings,
+        }
+
+        limitations: list[str] = []
+        for item in strategy.disclaimers:
+            if item not in limitations:
+                limitations.append(item)
+        extras = [
+            f"本次覆盖采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径；网络距离覆盖未启用，不代表真实道路可达性、步行时间或实际消费行为。",
+            environment.get("bridgeEvidenceNote", ""),
+            environment.get("networkCoverageNote", ""),
+            "需求代理网格不是人口数据；面积覆盖率与需求加权（代理）覆盖率分母不同，不得混用。",
+        ]
+        if effective_mode == "MOCK":
+            extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
+        if outcome and outcome.fallback:
+            extras.append(f"AUTO 已降级为 MOCK：{outcome.fallback.get('reason')}；请求模式 AUTO、生效模式 MOCK，已全链路披露。")
+        if solution is not None and not solution.has_solution:
+            extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
+        if ws.scenarios:
+            extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
+        for item in extras:
+            if item and item not in limitations:
+                limitations.append(item)
+
+        if candidate_result is None or solution is None or demand_grid is None or ws.candidate_payload is None:
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "证据构建缺少候选或优化结果", status_code=500)
+
+        algorithms = [
+            {
+                "role": "覆盖分析",
+                "name": COVERAGE_ALGORITHM,
+                "version": COVERAGE_VERSION,
+                "config": {
+                    "thresholdMeters": coverage_metrics.get("thresholdMeters"),
+                    "bufferResolution": strategy.internal.get("bufferResolution", 16),
+                    "metricCrs": coverage_metrics.get("metricCrs"),
+                    "distanceType": "EUCLIDEAN",
+                },
+            },
+            {
+                "role": "需求代理网格",
+                "name": "ADAPTIVE_GRID_PROXY",
+                "version": "1.0.0",
+                "config": {
+                    "spacingMeters": round(demand_grid.spacing_meters, 2),
+                    "maxPoints": strategy.internal.get("maxDemandPoints"),
+                    "basis": demand_grid.basis,
+                    "anchorCount": demand_grid.anchor_count,
+                    "weightFloor": strategy.internal.get("demandWeightFloor"),
+                    "maxDemandPoints": strategy.internal.get("maxDemandPoints"),
+                },
+            },
+            {
+                "role": "候选点单点评分",
+                "name": "SINGLE_POINT_WEIGHTED_SCORE",
+                "version": candidate_result.scoringVersion,
+                "config": {
+                    "weightsOriginal": candidate_result.weights_original,
+                    "weightsApplied": candidate_result.weights_applied,
+                    "unavailableDimensions": candidate_result.unavailable_dimensions,
+                    "hardConstraints": candidate_result.hardConstraints,
+                },
+            },
+            {
+                "role": "组合优化",
+                "name": MCLP_NAME,
+                "version": MCLP_VERSION,
+                "config": {
+                    "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
+                    "timeLimitSeconds": self.container.settings.mclp_time_limit_seconds,
+                    "numSearchWorkers": 1,
+                    "objective": "maximize sum_i w_i y_i",
+                },
+            },
+            {
+                "role": "环境诊断",
+                "name": "ENVIRONMENT_SUMMARY",
+                "version": "1.0.0",
+                "config": {"networkType": "walking", "networkCoverageEnabled": False},
+            },
+            {
+                "role": "报告模板",
+                "name": "EVIDENCE_TEMPLATE",
+                "version": TEMPLATE_VERSION,
+                "config": {"deterministic": True},
+            },
+        ]
+        optimization_payload = {
+            **solution.summary(),
+            "selectionMethod": ws.selection_method,
+            "selectedCandidateIds": list(ws.candidate_payload["selectedCandidateIds"]),
+            "selectedCount": len(ws.candidate_payload["selectedCandidateIds"]),
+        }
+        metrics_payload = {
+            "coverage": coverage_metrics,
+            "demandProxy": ws.candidate_payload["demandGrid"],
+            "optimization": optimization_payload,
+            "whatIf": ws.scenarios,
+        }
+        top_candidates = [
+            {
+                "candidateId": c.candidateId,
+                "rank": c.rank,
+                "score": c.score,
+                "selectedByOptimization": c.selectedByOptimization,
+                "estimatedNewDemandWeight": round(c.estimatedNewDemandWeight, 6),
+                "reasons": list(c.reasons[:3]),
+                "limitations": list(c.limitations[:2]),
+            }
+            for c in candidate_result.candidates[:5]
+        ]
+        data_mode_payload = {
+            "requestedDataMode": requested_mode,
+            "effectiveDataMode": effective_mode,
+            "fallback": outcome.fallback if outcome else None,
+            "disclosure": quality_report["dataModeDisclosure"],
+        }
+        evidence: dict[str, Any] = {
+            "taskId": task_id,
+            "applicationType": strategy.applicationType,
+            "displayName": strategy.displayName,
+            "region": region_meta,
+            "parameters": state.get("parameters", {}),
+            "parameterCatalog": strategy.parameter_schema(),
+            "dataMode": data_mode_payload,
+            "metrics": metrics_payload,
+            "environment": environment,
+            "quality": quality_report,
+            "datasets": datasets_meta,
+            "algorithms": algorithms,
+            "limitations": limitations,
+            "selectedCandidateIds": ws.candidate_payload["selectedCandidateIds"],
+            "topCandidates": top_candidates,
+            "scoring": ws.candidate_payload["scoring"],
+            "coverageMetrics": coverage_metrics,
+        }
+        ws.evidence = evidence
+        self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
+        return {
+            "evidence": evidence,
+            "quality_report": quality_report,
+            "limitations": limitations,
+            "warnings": warnings,
+        }
+
+    def generate_explanation(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "GENERATING_EXPLANATION")
+        ws = self._ws(task_id)
+        if ws.evidence is None:
+            raise AppError("AGENT_EXECUTION_FAILED", "解释生成缺少证据包", status_code=500)
+        bundle = build_report_bundle(ws.evidence)
+        polished = self.explainer.polish(ws.evidence, bundle["summary"])
+        explanation = {
+            "summary": bundle["summary"],
+            "narration": polished.get("narration", bundle["summary"]),
+            "llmUsed": bool(polished.get("llmUsed")),
+            "validation": polished.get("validation", "TEMPLATE_ONLY"),
+            "warning": polished.get("warning"),
+            "rejectedNumbers": polished.get("rejectedNumbers", []),
+        }
+        ws.report_bundle = {"summary": bundle["summary"], "report": bundle["report"], "explanation": explanation}
+        warnings = _merge_warnings(state.get("warnings"), [explanation["warning"]] if explanation["warning"] else [])
+        if warnings != list(state.get("warnings", [])):
+            self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
+        return {
+            "summary": bundle["summary"],
+            "report": bundle["report"],
+            "explanation": explanation,
+            "warnings": warnings,
+        }
+
+    def persist_result(self, state: AnalysisState) -> dict[str, Any]:
+        task_id = state["task_id"]
+        self._enter(task_id, "PERSISTING_RESULT")
+        ws = self._ws(task_id)
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        effective_mode = state.get("effective_data_mode", "REAL")
+        layers = build_layers(ws, effective_mode=effective_mode)
+        ws.layers = layers
+        evidence = state.get("evidence") or ws.evidence
+        generated_at = utc_now_iso()
+        result_payload = {
+            "taskId": task_id,
+            "applicationType": strategy.applicationType,
+            "displayName": strategy.displayName,
+            "generatedAt": generated_at,
+            "summary": state.get("summary"),
+            "report": state.get("report"),
+            "explanation": state.get("explanation"),
+            "region": evidence["region"] if evidence else {},
+            "parameters": state.get("parameters", {}),
+            "parameterCatalog": strategy.parameter_schema(),
+            "metrics": evidence["metrics"] if evidence else {},
+            "environment": evidence["environment"] if evidence else {},
+            "dataMode": evidence["dataMode"] if evidence else {},
+            "dataQuality": state.get("quality_report", {}),
+            "datasets": evidence["datasets"] if evidence else [],
+            "algorithms": evidence["algorithms"] if evidence else [],
+            "limitations": state.get("limitations", []),
+            "scoring": evidence["scoring"] if evidence else {},
+            "optimization": evidence["metrics"]["optimization"] if evidence else {},
+            "whatIf": evidence["metrics"]["whatIf"] if evidence else [],
+            "selectedCandidateIds": evidence["selectedCandidateIds"] if evidence else [],
+            "evidence": evidence,
+        }
+        ws.result_payload = result_payload
+        self.store.set_result(task_id, result_payload)
+        if ws.candidate_payload is not None:
+            self.store.set_candidates(task_id, ws.candidate_payload)
+        self.store.set_layers(task_id, layers)
+        for layer in layers:
+            self.publisher.publish(
+                task_id,
+                "layer_ready",
+                {
+                    "layerId": layer["layerId"],
+                    "layerType": layer["layerType"],
+                    "title": layer["title"],
+                    "featureCount": layer["featureCount"],
+                    "coordinateSystem": layer["coordinateSystem"],
+                    "dataMode": layer["dataMode"],
+                    "url": f"/api/v1/tasks/{task_id}/layers/{layer['layerId']}",
+                },
+            )
+        self.store.update_task(
+            task_id,
+            lambda t: (
+                setattr(t, "warnings", list(state.get("warnings", []))),
+                setattr(t, "effectiveDataMode", DataMode(effective_mode)),
+                setattr(t, "dataModeFallback", (ws.acquisition.fallback if ws.acquisition else None)),
+            ),
+        )
+        return {}
+
+
+__all__ = ["WorkflowNodes", "build_default_registry"]

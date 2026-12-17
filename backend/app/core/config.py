@@ -1,0 +1,74 @@
+"""应用配置。
+
+所有配置项名称与《11-部署与环境配置文档》保持一致；服务端密钥只从后端环境变量读取。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_env: str = "development"
+    app_host: str = "127.0.0.1"
+    app_port: int = 8000
+    log_level: str = "INFO"
+
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
+    deepseek_timeout_seconds: float = 45.0
+    # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
+    agent_llm_enabled: bool = True
+    # 是否允许 LLM 对结构化证据做语言润色（结果中的数字与结论始终来自确定性计算）
+    agent_explanation_enabled: bool = True
+
+    amap_web_service_key: str = ""
+    amap_js_key: str = ""
+    amap_security_code: str = ""
+    amap_timeout_seconds: float = 15.0
+    amap_max_retries: int = 2
+    # 高德免费 Key 常见并发/QPS 限制（10021 CUQPS_HAS_EXCEEDED_THE_LIMIT）：顺序请求间隔默认 0.4s（约 2.5 QPS）
+    amap_request_interval_seconds: float = 0.4
+    amap_poi_max_pages: int = 10
+    amap_demand_poi_max_pages: int = 4
+
+    data_mode: str = "REAL"
+    allow_auto_mock_fallback: bool = False
+    osm_enabled: bool = True
+    osm_pbf_path: str = str(BACKEND_DIR / "data" / "osm" / "guangdong-261207.osm.pbf")
+    network_diagnostics_enabled: bool = True
+
+    database_url: str = ""
+    redis_url: str = ""
+
+    task_max_workers: int = 2
+    sse_poll_interval_seconds: float = 0.15
+    sse_heartbeat_seconds: float = 15.0
+    mclp_time_limit_seconds: float = 5.0
+    cors_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+def reset_settings_cache() -> None:
+    get_settings.cache_clear()

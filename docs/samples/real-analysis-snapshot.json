@@ -1,0 +1,675 @@
+{
+  "taskId": "task_4ce7ce958d8d4025",
+  "region": {
+    "name": "广东省深圳市南山区深圳大学(公交站)",
+    "formattedAddress": "广东省深圳市南山区深圳大学(公交站)",
+    "regionType": "ADDRESS_BUFFER",
+    "geometryType": "Polygon",
+    "areaSquareMeters": 28262980.41,
+    "centroid": [
+      113.93567144,
+      22.54239388
+    ],
+    "bbox": [
+      113.90653333,
+      22.51532768,
+      113.96480867,
+      22.56945999
+    ],
+    "source": "AMAP",
+    "sourceCoordinateSystem": "GCJ02",
+    "coordinateSystem": "WGS84",
+    "metricCrs": "EPSG:32649",
+    "radiusMeters": 3000.0,
+    "transformationApplied": [
+      "GCJ02->WGS84（专用偏移转换，地理编码点）",
+      "WGS84->EPSG:32649（UTM 米制投影）",
+      "Point.buffer(3000 m, quad_segs=32) 在米制 CRS 中构造缓冲区",
+      "EPSG:32649->WGS84 输出标准化 Polygon"
+    ]
+  },
+  "summary": "在“广东省深圳市南山区深圳大学(公交站)”区域（约 28.26 km²）内共识别 152 家药店；以 500 米欧氏距离为服务半径，面积覆盖率为 71.5%（覆盖 20.22 km²，未覆盖 8.05 km²）。需求代理覆盖基线为 78.1%（需求锚点 POI 密度代理（住宅小区等居住类 POI，非人口数据），非真实人口口径）。在新增不超过 3 家药店的预算下，MCLP 组合优化状态 OPTIMAL，从候选点中选出 3 个：cand_018、cand_038、cand_064；预计新增覆盖代理需求权重 13.18，需求代理覆盖率由 78.1% 提升至 84.6%。",
+  "parameters": {
+    "newFacilityCount": {
+      "value": 3,
+      "source": "LLM_PARSED",
+      "userConfirmed": false,
+      "validationStatus": "VALID",
+      "effectiveValue": 3
+    },
+    "serviceThresholdMeters": {
+      "value": 500.0,
+      "source": "LLM_PARSED",
+      "userConfirmed": false,
+      "validationStatus": "VALID",
+      "effectiveValue": 500.0
+    }
+  },
+  "coverage": {
+    "areaCoverageRatio": 0.715263,
+    "coveredAreaSquareMeters": 20215468.35,
+    "uncoveredAreaSquareMeters": 8047512.07,
+    "regionAreaSquareMeters": 28262980.41,
+    "facilityCount": 152,
+    "thresholdMeters": 500.0,
+    "distanceType": "EUCLIDEAN",
+    "denominator": "分析区域面积（平方米，UTM 米制投影）",
+    "method": "以每家既有设施为圆心生成服务半径缓冲区，取并集后与区域求交；未覆盖区为区域与并集之差",
+    "algorithmName": "EUCLIDEAN_BUFFER_UNION",
+    "algorithmVersion": "1.0.0",
+    "metricCrs": "EPSG:32649",
+    "coverageGeometryType": "MultiPolygon",
+    "uncoveredGeometryType": "MultiPolygon"
+  },
+  "demandProxy": {
+    "basis": "ANCHOR_POI_DENSITY_PROXY",
+    "basisLabel": "需求锚点 POI 密度代理（住宅小区等居住类 POI，非人口数据）",
+    "isProxy": true,
+    "notPopulation": true,
+    "demandPointCount": 448,
+    "spacingMeters": 250.0,
+    "anchorCount": 85,
+    "totalDemandWeight": 201.55,
+    "totalUncoveredWeight": 44.2,
+    "baselineCoveredWeight": 157.35,
+    "baselineCoveredPoints": 318,
+    "baselineCoverageRatio": 0.7807,
+    "warnings": []
+  },
+  "optimization": {
+    "algorithmName": "MCLP_CP_SAT",
+    "algorithmVersion": "1.0.0",
+    "solver": "Google OR-Tools CP-SAT",
+    "status": "OPTIMAL",
+    "hasSolution": true,
+    "objectiveValue": 13.175,
+    "objectiveUnit": "新增覆盖的代理需求权重",
+    "selectedIndices": [
+      17,
+      37,
+      63
+    ],
+    "selectedCount": 3,
+    "k": 3,
+    "solveTimeMs": 1104.185,
+    "wallTimeSeconds": 1.104,
+    "gap": null,
+    "solverStatusRaw": "OPTIMAL",
+    "message": "已证明为当前模型与数据下的最优解",
+    "candidateCount": 80,
+    "demandCount": 448,
+    "demandCoveredCount": 38,
+    "modelScale": 1000000,
+    "constraints": {
+      "facilityBudget": {
+        "type": "sum(x_j) <= k",
+        "k": 3
+      },
+      "coverageLink": "y_i <= sum(x_j for j covering i)",
+      "variableDomain": "x_j, y_i in {0,1}",
+      "objective": "maximize sum_i w_i * y_i",
+      "linkCount": 645,
+      "timeLimitSeconds": 5.0,
+      "numSearchWorkers": 1
+    },
+    "selectionMethod": "MCLP_CP_SAT",
+    "selectedCandidateIds": [
+      "cand_018",
+      "cand_038",
+      "cand_064"
+    ]
+  },
+  "whatIf": [
+    {
+      "facilityCount": 1,
+      "selectedCount": 1,
+      "selectedCandidateIds": [
+        "cand_038"
+      ],
+      "status": "OPTIMAL",
+      "hasSolution": true,
+      "objectiveValue": 5.0125,
+      "newlyCoveredWeight": 5.0125,
+      "baselineCoveredWeight": 157.35,
+      "totalDemandWeight": 201.55,
+      "coverageRatioBefore": 0.7807,
+      "coverageRatioAfter": 0.805569,
+      "improvement": 0.024869,
+      "solveTimeMs": 29.141,
+      "gap": null,
+      "solver": "OR-Tools CP-SAT",
+      "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口或未来收益"
+    },
+    {
+      "facilityCount": 2,
+      "selectedCount": 2,
+      "selectedCandidateIds": [
+        "cand_018",
+        "cand_038"
+      ],
+      "status": "OPTIMAL",
+      "hasSolution": true,
+      "objectiveValue": 9.675,
+      "newlyCoveredWeight": 9.675,
+      "baselineCoveredWeight": 157.35,
+      "totalDemandWeight": 201.55,
+      "coverageRatioBefore": 0.7807,
+      "coverageRatioAfter": 0.828703,
+      "improvement": 0.048003,
+      "solveTimeMs": 54.136,
+      "gap": null,
+      "solver": "OR-Tools CP-SAT",
+      "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口或未来收益"
+    },
+    {
+      "facilityCount": 3,
+      "selectedCount": 3,
+      "selectedCandidateIds": [
+        "cand_018",
+        "cand_038",
+        "cand_064"
+      ],
+      "status": "OPTIMAL",
+      "hasSolution": true,
+      "objectiveValue": 13.175,
+      "newlyCoveredWeight": 13.175,
+      "baselineCoveredWeight": 157.35,
+      "totalDemandWeight": 201.55,
+      "coverageRatioBefore": 0.7807,
+      "coverageRatioAfter": 0.846068,
+      "improvement": 0.065368,
+      "solveTimeMs": 1104.185,
+      "gap": null,
+      "solver": "OR-Tools CP-SAT",
+      "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口或未来收益"
+    }
+  ],
+  "datasets": [
+    {
+      "datasetId": "ds_amap_pharmacy_poi_61e4c9f2",
+      "datasetType": "PHARMACY_POI",
+      "provider": "AMAP",
+      "fetchedAt": "2026-12-17T04:36:41.075924Z",
+      "dataMode": "REAL",
+      "sourceCrs": "GCJ02",
+      "sourceCoordinateSystem": "GCJ02",
+      "internalCrs": "EPSG:4326",
+      "transformationApplied": [
+        "GCJ02->WGS84（专用偏移转换，逐点）",
+        "按分析区域几何精确过滤（covers）"
+      ],
+      "featureCount": 152,
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "按分析区域过滤移除 45 个区域外 POI",
+        "去重移除 3 个重复 POI"
+      ],
+      "licenseMetadata": {
+        "name": "高德地图开放平台服务条款",
+        "attribution": "高德地图",
+        "note": "高德数据为 GCJ-02；缓存、落盘、展示、再分发须遵守高德开放平台条款，本应用仅在任务内存中保留必要数据"
+      },
+      "rawReference": "https://restapi.amap.com/v3/place/polygon?keywords=药店&page=1..9",
+      "clipApplied": true,
+      "meta": {
+        "keywords": "药店",
+        "apiTotalCount": 0,
+        "pagesRequested": 9,
+        "maxPages": 10,
+        "truncated": false,
+        "queryPolygonGcj02": "113.911394,22.512273|113.969722,22.512273|113.969722,22.566494|113.911394,22.566494",
+        "inputFeatureCount": 200,
+        "removedOutsideRegion": 45,
+        "removedDuplicates": 3,
+        "skippedInvalid": 0
+      }
+    },
+    {
+      "datasetId": "ds_amap_demand_anchor_poi_dba543e0",
+      "datasetType": "DEMAND_ANCHOR_POI",
+      "provider": "AMAP",
+      "fetchedAt": "2026-12-17T04:36:42.733054Z",
+      "dataMode": "REAL",
+      "sourceCrs": "GCJ02",
+      "sourceCoordinateSystem": "GCJ02",
+      "internalCrs": "EPSG:4326",
+      "transformationApplied": [
+        "GCJ02->WGS84（专用偏移转换，逐点）",
+        "按分析区域几何精确过滤（covers）"
+      ],
+      "featureCount": 85,
+      "qualityStatus": "DEGRADED",
+      "warnings": [
+        "高德 POI 检索（住宅小区）达到分页上限 4 页：返回 100 / 接口报告 599 条，结果可能不完整",
+        "按分析区域过滤移除 15 个区域外 POI"
+      ],
+      "licenseMetadata": {
+        "name": "高德地图开放平台服务条款",
+        "attribution": "高德地图",
+        "note": "高德数据为 GCJ-02；缓存、落盘、展示、再分发须遵守高德开放平台条款，本应用仅在任务内存中保留必要数据"
+      },
+      "rawReference": "https://restapi.amap.com/v3/place/polygon?keywords=住宅小区&page=1..4",
+      "clipApplied": true,
+      "meta": {
+        "keywords": "住宅小区",
+        "apiTotalCount": 599,
+        "pagesRequested": 4,
+        "maxPages": 4,
+        "truncated": true,
+        "queryPolygonGcj02": "113.911394,22.512273|113.969722,22.512273|113.969722,22.566494|113.911394,22.566494",
+        "inputFeatureCount": 100,
+        "removedOutsideRegion": 15,
+        "removedDuplicates": 0,
+        "skippedInvalid": 0
+      }
+    },
+    {
+      "datasetId": "ds_osm_road_2e2bcd4a",
+      "datasetType": "ROAD",
+      "provider": "OSM",
+      "fetchedAt": "2026-12-17T04:36:57.314794Z",
+      "dataMode": "REAL",
+      "sourceCrs": "EPSG:4326",
+      "sourceCoordinateSystem": "WGS84",
+      "internalCrs": "EPSG:4326",
+      "transformationApplied": [
+        "按分析区域几何裁剪（intersection）"
+      ],
+      "featureCount": 5665,
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 943 个区域外/无交集要素"
+      ],
+      "licenseMetadata": {
+        "name": "ODbL 1.0",
+        "attribution": "© OpenStreetMap contributors",
+        "url": "https://www.openstreetmap.org/copyright",
+        "note": "OSM 数据在 ODbL 许可下使用；展示需署名 OpenStreetMap contributors"
+      },
+      "rawReference": "D:\\project\\citydomain-brain\\backend\\data\\osm\\guangdong-261207.osm.pbf",
+      "clipApplied": true,
+      "meta": {
+        "networkType": "all-road-highway",
+        "inputFeatureCount": 6608,
+        "removedByClip": 943,
+        "skippedInvalid": 0
+      }
+    },
+    {
+      "datasetId": "ds_osm_waterway_3eeeb051",
+      "datasetType": "WATERWAY",
+      "provider": "OSM",
+      "fetchedAt": "2026-12-17T04:36:57.319948Z",
+      "dataMode": "REAL",
+      "sourceCrs": "EPSG:4326",
+      "sourceCoordinateSystem": "WGS84",
+      "internalCrs": "EPSG:4326",
+      "transformationApplied": [
+        "按分析区域几何裁剪（intersection）"
+      ],
+      "featureCount": 78,
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 9 个区域外/无交集要素"
+      ],
+      "licenseMetadata": {
+        "name": "ODbL 1.0",
+        "attribution": "© OpenStreetMap contributors",
+        "url": "https://www.openstreetmap.org/copyright",
+        "note": "OSM 数据在 ODbL 许可下使用；展示需署名 OpenStreetMap contributors"
+      },
+      "rawReference": "D:\\project\\citydomain-brain\\backend\\data\\osm\\guangdong-261207.osm.pbf",
+      "clipApplied": true,
+      "meta": {
+        "inputFeatureCount": 87,
+        "removedByClip": 9,
+        "skippedInvalid": 0
+      }
+    },
+    {
+      "datasetId": "ds_osm_bridge_tunnel_d893561b",
+      "datasetType": "BRIDGE_TUNNEL",
+      "provider": "OSM",
+      "fetchedAt": "2026-12-17T04:36:57.352009Z",
+      "dataMode": "REAL",
+      "sourceCrs": "EPSG:4326",
+      "sourceCoordinateSystem": "WGS84",
+      "internalCrs": "EPSG:4326",
+      "transformationApplied": [
+        "按分析区域几何裁剪（intersection）"
+      ],
+      "featureCount": 640,
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 130 个区域外/无交集要素"
+      ],
+      "licenseMetadata": {
+        "name": "ODbL 1.0",
+        "attribution": "© OpenStreetMap contributors",
+        "url": "https://www.openstreetmap.org/copyright",
+        "note": "OSM 数据在 ODbL 许可下使用；展示需署名 OpenStreetMap contributors"
+      },
+      "rawReference": "D:\\project\\citydomain-brain\\backend\\data\\osm\\guangdong-261207.osm.pbf",
+      "clipApplied": true,
+      "meta": {
+        "inputFeatureCount": 770,
+        "removedByClip": 130,
+        "skippedInvalid": 0
+      }
+    }
+  ],
+  "environment": {
+    "areaSquareKilometers": 28.263,
+    "roadLengthKilometers": 850.1649,
+    "roadDensityKmPerKm2": 30.0805,
+    "roadFeatureCount": 5665,
+    "waterFeatureCount": 78,
+    "waterAreaSquareKilometers": 0.482824,
+    "waterLengthKilometers": 6.5144,
+    "bridgeCount": 488,
+    "tunnelCount": 152,
+    "network": {
+      "available": true,
+      "status": "GOOD",
+      "nodeCount": 9017,
+      "edgeCount": 13201,
+      "connectedComponentCount": 1,
+      "largestComponentNodes": 9017,
+      "largestComponentRatio": 1.0,
+      "deadEndCount": 1239,
+      "deadEndRatio": 0.137407,
+      "isolatedNodeCount": 0,
+      "warnings": [
+        "悬挂节点占比 13.7%，路网末端/断裂可能影响可达性判断"
+      ],
+      "networkType": "walking",
+      "source": "OSM",
+      "extraction": "pyrosm.get_network(network_type='walking') -> to_graph(networkx)"
+    },
+    "networkCoverageEnabled": false,
+    "networkCoverageNote": "MVP 未启用网络距离覆盖；覆盖指标为欧氏距离缓冲口径，不代表真实道路可达性或步行时间",
+    "bridgeEvidenceNote": "桥梁/隧道数量为 OSM 中带 bridge/tunnel 标签的要素（way）计数，同一结构可能分为多段，不等于独立桥梁/隧道座数；缺失标签不代表现实中没有桥梁，跨河连通性仍需实地核查",
+    "dataMode": "REAL",
+    "warnings": [
+      "悬挂节点占比 13.7%，路网末端/断裂可能影响可达性判断"
+    ],
+    "summary": "区域面积约 28.26 km²；道路长度约 850.2 km（密度 30.1 km/km²）；水系要素 78 个；桥梁标签 488 处、隧道标签 152 处；路网诊断已完成。",
+    "networkSummary": "节点 9017 个、边 13201 条、连通分量 1 个、最大分量占比 100.0%、悬挂节点占比 13.7%"
+  },
+  "explanation": {
+    "summary": "在“广东省深圳市南山区深圳大学(公交站)”区域（约 28.26 km²）内共识别 152 家药店；以 500 米欧氏距离为服务半径，面积覆盖率为 71.5%（覆盖 20.22 km²，未覆盖 8.05 km²）。需求代理覆盖基线为 78.1%（需求锚点 POI 密度代理（住宅小区等居住类 POI，非人口数据），非真实人口口径）。在新增不超过 3 家药店的预算下，MCLP 组合优化状态 OPTIMAL，从候选点中选出 3 个：cand_018、cand_038、cand_064；预计新增覆盖代理需求权重 13.18，需求代理覆盖率由 78.1% 提升至 84.6%。",
+    "narration": "本次结果使用真实数据源。在“广东省深圳市南山区深圳大学(公交站)”区域（约28.26 km²）内识别出152家药店；以500米欧氏距离为服务半径，面积覆盖率为71.5%（覆盖20.22 km²，未覆盖8.05 km²）。需求代理覆盖基线为78.1%，该口径为需求锚点POI密度代理（住宅小区等居住类POI），并非真实人口数据。在新增不超过3家药店的预算下，MCLP组合优化状态为OPTIMAL，从候选点中选出cand_018、cand_038、cand_064，预计新增覆盖代理需求权重13.18，需求代理覆盖率由78.1%提升至84.6%。上述候选点仅为模型选点结果，不代表可建设地块、审批通过或盈利保证。",
+    "llmUsed": true,
+    "validation": "PASSED_NUMBER_GROUNDING",
+    "warning": null,
+    "rejectedNumbers": []
+  },
+  "limitations": [
+    "候选点是待进一步调查的分析位置，不等于可建设地块；未核验土地用途、产权、规划审批与禁建区。",
+    "需求为代理估计（住宅小区等 POI 密度或均匀网格），不是真实人口数据；面积覆盖率与需求覆盖率口径不同。",
+    "覆盖采用欧氏距离缓冲口径，不代表真实道路可达性、步行时间或实际消费行为。",
+    "结果不构成商业盈利预测、规划审批或投资建议；实施前需实地踏勘并核验现场条件。",
+    "本次覆盖采用欧氏距离（500.0 米）缓冲口径；网络距离覆盖未启用，不代表真实道路可达性、步行时间或实际消费行为。",
+    "桥梁/隧道数量为 OSM 中带 bridge/tunnel 标签的要素（way）计数，同一结构可能分为多段，不等于独立桥梁/隧道座数；缺失标签不代表现实中没有桥梁，跨河连通性仍需实地核查",
+    "MVP 未启用网络距离覆盖；覆盖指标为欧氏距离缓冲口径，不代表真实道路可达性或步行时间",
+    "需求代理网格不是人口数据；面积覆盖率与需求加权（代理）覆盖率分母不同，不得混用。",
+    "What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。"
+  ],
+  "dataQuality": {
+    "overallStatus": "DEGRADED",
+    "warnings": [
+      "缓冲区是以地理编码点为中心、在 UTM 米制投影下构造的欧氏圆，不代表真实道路可达范围",
+      "按分析区域过滤移除 45 个区域外 POI",
+      "去重移除 3 个重复 POI",
+      "高德 POI 检索（住宅小区）达到分页上限 4 页：返回 100 / 接口报告 599 条，结果可能不完整",
+      "按分析区域过滤移除 15 个区域外 POI",
+      "区域裁剪移除 943 个区域外/无交集要素",
+      "区域裁剪移除 9 个区域外/无交集要素",
+      "区域裁剪移除 130 个区域外/无交集要素",
+      "悬挂节点占比 13.7%，路网末端/断裂可能影响可达性判断"
+    ],
+    "checks": [
+      {
+        "name": "coordinateNormalization",
+        "status": "PASSED",
+        "note": "内部统一 WGS84；GCJ-02 数据逐点专用偏移转换，WGS84 数据不重复偏移"
+      },
+      {
+        "name": "geometryValidity",
+        "status": "PASSED",
+        "repairs": []
+      },
+      {
+        "name": "regionClipping",
+        "status": "PASSED",
+        "note": "POI 按区域 covers 过滤；道路/水系/桥梁按区域 intersection 裁剪"
+      },
+      {
+        "name": "dataCompleteness",
+        "status": "DEGRADED",
+        "note": "各数据集要素数与质量状态见 datasets"
+      },
+      {
+        "name": "dataModeDisclosure",
+        "status": "REAL",
+        "fallbackApplied": false
+      },
+      {
+        "name": "networkDiagnostics",
+        "status": "GOOD"
+      },
+      {
+        "name": "networkCoverage",
+        "status": "NOT_ENABLED",
+        "note": "网络距离覆盖未启用，覆盖指标为欧氏距离口径"
+      },
+      {
+        "name": "populationData",
+        "status": "NOT_AVAILABLE",
+        "note": "无可靠人口栅格/统计数据，需求为代理估计"
+      },
+      {
+        "name": "landUseData",
+        "status": "NOT_AVAILABLE",
+        "note": "无土地用途/产权/规划审批/禁建区数据，候选点不等于可建设地块"
+      },
+      {
+        "name": "temporalFreshness",
+        "status": "UNKNOWN",
+        "note": "AMap 为实时检索结果；OSM 为本地 PBF 快照；未进行时效性验证"
+      }
+    ]
+  },
+  "layers": [
+    {
+      "layerId": "region",
+      "layerType": "region",
+      "title": "分析区域边界",
+      "source": "AMAP",
+      "featureCount": 1,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "缓冲区是以地理编码点为中心、在 UTM 米制投影下构造的欧氏圆，不代表真实道路可达范围"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.033783Z",
+      "isProxy": false,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/region"
+    },
+    {
+      "layerId": "facilities",
+      "layerType": "facility",
+      "title": "现有药店 POI",
+      "source": "AMAP",
+      "featureCount": 152,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "按分析区域过滤移除 45 个区域外 POI",
+        "去重移除 3 个重复 POI"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.033854Z",
+      "isProxy": false,
+      "provider": "AMAP",
+      "attribution": "高德地图",
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/facilities"
+    },
+    {
+      "layerId": "roads",
+      "layerType": "road",
+      "title": "道路",
+      "source": "OSM",
+      "featureCount": 5665,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 943 个区域外/无交集要素"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.033927Z",
+      "isProxy": false,
+      "provider": "OSM",
+      "attribution": "© OpenStreetMap contributors",
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/roads"
+    },
+    {
+      "layerId": "waterways",
+      "layerType": "waterway",
+      "title": "水系",
+      "source": "OSM",
+      "featureCount": 78,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 9 个区域外/无交集要素"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.033935Z",
+      "isProxy": false,
+      "provider": "OSM",
+      "attribution": "© OpenStreetMap contributors",
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/waterways"
+    },
+    {
+      "layerId": "bridges",
+      "layerType": "bridge_tunnel",
+      "title": "桥梁/隧道",
+      "source": "OSM",
+      "featureCount": 640,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "区域裁剪移除 130 个区域外/无交集要素"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.033945Z",
+      "isProxy": false,
+      "provider": "OSM",
+      "attribution": "© OpenStreetMap contributors",
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/bridges"
+    },
+    {
+      "layerId": "coverage",
+      "layerType": "coverage",
+      "title": "现有服务覆盖区域（欧氏距离）",
+      "source": "DERIVED",
+      "featureCount": 1,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "欧氏距离覆盖：UTM 米制投影下服务半径缓冲区并集与区域求交，不代表真实道路可达性或步行时间"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.037290Z",
+      "isProxy": false,
+      "method": "EUCLIDEAN_BUFFER_UNION",
+      "thresholdMeters": 500.0,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/coverage"
+    },
+    {
+      "layerId": "uncovered_areas",
+      "layerType": "uncovered",
+      "title": "服务覆盖薄弱/未覆盖区域（欧氏缺口）",
+      "source": "DERIVED",
+      "featureCount": 1,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "欧氏距离覆盖：UTM 米制投影下服务半径缓冲区并集与区域求交，不代表真实道路可达性或步行时间"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.038171Z",
+      "isProxy": false,
+      "method": "EUCLIDEAN_BUFFER_UNION",
+      "thresholdMeters": 500.0,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/uncovered_areas"
+    },
+    {
+      "layerId": "demand_proxy",
+      "layerType": "demand_proxy",
+      "title": "需求代理网格（非人口数据）",
+      "source": "ANCHOR_POI_DENSITY_PROXY",
+      "featureCount": 448,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "需求代理网格仅用于相对需求强弱估计，不是真实人口数据，不得表述为真实人口覆盖率"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.040793Z",
+      "isProxy": true,
+      "basis": "ANCHOR_POI_DENSITY_PROXY",
+      "basisLabel": "需求锚点 POI 密度代理（住宅小区等居住类 POI，非人口数据）",
+      "spacingMeters": 250.0,
+      "totalWeight": 201.55,
+      "anchorCount": 85,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/demand_proxy"
+    },
+    {
+      "layerId": "candidates",
+      "layerType": "candidate",
+      "title": "候选点（单点评分与 MCLP 选中标记）",
+      "source": "DERIVED",
+      "featureCount": 80,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.040889Z",
+      "isProxy": false,
+      "selectionMethod": "MCLP_CP_SAT",
+      "singlePointRankingOnly": false,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/candidates"
+    },
+    {
+      "layerId": "candidate_service_areas",
+      "layerType": "candidate_service_area",
+      "title": "推荐候选点服务范围（欧氏距离）",
+      "source": "DERIVED",
+      "featureCount": 3,
+      "coordinateSystem": "WGS84",
+      "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+      "qualityStatus": "GOOD",
+      "warnings": [
+        "仅为 MCLP 选中候选点的欧氏服务范围示意，不代表真实道路可达范围"
+      ],
+      "dataMode": "REAL",
+      "updatedAt": "2026-12-17T04:37:07.043099Z",
+      "isProxy": false,
+      "selectionMethod": "MCLP_CP_SAT",
+      "thresholdMeters": 500.0,
+      "url": "/api/v1/tasks/task_4ce7ce958d8d4025/layers/candidate_service_areas"
+    }
+  ]
+}

@@ -1,0 +1,190 @@
+"""后台任务执行器（进程内线程池，MVP 单 Worker 限制）。
+
+- 协作式取消：取消接口置 CANCELLED 并设置标志；节点在安全检查点检查后抛出 TaskCancelledError。
+- 终态不可改写：完成/失败状态迁移与取消接口用同一把存储锁做原子检查。
+- 任务失败不伪装成功：任何未捕获错误都转为 FAILED 并发布 task_failed。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from app.core.exceptions import AppError, TaskCancelledError
+from app.domain.enums import TaskStatus
+from app.domain.events import utc_now_iso
+from app.domain.task import TaskError
+
+logger = logging.getLogger(__name__)
+
+
+class TaskExecutor:
+    def __init__(self, container: Any) -> None:
+        self.container = container
+        self.settings = container.settings
+        self.store = container.store
+        self.publisher = container.publisher
+        self.graph = container.graph
+        self._pool = ThreadPoolExecutor(
+            max_workers=max(1, int(self.settings.task_max_workers)),
+            thread_name_prefix="cdb-task",
+        )
+        self._shutdown = False
+        self._state_lock = threading.Lock()
+
+    def submit(self, task_id: str) -> None:
+        with self._state_lock:
+            if self._shutdown:
+                raise RuntimeError("task executor is shut down")
+            self._pool.submit(self._run, task_id)
+
+    def shutdown(self, wait: bool = False) -> None:
+        with self._state_lock:
+            if self._shutdown:
+                return
+            self._shutdown = True
+        self._pool.shutdown(wait=wait, cancel_futures=True)
+
+    # ------------------------------------------------------------------ runner
+    def _run(self, task_id: str) -> None:
+        store = self.store
+        started_monotonic = time.perf_counter()
+        try:
+            with store.lock:
+                task = store.get_task(task_id)
+                if task is None or task.status != TaskStatus.QUEUED:
+                    return
+                task = store.set_task_status(
+                    task_id,
+                    TaskStatus.RUNNING,
+                    startedAt=utc_now_iso(),
+                    finishedAt=None,
+                    currentStage="PARSING_INTENT",
+                    progress=None,
+                    error=None,
+                    clarification=None,
+                    warnings=[],
+                    dataModeFallback=None,
+                    effectiveDataMode=None,
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("failed to start task %s", task_id)
+            return
+
+        try:
+            self.publisher.publish(
+                task_id,
+                "task_started",
+                {
+                    "applicationType": task.applicationType,
+                    "requestedDataMode": task.requestedDataMode.value,
+                    "stage": "PARSING_INTENT",
+                    "message": "任务已进入后台执行",
+                },
+            )
+            self.container.create_workspace(task_id)
+            initial_state: dict[str, Any] = {
+                "task_id": task.taskId,
+                "session_id": task.sessionId,
+                "thread_id": task.threadId,
+                "user_prompt": task.userPrompt,
+                "application_type": task.applicationType,
+                "region_id": task.regionId,
+                "requested_data_mode": task.requestedDataMode.value,
+                "effective_data_mode": None,
+                "warnings": [],
+                "clarifications": [],
+                "awaiting_clarification": False,
+                "extracted_parameters": {},
+                "parameters": {},
+                "limitations": [],
+                "error": None,
+            }
+            final_state = self.graph.invoke(initial_state, {"recursion_limit": 80})
+            self._finish_success(task_id, final_state, started_monotonic)
+        except TaskCancelledError:
+            logger.info("task %s cancelled cooperatively at checkpoint", task_id)
+        except AppError as exc:
+            self._finish_failure(task_id, exc.code, exc.message, exc.details, started_monotonic)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("task %s failed unexpectedly: %s", task_id, exc)
+            self._finish_failure(task_id, "INTERNAL_ERROR", "任务执行发生未预期错误", {}, started_monotonic)
+        finally:
+            self.container.remove_workspace(task_id)
+
+    def _finish_success(self, task_id: str, final_state: dict[str, Any], started: float) -> None:
+        store = self.store
+        awaiting = bool(final_state.get("awaiting_clarification"))
+        completed = False
+        with store.lock:
+            task = store.get_task(task_id)
+            if task is None or task.status != TaskStatus.RUNNING:
+                return
+            if awaiting:
+                store.set_task_status(
+                    task_id,
+                    TaskStatus.WAITING_CLARIFICATION,
+                    currentStage="WAITING_CLARIFICATION",
+                    progress=None,
+                )
+                return
+            store.set_task_status(task_id, TaskStatus.COMPLETED, currentStage="COMPLETED", progress=None)
+            completed = True
+        if not completed:
+            return
+        state_after = store.get_task(task_id)
+        summary = final_state.get("summary")
+        coverage = final_state.get("coverage_metrics") or {}
+        optimization = final_state.get("optimization_summary") or {}
+        self.publisher.publish(
+            task_id,
+            "task_completed",
+            {
+                "status": "COMPLETED",
+                "summary": summary,
+                "metricsBrief": {
+                    "areaCoverageRatio": coverage.get("areaCoverageRatio"),
+                    "facilityCount": coverage.get("facilityCount"),
+                    "optimizationStatus": optimization.get("status"),
+                    "selectedCandidateIds": optimization.get("selectedCandidateIds", []),
+                },
+                "resultUrl": f"/api/v1/tasks/{task_id}/result",
+                "effectiveDataMode": state_after.effectiveDataMode.value if state_after and state_after.effectiveDataMode else None,
+                "durationMs": round((time.perf_counter() - started) * 1000, 2),
+            },
+        )
+
+    def _finish_failure(self, task_id: str, code: str, message: str, details: dict[str, Any], started: float) -> None:
+        store = self.store
+        failed = False
+        stage = None
+        with store.lock:
+            task = store.get_task(task_id)
+            if task is None or task.status != TaskStatus.RUNNING:
+                return
+            stage = task.currentStage
+            store.set_task_status(
+                task_id,
+                TaskStatus.FAILED,
+                currentStage="FAILED",
+                progress=None,
+                error=TaskError(code=code, message=message, details=details or {}, stage=stage),
+            )
+            failed = True
+        if not failed:
+            return
+        self.publisher.publish(
+            task_id,
+            "task_failed",
+            {
+                "code": code,
+                "message": message,
+                "details": details or {},
+                "stage": stage,
+                "retryable": False,
+                "durationMs": round((time.perf_counter() - started) * 1000, 2),
+            },
+        )

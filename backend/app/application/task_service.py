@@ -1,0 +1,222 @@
+"""任务用例：创建、查询、取消、澄清恢复、结果/候选/图层访问。"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import uuid
+from typing import Any
+
+from app.core.exceptions import AppError
+from app.domain.enums import TERMINAL_STATUSES, DataMode, TaskStatus, can_transition
+from app.domain.events import utc_now_iso
+from app.domain.task import ClarificationFieldModel, ClarificationState, TaskRecord
+from app.infrastructure.events import EventPublisher
+from app.infrastructure.store import InMemoryStore
+
+logger = logging.getLogger(__name__)
+
+
+class TaskService:
+    def __init__(
+        self,
+        settings: Any,
+        store: InMemoryStore,
+        applications: Any,
+        publisher: EventPublisher,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.applications = applications
+        self.publisher = publisher
+        self.executor: Any = None  # 容器初始化后注入，避免循环依赖
+
+    # ---------------------------------------------------------------- create
+    def create_task(
+        self,
+        *,
+        session_id: str | None,
+        region_id: str,
+        application_type: str,
+        user_prompt: str,
+        analysis_config: dict[str, Any],
+        data_mode: str | None,
+    ) -> TaskRecord:
+        region = self.store.get_region(region_id)
+        if region is None:
+            raise AppError("REGION_NOT_FOUND", f"区域不存在或已过期：{region_id}", {"regionId": region_id}, 404)
+        strategy = self.applications.get(application_type)
+        explicit: dict[str, Any] = {}
+        for name, item in (analysis_config or {}).items():
+            if isinstance(item, dict):
+                explicit[name] = item.get("value")
+            else:
+                explicit[name] = item
+        errors = strategy.validate_explicit(explicit)
+        if errors:
+            raise AppError(
+                "ANALYSIS_CONFIG_INVALID",
+                "analysisConfig 存在非法参数：" + "；".join(f"{k}: {v}" for k, v in errors.items()),
+                {"errors": errors},
+                status_code=422,
+            )
+        mode_raw = (data_mode or self.settings.data_mode or "REAL").strip().upper()
+        if mode_raw not in {m.value for m in DataMode}:
+            raise AppError("INVALID_REQUEST", f"不支持的数据模式：{data_mode}", {"supported": ["REAL", "MOCK", "AUTO"]}, 400)
+        mode = DataMode(mode_raw)
+        task_id = f"task_{uuid.uuid4().hex[:16]}"
+        thread_id = f"thread_{uuid.uuid4().hex[:16]}"
+        session = (session_id or "").strip() or f"session_{uuid.uuid4().hex[:12]}"
+        task = TaskRecord(
+            taskId=task_id,
+            sessionId=session,
+            threadId=thread_id,
+            status=TaskStatus.QUEUED,
+            applicationType=strategy.applicationType,
+            regionId=region_id,
+            userPrompt=user_prompt or "",
+            requestedDataMode=mode,
+            currentStage="QUEUED",
+        )
+        self.store.create_task(task, explicit)
+        if self.executor is not None:
+            self.executor.submit(task_id)
+        # 返回创建时的 QUEUED 快照（后台线程可能已迅速进入 RUNNING，但 POST 契约示例为 QUEUED）
+        return task.model_copy(deep=True)
+
+    # ------------------------------------------------------------------ read
+    def require_task(self, task_id: str) -> TaskRecord:
+        task = self.store.get_task(task_id)
+        if task is None:
+            raise AppError("TASK_NOT_FOUND", f"任务不存在或已过期：{task_id}", {"taskId": task_id}, 404)
+        return task
+
+    def get_task(self, task_id: str) -> TaskRecord:
+        return self.require_task(task_id)
+
+    # ---------------------------------------------------------------- cancel
+    def cancel_task(self, task_id: str) -> dict[str, Any]:
+        with self.store.lock:
+            task = self.store.get_task(task_id)
+            if task is None:
+                raise AppError("TASK_NOT_FOUND", f"任务不存在或已过期：{task_id}", {"taskId": task_id}, 404)
+            if task.status in TERMINAL_STATUSES:
+                raise AppError(
+                    "TASK_NOT_CANCELLABLE",
+                    "当前任务处于终态，无法取消",
+                    {"taskId": task_id, "status": task.status.value},
+                    status_code=409,
+                )
+            updated, previous = self.store.request_cancel(task_id)
+            assert updated is not None and previous is not None
+            self.publisher.publish(
+                task_id,
+                "task_cancelled",
+                {
+                    "previousStatus": previous.value,
+                    "cancelledAt": updated.finishedAt,
+                    "message": "任务已按协作式取消标志置为 CANCELLED；后台执行器将在下一个安全检查点停止，不再发布后续事件",
+                },
+            )
+            return {"taskId": updated.taskId, "status": updated.status.value}
+
+    # ---------------------------------------------------------- clarification
+    def submit_clarification(self, task_id: str, answers: dict[str, Any]) -> TaskRecord:
+        if not isinstance(answers, dict) or not answers:
+            raise AppError("INVALID_REQUEST", "answers 必须是非空对象", status_code=400)
+        with self.store.lock:
+            task = self.require_task(task_id)
+            if task.status != TaskStatus.WAITING_CLARIFICATION or task.clarification is None:
+                raise AppError(
+                    "CLARIFICATION_NOT_REQUIRED",
+                    "当前任务不处于等待澄清状态，或尚未请求澄清",
+                    {"taskId": task_id, "status": task.status.value},
+                    status_code=409,
+                )
+            strategy = self.applications.get(task.applicationType)
+            merged = dict(self.store.get_explicit_config(task_id))
+            merged.update(answers)
+            errors = strategy.validate_explicit(merged)
+            if errors:
+                raise AppError(
+                    "ANALYSIS_CONFIG_INVALID",
+                    "澄清答案不合法：" + "；".join(f"{k}: {v}" for k, v in errors.items()),
+                    {"errors": errors},
+                    status_code=422,
+                )
+            resolution = strategy.resolve(merged, {})
+            if resolution.clarifications:
+                raise AppError(
+                    "ANALYSIS_CONFIG_INVALID",
+                    "澄清信息仍不完整",
+                    {"missing": [c.parameterName for c in resolution.clarifications]},
+                    status_code=422,
+                )
+            if not can_transition(task.status, TaskStatus.QUEUED):
+                raise AppError("TASK_NOT_CANCELLABLE", "当前任务状态不允许恢复", {"status": task.status.value}, 409)
+            self.store.set_explicit_config(task_id, merged)
+
+            def mutate(t: TaskRecord) -> None:
+                t.status = TaskStatus.QUEUED
+                t.currentStage = "QUEUED"
+                t.progress = None
+                t.clarification = None
+                t.error = None
+                t.effectiveDataMode = None
+                t.dataModeFallback = None
+                t.warnings = []
+                t.finishedAt = None
+
+            updated = self.store.update_task(task_id, mutate)
+        if self.executor is not None:
+            self.executor.submit(task_id)
+        return updated
+
+    # ---------------------------------------------------------------- result
+    def _require_ready(self, task_id: str, kind: str, value: Any) -> Any:
+        task = self.require_task(task_id)
+        if value is None:
+            details: dict[str, Any] = {
+                "taskId": task_id,
+                "status": task.status.value,
+                "currentStage": task.currentStage,
+            }
+            if task.error is not None:
+                details["error"] = task.error.model_dump(mode="json")
+            raise AppError("RESULT_NOT_READY", f"{kind}尚未就绪（任务状态：{task.status.value}）", details, status_code=409)
+        return value
+
+    def get_result(self, task_id: str) -> dict[str, Any]:
+        result = self.store.get_result(task_id)
+        return self._require_ready(task_id, "任务结果", result)
+
+    def get_candidates(self, task_id: str) -> dict[str, Any]:
+        payload = self.store.get_candidates(task_id)
+        return self._require_ready(task_id, "候选点", payload)
+
+    def list_layers(self, task_id: str) -> dict[str, Any]:
+        task = self.require_task(task_id)
+        payloads = self.store.get_layer_payloads(task_id)
+        items: list[dict[str, Any]] = []
+        for layer_id, layer in payloads.items():
+            meta = {k: copy.deepcopy(v) for k, v in layer.items() if k != "geojson"}
+            meta["url"] = f"/api/v1/tasks/{task_id}/layers/{layer_id}"
+            items.append(meta)
+        return {"taskId": task_id, "status": task.status.value, "items": items, "count": len(items)}
+
+    def get_layer(self, task_id: str, layer_id: str) -> dict[str, Any]:
+        self.require_task(task_id)
+        layer = self.store.get_layer(task_id, layer_id)
+        if layer is None:
+            raise AppError(
+                "LAYER_NOT_FOUND",
+                f"图层不存在或尚未就绪：{layer_id}",
+                {"taskId": task_id, "layerId": layer_id},
+                status_code=404,
+            )
+        out = copy.deepcopy(layer)
+        out["url"] = f"/api/v1/tasks/{task_id}/layers/{layer_id}"
+        return out
+
+
+__all__ = ["TaskService", "ClarificationFieldModel", "ClarificationState", "utc_now_iso"]

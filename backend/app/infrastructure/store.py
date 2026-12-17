@@ -1,0 +1,166 @@
+"""进程内存储（MVP 限制：单 Worker、重启丢失状态）。
+
+线程安全：所有读写经 RLock；任务状态记录为权威来源，事件仅追加。
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from app.domain.enums import TaskStatus, can_transition
+from app.domain.events import EventEnvelope, utc_now_iso
+from app.domain.region import RegionRecord
+from app.domain.task import TaskRecord
+
+
+class InMemoryStore:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self._regions: dict[str, RegionRecord] = {}
+        self._tasks: dict[str, TaskRecord] = {}
+        self._events: dict[str, list[EventEnvelope]] = {}
+        self._results: dict[str, dict[str, Any]] = {}
+        self._candidates: dict[str, dict[str, Any]] = {}
+        self._layers: dict[str, dict[str, dict[str, Any]]] = {}
+        self._input_configs: dict[str, dict[str, Any]] = {}
+        self.cancel_flags: set[str] = set()
+
+    # ---------------------------------------------------------------- regions
+    def add_region(self, region: RegionRecord) -> None:
+        with self.lock:
+            self._regions[region.regionId] = region.model_copy(deep=True)
+
+    def get_region(self, region_id: str) -> RegionRecord | None:
+        with self.lock:
+            region = self._regions.get(region_id)
+            return region.model_copy(deep=True) if region is not None else None
+
+    # ------------------------------------------------------------------ tasks
+    def create_task(self, task: TaskRecord, explicit_config: dict[str, Any]) -> None:
+        with self.lock:
+            if task.taskId in self._tasks:
+                raise ValueError(f"task already exists: {task.taskId}")
+            self._tasks[task.taskId] = task.model_copy(deep=True)
+            self._events[task.taskId] = []
+            self._input_configs[task.taskId] = copy.deepcopy(explicit_config)
+
+    def get_task(self, task_id: str) -> TaskRecord | None:
+        with self.lock:
+            task = self._tasks.get(task_id)
+            return task.model_copy(deep=True) if task is not None else None
+
+    def get_explicit_config(self, task_id: str) -> dict[str, Any]:
+        with self.lock:
+            return copy.deepcopy(self._input_configs.get(task_id, {}))
+
+    def set_explicit_config(self, task_id: str, config: dict[str, Any]) -> None:
+        with self.lock:
+            self._input_configs[task_id] = copy.deepcopy(config)
+
+    def update_task(self, task_id: str, mutator: Callable[[TaskRecord], None]) -> TaskRecord:
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(task_id)
+            mutator(task)
+            task.updatedAt = utc_now_iso()
+            return task.model_copy(deep=True)
+
+    def set_task_status(self, task_id: str, target: TaskStatus, **fields: Any) -> TaskRecord:
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                raise KeyError(task_id)
+            if not can_transition(task.status, target):
+                raise ValueError(f"illegal task transition: {task.status} -> {target}")
+            task.status = target
+            for key, value in fields.items():
+                setattr(task, key, value)
+            if target in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+                task.finishedAt = task.finishedAt or utc_now_iso()
+            task.updatedAt = utc_now_iso()
+            return task.model_copy(deep=True)
+
+    def is_cancel_requested(self, task_id: str) -> bool:
+        with self.lock:
+            return task_id in self.cancel_flags or (task_id in self._tasks and self._tasks[task_id].status == TaskStatus.CANCELLED)
+
+    def request_cancel(self, task_id: str) -> tuple[TaskRecord | None, TaskStatus | None]:
+        """原子置为 CANCELLED 并加取消标志；返回 (新任务, 之前状态)。"""
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None:
+                return None, None
+            previous = task.status
+            self.cancel_flags.add(task_id)
+            task.status = TaskStatus.CANCELLED
+            task.currentStage = "CANCELLED"
+            task.finishedAt = task.finishedAt or utc_now_iso()
+            task.updatedAt = utc_now_iso()
+            return task.model_copy(deep=True), previous
+
+    # ----------------------------------------------------------------- events
+    def append_event(self, event: EventEnvelope) -> None:
+        with self.lock:
+            if event.taskId not in self._events:
+                raise KeyError(event.taskId)
+            self._events[event.taskId].append(event.model_copy(deep=True))
+
+    def get_events(self, task_id: str) -> list[EventEnvelope]:
+        with self.lock:
+            return [e.model_copy(deep=True) for e in self._events.get(task_id, [])]
+
+    def event_index(self, task_id: str, last_event_id: str | None) -> int:
+        with self.lock:
+            events = self._events.get(task_id, [])
+            if not last_event_id:
+                return 0
+            for idx, evt in enumerate(events):
+                if evt.eventId == last_event_id:
+                    return idx + 1
+            return 0
+
+    # ---------------------------------------------------------------- results
+    def set_result(self, task_id: str, result: dict[str, Any]) -> None:
+        with self.lock:
+            self._results[task_id] = copy.deepcopy(result)
+
+    def get_result(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            result = self._results.get(task_id)
+            return copy.deepcopy(result) if result is not None else None
+
+    def set_candidates(self, task_id: str, payload: dict[str, Any]) -> None:
+        with self.lock:
+            self._candidates[task_id] = copy.deepcopy(payload)
+
+    def get_candidates(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            payload = self._candidates.get(task_id)
+            return copy.deepcopy(payload) if payload is not None else None
+
+    # ----------------------------------------------------------------- layers
+    def set_layers(self, task_id: str, layers: list[dict[str, Any]]) -> None:
+        with self.lock:
+            self._layers[task_id] = {layer["layerId"]: copy.deepcopy(layer) for layer in layers}
+
+    def get_layer_payloads(self, task_id: str) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            return copy.deepcopy(self._layers.get(task_id, {}))
+
+    def get_layer(self, task_id: str, layer_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            layer = self._layers.get(task_id, {}).get(layer_id)
+            return copy.deepcopy(layer) if layer is not None else None
+
+    # ------------------------------------------------------------ introspection
+    def stats(self) -> dict[str, int]:
+        with self.lock:
+            return {
+                "regions": len(self._regions),
+                "tasks": len(self._tasks),
+                "events": sum(len(v) for v in self._events.values()),
+            }

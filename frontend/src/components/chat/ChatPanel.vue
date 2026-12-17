@@ -1,0 +1,134 @@
+<script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
+
+import { useChatStore } from '@/stores/chat'
+
+const chat = useChatStore()
+const listRef = ref<HTMLElement | null>(null)
+
+watch(
+  () => chat.messages.length,
+  async () => {
+    await nextTick()
+    if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
+  },
+)
+</script>
+
+<template>
+  <section ref="listRef" class="chat-list scroll-thin" aria-label="对话记录">
+    <article v-for="message in chat.messages" :key="message.id" class="message" :class="[`role-${message.role}`, `kind-${message.kind}`]">
+      <div v-if="message.role === 'assistant'" class="avatar avatar-ai" aria-hidden="true">智</div>
+      <div v-if="message.role !== 'system'" class="bubble">
+        <div class="bubble-role">
+          {{ message.role === 'user' ? '你' : '城域智脑' }}
+          <span class="muted">{{ new Date(message.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) }}</span>
+        </div>
+        <div class="pre-wrap">{{ message.content }}</div>
+      </div>
+      <div v-else class="system-pill" :class="`system-${message.kind}`">{{ message.content }}</div>
+    </article>
+  </section>
+</template>
+
+<style scoped>
+.chat-list {
+  flex: 1;
+  min-height: 60px;
+  overflow-y: auto;
+  padding: 4px 2px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.message {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  max-width: 100%;
+}
+.role-user {
+  justify-content: flex-end;
+}
+.avatar {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.avatar-ai {
+  background: linear-gradient(135deg, #2563eb, #0f766e);
+  color: #ffffff;
+}
+.bubble {
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 12.5px;
+  line-height: 1.62;
+  max-width: calc(100% - 36px);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  word-break: break-word;
+}
+.role-user .bubble {
+  max-width: 88%;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+.role-user .bubble-role {
+  color: rgba(255, 255, 255, 0.78);
+}
+.role-user .bubble-role .muted {
+  color: rgba(255, 255, 255, 0.62);
+}
+.bubble-role {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 3px;
+  letter-spacing: 0.02em;
+}
+.bubble-role .muted {
+  font-weight: 400;
+  font-size: 10px;
+}
+.kind-info .bubble {
+  background: #f8fbff;
+  border-color: #dbeafe;
+}
+.kind-result .bubble {
+  background: #f6fef9;
+  border-color: #bbf7d0;
+}
+.kind-error .bubble {
+  background: var(--danger-soft);
+  border-color: #fecaca;
+  color: #991b1b;
+}
+.system-pill {
+  margin: 0 auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #eef2f7;
+  color: #64748b;
+  font-size: 10.5px;
+  max-width: 100%;
+  word-break: break-all;
+  text-align: center;
+}
+.system-error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+</style>

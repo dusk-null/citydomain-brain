@@ -1,0 +1,218 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+
+import { useMapStore } from '@/stores/map'
+import { useTaskStore } from '@/stores/task'
+
+const taskStore = useTaskStore()
+const mapStore = useMapStore()
+
+const payload = computed(() => taskStore.candidates)
+const items = computed(() => payload.value?.items ?? [])
+const isOptimized = computed(() => payload.value?.optimizationStatus === 'OPTIMAL' || payload.value?.optimizationStatus === 'FEASIBLE')
+
+function select(candidateId: string) {
+  mapStore.selectCandidate(candidateId)
+  mapStore.setLayerVisible('candidates', true)
+}
+</script>
+
+<template>
+  <div v-if="payload" class="candidate-list-wrap">
+    <div class="sel-banner" :class="isOptimized ? 'sel-ok' : 'sel-warn'">
+      <template v-if="isOptimized">
+        <b>选择方法：MCLP 组合优化（{{ payload.selectionMethod }}）</b>
+        <div>
+          状态 <span class="mono">{{ payload.optimizationStatus }}</span> · 请求新增 {{ payload.requestedFacilityCount }} 家，实际选中
+          {{ payload.selectedCandidateIds.length }} 个；目标值 {{ payload.optimizationSummary.objectiveValue }}（新增覆盖代理需求权重）。
+          {{ payload.optimizationSummary.message }}
+        </div>
+      </template>
+      <template v-else>
+        <b>组合优化未得到可行解（{{ payload.optimizationStatus }}）</b>
+        <div>{{ payload.optimizationMessage }} 以下列表仅为单点评分排序（{{ payload.selectionMethod }}），不代表组合最优，不应直接作为推荐方案。</div>
+      </template>
+    </div>
+
+    <div v-if="!items.length" class="empty-state">
+      <strong>没有满足硬约束的候选点</strong>
+      <span>区域可能已被现有服务完全覆盖，或未覆盖区被水体/最小间距等约束排除。组合优化状态：{{ payload.optimizationStatus }}。</span>
+    </div>
+
+    <div v-else class="candidate-list scroll-thin">
+      <button
+        v-for="item in items"
+        :key="item.candidateId"
+        type="button"
+        class="candidate-row"
+        :class="{ selected: item.candidateId === mapStore.selectedCandidateId, picked: item.selectedByOptimization }"
+        @click="select(item.candidateId)"
+      >
+        <span class="rank-box" :class="{ picked: item.selectedByOptimization }">{{ item.rank }}</span>
+        <span class="row-main">
+          <span class="row-top">
+            <span class="cand-id mono">{{ item.candidateId }}</span>
+            <span v-if="item.selectedByOptimization" class="badge badge-green">★ MCLP 选中 #{{ item.optimizationRank }}</span>
+            <span v-else-if="isOptimized" class="badge badge-gray">未入选</span>
+            <span v-else class="badge badge-amber">仅单点评分</span>
+          </span>
+          <span class="score-row">
+            <span class="score-bar"><i :style="{ width: `${Math.max(2, item.score * 100)}%` }"></i></span>
+            <span class="score-num">{{ item.score.toFixed(4) }}</span>
+          </span>
+          <span class="row-sub">新增代理需求权重 {{ item.estimatedNewDemandWeight.toFixed(2) }} · {{ item.reasons[0] }}</span>
+        </span>
+      </button>
+    </div>
+    <p class="list-note">
+      单点评分与组合优化是两套口径：左上角序号为单点评分名次；绿色「MCLP 选中」才来自 CP-SAT 组合优化。<b>未入选不代表位置差，入选也不代表可建设。</b>
+    </p>
+  </div>
+  <div v-else class="empty-state"><span class="spinner"></span> 正在加载候选点…</div>
+</template>
+
+<style scoped>
+.candidate-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.sel-banner {
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  border: 1px solid transparent;
+}
+.sel-banner b {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+.sel-ok {
+  background: var(--accent-soft);
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+.sel-warn {
+  background: var(--warning-soft);
+  border-color: #fde68a;
+  color: #78350f;
+}
+.candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 258px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.candidate-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  border-radius: 9px;
+  padding: 7px 8px;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.candidate-row:hover {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+.candidate-row.picked {
+  border-color: #a7f3d0;
+  background: #f7fefb;
+}
+.candidate-row.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+.rank-box {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  color: #475569;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+}
+.rank-box.picked {
+  background: #059669;
+  color: #ffffff;
+}
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cand-id {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--text);
+}
+.row-top .badge {
+  height: 18px;
+  font-size: 9.5px;
+  padding: 0 6px;
+}
+.score-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.score-bar {
+  flex: 1;
+  height: 5px;
+  background: #eef2f7;
+  border-radius: 99px;
+  overflow: hidden;
+}
+.score-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #fbbf24, #f59e0b);
+}
+.candidate-row.picked .score-bar i {
+  background: linear-gradient(90deg, #34d399, #059669);
+}
+.score-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  width: 44px;
+  text-align: right;
+  flex: none;
+}
+.row-sub {
+  font-size: 10.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.list-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: #64748b;
+}
+</style>

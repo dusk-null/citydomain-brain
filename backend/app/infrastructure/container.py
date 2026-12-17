@@ -1,0 +1,77 @@
+"""依赖容器：组装 providers、application services、Agent graph、executor 与存储。"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from app.agent.graph.builder import build_workflow
+from app.agent.llm import ExplanationGenerator, RequestParser
+from app.agent.registry.capabilities import build_default_registry
+from app.application.map_data_service import MapDataService
+from app.application.region_service import RegionService
+from app.application.spatial_normalizer import SpatialNormalizer
+from app.application.task_service import TaskService
+from app.application.workspace import TaskWorkspace
+from app.applications.registry import ApplicationRegistry
+from app.core.config import Settings
+from app.infrastructure.events import EventPublisher
+from app.infrastructure.executor import TaskExecutor
+from app.infrastructure.store import InMemoryStore
+from app.providers.amap.client import AmapProvider
+from app.providers.mock.provider import MockDataProvider
+from app.providers.osm.client import OsmProvider
+
+
+class Container:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.store = InMemoryStore()
+        self.publisher = EventPublisher(self.store)
+
+        self.amap = AmapProvider(settings)
+        self.osm = OsmProvider(settings)
+        self.mock = MockDataProvider()
+        self.applications = ApplicationRegistry()
+        self.capabilities = build_default_registry()
+
+        self.region_service = RegionService(self.store, self.amap)
+        self.map_data = MapDataService(settings, self.amap, self.osm, self.mock)
+        self.normalizer = SpatialNormalizer()
+        self.parser = RequestParser(settings)
+        self.explainer = ExplanationGenerator(settings)
+
+        self.workspaces: dict[str, TaskWorkspace] = {}
+        self._workspaces_lock = threading.RLock()
+
+        self.task_service = TaskService(settings, self.store, self.applications, self.publisher)
+
+        # 图节点通过 container 访问服务；State 仅保存可序列化数据
+        self.graph, self.nodes = build_workflow(self)
+        self.executor = TaskExecutor(self)
+        self.task_service.executor = self.executor
+
+    def create_workspace(self, task_id: str) -> TaskWorkspace:
+        with self._workspaces_lock:
+            ws = TaskWorkspace(task_id=task_id)
+            self.workspaces[task_id] = ws
+            return ws
+
+    def get_workspace(self, task_id: str) -> TaskWorkspace:
+        with self._workspaces_lock:
+            return self.workspaces[task_id]
+
+    def remove_workspace(self, task_id: str) -> None:
+        with self._workspaces_lock:
+            self.workspaces.pop(task_id, None)
+
+    def shutdown(self) -> None:
+        self.executor.shutdown(wait=False)
+
+
+def build_container(settings: Settings) -> Container:
+    return Container(settings)
+
+
+def get_container(app: Any) -> Container:
+    return app.state.container

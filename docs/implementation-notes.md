@@ -1,0 +1,138 @@
+# 实现说明与接口补充约定
+
+本文记录 CityDomain Brain V3.0 实现相对原始设计文档（`CityDomain-Brain-V3.0-完整开发文档/`）的**补充字段、扩展枚举、明确化的实现语义与已知偏离**。原始文档仍是需求与验收基线；发生冲突时以更安全、更可追溯的一侧为准并在此披露。
+
+## 1. 版本与环境事实
+
+- 后端：Python 3.14.10 x64 / FastAPI 0.165.2 / Pydantic 2.14.4 / LangGraph 1.2.25 / LangChain 1.5.2 / OR-Tools 9.15.6755 / GeoPandas 1.2.1 / Shapely 2.2.0 / PyProj 3.8.0 / pyrosm 0.29.1（直接依赖，正式 OSM PBF Provider）。
+- 前端：Vue 3.5 / TypeScript 5.9 / Vite 7.3 / Pinia 3 / Vue Router 4 / Axios 1 / ECharts 6 / ESLint 9 + Prettier 3；精确版本见 `frontend/package-lock.json`。
+- 依赖锁定：`backend/requirements.txt` 维护直接依赖固定版本，`backend/requirements-lock.txt` 由 `pip freeze` 重新生成；`pip check` 无冲突。
+
+## 2. 统一响应与错误码
+
+- 所有接口（含 `/health`、`/api/v1/ping`）成功均返回 `{success:true, data, requestId}`，失败返回 `{success:false, code, message, details, requestId}`；响应头带 `X-Request-Id`，支持外部传入合法 requestId 回显（便于日志串联）。
+- `POST /api/v1/analyses` 返回 **HTTP 202** 和创建时的 `QUEUED` 快照（后台线程可能已经进入 RUNNING，但创建响应契约保持 QUEUED）。
+- 在文档建议错误码之外，实现补充了以下明确错误码（`backend/app/core/exceptions.py`）：
+
+| 错误码 | HTTP | 语义 |
+|---|---:|---|
+| `UNSUPPORTED_APPLICATION` | 422 | `applicationType` 非 PHARMACY，或 userPrompt 明确请求医院/学校/便利店等不支持行业 |
+| `CLARIFICATION_NOT_REQUIRED` | 409 | 任务不在 `WAITING_CLARIFICATION` 或没有待澄清字段时提交澄清 |
+| `RESULT_NOT_READY` | 409 | 任务尚未完成/失败/取消，结果、候选点或图层尚不可取 |
+| `LAYER_NOT_FOUND` | 404 | 图层 ID 不存在 |
+
+- 终态取消固定返回 `TASK_NOT_CANCELLABLE`（409）；成功取消后状态为 `CANCELLED`。全仓不存在 `TASK_NOT_CANCELLED` 这一错误码。
+- `/health` 返回版本、Python、非敏感能力布尔值（是否配置 Key）与运行限制（单 Worker、内存任务存储、重启丢失、网络覆盖未启用），不返回任何密钥。
+
+## 3. 区域接口与坐标语义
+
+- 区域输出在文档示例字段之外补充：`coordinateSystem:"WGS84"`、`internalCrs:"EPSG:4326"`、`metricCrs`、`centroid`、`bbox`、`vertexCount`、`transformationApplied`、`repairOperations`、`warnings`、`radiusMeters`、`sourceProvider`、`createdAt`。
+- **几何输出的坐标语义统一为 WGS84**（GeoJSON `[longitude, latitude]`）；`sourceCoordinateSystem` / `sourceCrs` 保留原始输入或上游坐标系（AMAP 行政区/地址编码为 `GCJ02`，OSM 为 `WGS84`）。前端与调用方不得把 `sourceCoordinateSystem=GCJ02` 误当作输出几何仍是 GCJ-02。
+- `Rectangle` 仅作为输入兼容：后端将其转换为闭合 `Polygon`，记录 `repairOperations:"Rectangle -> Polygon…"`；内部与输出只允许 `Polygon`/`MultiPolygon`。
+- 无效自相交几何使用 `make_valid` 修复并把原原因写入 `repairOperations` 与 `warnings`；无法修复、空几何、越界坐标、面积过小（<10 m²）或过大、顶点数超过 20000 均返回 `INVALID_GEOMETRY`。
+- 地址 + 半径：高德地理编码（GCJ-02）→ 专用偏移转换 WGS84 → 按点选 UTM 带（深圳一带 EPSG:32649）→ 米制投影中 `buffer(radiusMeters, quad_segs=32)` → 回投 WGS84 标准化；不预生成/缓存区域几何。
+- 行政区：高德 `/v3/config/district?extensions=all` 边界 polyline；同名异地（如“南山区”）必须用 `city` 消歧，无法唯一确定时返回 `REGION_NOT_FOUND`（409）并列出候选；多段边界用 `|` 解析为 MultiPolygon。高德 fetch 实测：`深圳市 + 南山区` 匹配 adcode 440305，而非鹤岗市南山区。
+- 区域存储为进程内内存；服务重启后 regionId 失效（`REGION_NOT_FOUND`）。
+
+## 4. 数据接入与数据模式语义
+
+### 4.1 REAL / MOCK / AUTO
+
+- `REAL`：只调用真实 Provider。药店 POI、OSM 道路为核心依赖，任一失败即任务 `FAILED`（`DATA_PROVIDER_ERROR` / `DATA_INSUFFICIENT`），`effectiveDataMode=null`，不会发布 `data_mode_fallback` 或 `task_completed`。
+- `MOCK`：不调用任何外部数据源；所有数据由确定性 `MockDataProvider` 生成（同区域相同结果），每个数据集 `provider=MOCK`、`dataMode=MOCK`、`qualityStatus=DEGRADED` 且带显式警告；事件、任务、结果、候选点、每个图层都携带 MOCK 标识；总结/解释首句标注模拟数据。
+- `AUTO`：先走 REAL 整批获取；只有 `ALLOW_AUTO_MOCK_FALLBACK=true` 才允许降级为整批 MOCK。降级记录 `dataModeFallback={fallbackApplied, requestedDataMode:"AUTO", effectiveDataMode:"MOCK", reason, failedCode, occurredAt}`，依次发布 `data_acquisition_started → data_mode_fallback → data_acquisition_completed … → task_completed`；结果 `dataMode`、`dataQuality.isMock`、限制列表与摘要均披露。未允许降级时任务失败并在错误 details 中说明 `fallbackAllowed=false`。
+- 需求锚点 POI（如住宅小区）属于**辅助数据**：REAL 中获取失败或为空只降级为均匀代理网格并写入警告，不切换数据模式；主流程仍全部为真实数据。真实实测中高德住宅小区检索 599 条、上限 4 页返回 100 条，因此标记 `DEGRADED` 并警告分页截断，这是如实披露数据不完整。
+
+### 4.2 高德 Provider
+
+- 阶段 0 探测发现 `/v3/place/text` 会混入同名异地 POI，因此正式实现改用 `/v3/place/polygon` 做矩形 bbox 检索（每页 25 条，按页顺序拉取），再由标准化阶段按真实区域几何 `covers` 精确过滤、按 `poiId` 去重。
+- 药店 `AMAP_POI_MAX_PAGES` 默认 10 页；住宅小区需求锚点 `AMAP_DEMAND_POI_MAX_PAGES` 默认 4 页。达到上限且接口报告总数更大时 `qualityStatus=DEGRADED` 并警告“结果可能不完整”，不会把有限分页说成全量。
+- 限流：免费 Key 实测出现过 `CUQPS_HAS_EXCEEDED_THE_LIMIT（infocode=10021）`。默认顺序请求间隔 `AMAP_REQUEST_INTERVAL_SECONDS=0.4`（约 2.5 QPS），对 `10004/10019/10020/10021/10022/10023` 做有限指数退避（`AMAP_MAX_RETRIES` 控制次数，默认 2），其余业务错误立即 `DATA_PROVIDER_ERROR`。
+- 请求超时 `AMAP_TIMEOUT_SECONDS=15`；对网络/5xx/429 做有限重试；不打印或返回 Key；`raw_reference` 不包含 Key。
+- 地理编码 `/geocode/geo` 取首条结果，空结果返回 `REGION_NOT_FOUND`。
+
+### 4.3 OSM Provider 与路网诊断
+
+- 正式实现只读本地 PBF（`OSM_PBF_PATH`，默认 `backend/data/osm/guangdong-261207.osm.pbf`），不依赖公共 Overpass（阶段 0 实测不可用）。
+- 一次 `fetch_bundle` 提取：`highway` 道路、`natural=water` + `waterway` 水系、`bridge` / `tunnel` 标签要素；源坐标 WGS84；ODbL 署名写入每个数据集的 `licenseMetadata`。
+- `NETWORK_DIAGNOSTICS_ENABLED=true` 时使用 pyrosm `get_network(network_type="walking")` + `to_graph(networkx)` 做**连通性诊断**：节点/边数、连通分量数、最大分量占比、悬挂节点占比、孤立节点数；真实运行失败仅降级为 `available=false` 警告，不阻断欧氏覆盖主流程。
+- **网络距离覆盖没有启用**：能力注册表中 `network_coverage.enabled=false`，并有明确 `disabledReason`。覆盖指标始终是 `distanceType=EUCLIDEAN`；环境摘要与限制中给出“网络覆盖未启用”的显著说明。桥梁/隧道数为 OSM 带标签的 way 数，不是独立座数；缺失标签仅能说明证据不足。
+
+## 5. 覆盖、需求代理、候选点与优化口径
+
+### 5.1 欧氏覆盖
+
+- 在区域 UTM 米制投影下对每家既有药店做服务半径缓冲（`quad_segs=16`，可配置），取并集后与区域求交；未覆盖区 = 区域 − 并集。
+- 面积覆盖率 = 覆盖区面积 ÷ 分析区域面积（分母固定为区域；输出 `coveredAreaSquareMeters`、`uncoveredAreaSquareMeters`、`regionAreaSquareMeters`、`areaCoverageRatio`、`metricCrs`、算法名/版本/方法说明）。含 `covered+uncovered≈region` 的一致性设计。
+- 不输出任何“真实人口覆盖率”；无可靠人口栅格/统计数据的检查项固定为 `NOT_AVAILABLE`。
+
+### 5.2 需求代理网格
+
+- 在区域内生成自适应间距网格（默认起始 250 m，上限 1800 点，超过自动放大间距，确定性）。每个网格点为 `DemandPoint`（权重、锚点数、WGS84 坐标）。
+- 有真实需求锚点 POI（高德“住宅小区”检索，已过滤到区域）时：`weight = 0.25 + 0.75 × 锚点数 / 最大锚点数`，锚点影响半径默认 800 m；`basis=ANCHOR_POI_DENSITY_PROXY`。无锚点或获取失败时退化为均匀权重 `UNIFORM_GRID` 并明确声明“不代表真实人口分布”。
+- 代理需求权重为无量纲相对值；结果与 UI 始终标 `isProxy=true`、`notPopulation=true`、`basisLabel` 与限制说明。
+
+### 5.3 候选点与硬约束
+
+- 仅从**现有覆盖未覆盖区**内生成候选（不把已覆盖区域作为新增候选来源）；起点间距自适应：取 `min(candidateGridMeters, max(40m, sqrt(uncoveredArea/maxCandidates)*0.95))`，再按 `maxCandidates`（默认 80）逐步放大/确定性截断，保证有限时间与可复现。候选兜底为最大未覆盖多边形的内部代表点。
+- 硬约束：位于未覆盖区域内；排除水体缓冲（默认 30 m）；距最近既有药店不小于 `minDistanceToExistingMeters`（默认 80 m）；数量受 `maxCandidates` 限制。未生成候选时明确警告，不伪造候选。
+- 单点评分（默认权重在 `backend/app/applications/pharmacy/config.json`，版本 1.0.0）：`demandDensity 0.45`（半径内全部代理需求权重/候选间最大值归一化）、`coverageGap 0.35`（到最近既有药店距离/(2×阈值) 截断 0–1）、`roadAccessibility 0.20`（exp(−最近道路距离/300 m)）。权重由行业配置注入，不硬编码在 `spatial/`。
+- 缺失维度（如无道路数据、所有候选半径内无需求点）标 `available=false`、`weightApplied=0`，仅对有效维度重新归一化，并在候选与结果中披露；绝不把缺失值默认为 0 而不说明。
+- 单点评分排序 `rank` 与 MCLP 选中集合严格分开：`selectedByOptimization`、`optimizationRank`（选中集合内的**标记序号，不是优先级**）、`selectionGroup`、`singlePointRank`。
+
+### 5.4 MCLP 与 What-if
+
+- 求解器：Google OR-Tools CP-SAT，`num_search_workers=1`、固定种子、默认时间限制 5 秒。模型：`max Σ w_i y_i`，`y_i ≤ Σ_{j covers i} x_j`，`Σ x_j ≤ k`，`x,y∈{0,1}`；`w_i` 仅取**尚未被既有药店覆盖**的代理需求权重（目标值为新增覆盖权重）。返回状态 `OPTIMAL / FEASIBLE / INFEASIBLE / TIMEOUT / MODEL_INVALID / NO_CANDIDATES / NO_UNMET_DEMAND / INVALID_INPUT` 及目标值、选中索引、耗时、gap、约束记录。
+- 仅当状态为 `OPTIMAL` 或 `FEASIBLE` 才输出推荐集合，`selectionMethod="MCLP_CP_SAT"`；`FEASIBLE` 在警告与报告中标明“未证明最优”并给 gap。无可行解时 `selectedCandidateIds=[]`、`selectionMethod` 为 `SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED`（或 `NONE_NO_CANDIDATES`），前端/报告明确说明候选列表只是单点评分排序、不得当作推荐方案。
+- What-if 默认对 `[1,2,3]` 与本次 `k` 的并集逐一求解，使用同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数；每案记录 `facilityCount/selectedCandidateIds/status/objectiveValue/newlyCoveredWeight/baselineCoverageRatio/coverageRatioAfter/improvement/solveTimeMs/gap/assumption`。比较的是**代理需求覆盖率**（按权重），不是面积覆盖率或真实人口覆盖率。若 k 大于候选点数，受预算 ≤k 约束可少于 k 个选中，会给出警告。
+- 未实现 p-median / p-center（列为后续迭代）。
+
+## 6. Agent 工作流与解释约束
+
+- LangGraph `StateGraph` 16 个节点：`parse_intent → extract_parameters → resolve_parameters → validate_parameters → check_clarification →(clarify→END | continue)→ plan_capabilities → acquire_region_data → normalize_spatial_data → detect_environment → select_algorithm → run_coverage_analysis → generate_candidates → run_optimization → build_evidence → generate_explanation → persist_result`。State 仅存可序列化数据；重几何/中间对象在工作线程 `TaskWorkspace` 中通过引用访问，不进入 State。
+- Capability Registry 登记名称、版本、输入输出摘要、前置条件、数据依赖、超时、重试、风险等级、权限、启用状态；`network_coverage` 注册但禁用；执行节点在运行前再次检查实际上下文条件。
+- DeepSeek 解析：`ChatOpenAI.with_structured_output(ParsedRequest)`，仅输出 applicationType/goal/newFacilityCount/serviceThresholdMeters/unsupportedReason/confidence；LLM 未填的字段用确定性规则补全；未配置 Key / 关闭 / 调用失败时自动回退确定性中文规则解析并在 warnings 标注来源。LLM 输出一律经 `ParameterSpec.validate` 二次校验：LLM 非法值标 `NEEDS_CONFIRMATION` 并进入澄清，不会被默认值覆盖；用户显式非法值在创建/澄清接口直接 422 `ANALYSIS_CONFIG_INVALID`。
+- 解释生成：主报告为**确定性证据模板**（`EVIDENCE_TEMPLATE` v1.0.0），所有数字来自结构化指标；可选 DeepSeek 语言润色输出到 `explanation.narration`，通过数字证据校验（正则提取所有数字必须在证据数字集合中）才保留，否则回退模板并记录 `validation=REJECTED_UNGROUNDED_NUMBERS` 或 `FALLBACK_TO_TEMPLATE`。真实任务实测 `llmUsed=true`、`PASSED_NUMBER_GROUNDING`。
+- 不支持行业的 userPrompt（明确出现医院/学校/便利店等且无药店关键词）在 `parse_intent` 阶段抛 `UNSUPPORTED_APPLICATION`，任务 `FAILED`，不会运行参数/数据/空间节点。越权提示注入文本只被当作待解析数据，无法访问工具/文件/系统提示。
+- 提示注入 / 无证据指令：规则解析器只返回固定结构字段；LLM 提示词明确拒绝越权要求；报告不会引用 LLM 生成的覆盖数字。
+
+## 7. 澄清与恢复、任务状态机与取消
+
+- 任务状态：`QUEUED/RUNNING/WAITING_CLARIFICATION/COMPLETED/FAILED/CANCELLED`，迁移表严格按 02 号文档；终态无出边，取消终态返回 `TASK_NOT_CANCELLABLE`。
+- 缺少必填 `newFacilityCount`（无安全默认值）或 LLM 解析值未通过校验时：任务进入 `WAITING_CLARIFICATION`，`clarification={required, message, fields:[{parameterName, question, reason, suggestedValue, minimum, maximum, unit}]}`，发布 `clarification_required` 后本次 SSE 流由服务端结束（避免悬挂连接）；`GET result/candidates/layers/{id}` 返回 `RESULT_NOT_READY`。
+- 澄清答案通过 `POST /tasks/{id}/clarifications` 提交：答案来源记 `USER_EXPLICIT`、`userConfirmed=true`；校验未知字段、类型、范围；仍缺失返回 422；合法后同一 `taskId` 以 `QUEUED` 重新入队并由执行器从图起点重新运行（读取合并后的显式配置），**不是 LangGraph interrupt/checkpoint 就地恢复**（MVP 未宣称该项）。事件流继续追加，前端保留已见 eventId 去重。
+- 取消：取消 API 在同一存储锁内检查终态并原子置 `CANCELLED`、设协作式标志、写 `finishedAt`、发布 `task_cancelled`；执行器/节点在阶段入口与计算检查点读标志并抛 `TaskCancelledError`，不会覆盖终态、不会再发布后续阶段事件；取消 running 时可能需等当前 Provider/求解调用返回后于下一个检查点停止（不强杀线程）。
+- 任务状态为权威来源；前端仅展示服务端状态。`progress` 恒为 `null`，不伪造百分比，用 `currentStage` + 事件表达阶段。
+
+## 8. SSE 契约补充
+
+- 事件 envelope 固定 `{eventId, taskId, eventType, timestamp, data}`；`eventId="evt_"+uuid hex`；17 个注册事件见 `backend/app/domain/events.py`，前端注册表 `frontend/src/api/events.ts` 有后端契约测试逐项比对。
+- `GET /tasks/{id}/events` 为 `text/event-stream`，每事件 `id:`、`event:`、`data:` 三行；每 15s 发送 `: keepalive` 注释。支持 `Last-Event-ID` 请求头与 `?lastEventId=` 查询参数回放其后事件；未知 lastEventId 视为从头回放（客户端按 eventId 去重）。
+- 流在 `task_completed/task_failed/task_cancelled` 或 `clarification_required` 后结束；若任务已是终态/等待澄清且没有后续事件，流立即正常结束。SSE 仅通知，不承载任务执行；客户端断开由服务端生成器感知并只结束本次推送，后台线程继续（E2E 验证）。
+- 前端解析：手写 `parseSseBuffer` 支持任意事件名/多行 data/分块缓冲；对未知 `eventType` 忽略业务处理、记入诊断与 `unknownEvents`，不崩溃；对无效 JSON/缺字段/非本任务事件记诊断并忽略；按 `eventId` 去重（`Set`）。
+- 重连：fetch 流异常/结束时进入 `reconnecting`（指数退避 1s/2s/4s/8s/10s 上限），重连前先 `GET /tasks/{id}` 查权威状态；若 COMPLETED 则拉取结果/候选点/图层元数据并按需拉图层，若 WAITING 停止重连，若仍在进行则带 `lastEventId` 重连；前端不因断线将任务标失败。`/workspace` 离开或刷新到 `/tasks/:id` 会重新 attach 并恢复终态任务结果（E2E 验证）。
+
+## 9. 结果、候选点、图层响应字段（在文档示例之外）
+
+- 任务详情 `GET /tasks/{id}` 在文档示例之外返回 `taskId/sessionId/threadId/applicationType/regionId/userPrompt/requestedDataMode/effectiveDataMode/createdAt/updatedAt/startedAt/finishedAt/error/clarification/parameters/dataModeFallback/warnings/currentStage/progress`。
+- `GET /result` 返回 `summary/report`（`title/templateVersion/summary/sections/markdown`）、`explanation`（`summary/narration/llmUsed/validation/warning`）、`region`（不含 geometry 的摘要）、`parameters`、`parameterCatalog`、`metrics{coverage,demandProxy,optimization,whatIf}`、`environment`、`dataMode`、`dataQuality`、`datasets`、`algorithms`、`limitations`、`scoring`、`optimization`、`whatIf`、`selectedCandidateIds`、`evidence`。
+- 候选点 `GET /candidates`：`coordinateSystem:"WGS84"`、`coordinateSemantic`、`items[]`（`candidateId/longitude/latitude/coordinateSystem/score/rank/singlePointRank/selectionGroup/selectedByOptimization/optimizationRank/scoreBreakdown/estimatedNewDemandWeight/estimatedNewDemandPoints/nearestExistingDistanceMeters/roadDistanceMeters/reasons/limitations`）、`selectionMethod`、`algorithmName/Version`、`optimizationStatus/Summary/Message`、`selectedCandidateIds`、`selectedCount`、`requestedFacilityCount`、`whatIf`、`scoring`、`demandGrid`、`baselineCoverageRatio`、`limitations`。坐标统一 WGS84，而非文档示例中的 GCJ02。
+- `GET /layers` 返回 `{taskId,status,items,count}`，每个 meta 含 `layerId/layerType/title/source/featureCount/coordinateSystem/coordinateSemantic/qualityStatus/warnings/dataMode/updatedAt/url` 以及若干类型特有字段（`isProxy/basis/basisLabel/spacingMeters/totalWeight/anchorCount/thresholdMeters/selectionMethod/singlePointRankingOnly/provider/attribution`）。`GET /layers/{layerId}` 返回同 meta + `geojson` FeatureCollection（WGS84）。
+- 图层 ID：`region`, `facilities`, `roads`, `waterways`, `bridges`, `coverage`, `uncovered_areas`, `demand_proxy`, `candidates`, 以及条件图层 `candidate_service_areas`（仅当 MCLP 有解时存在）。图层几何数据独立懒加载；`layer_ready` 事件只含 `layerId/layerType/title/featureCount/coordinateSystem/dataMode/url`，不推 GeoJSON。所有图层 meta 带 MOCK 标识当任务生效模式为 MOCK。
+
+## 10. 前端实现与已披露偏离
+
+- 三栏工作台：左侧区域输入/AI 对话/任务过程/澄清表单/参数显隐；中间地图/绘制工具/图层控制/图例/坐标与比例尺；右侧摘要/候选点/方案对比/数据与口径；窄屏（≤1100px）切换标签页布局，地图保留可操作高度。
+- Pinia stores：`chat`、`region`、`map`、`task`；SSE 用 fetch 流（而非 EventSource）以支持任意事件名与未知事件诊断；Axios 统一封装超时/错误/requestId。
+- **已披露偏离**：03 号前端规范列出“高德地图 JS API 2.0”作为技术栈，但本环境只配置了高德 Web 服务 Key，没有浏览器端 JS API Key 与安全密钥（`AMAP_JS_KEY` 为空）。为在没有 JS Key 时仍可运行、离线可演示，本实现使用**内置 WGS84 矢量地图画布（SVG，Web Mercator 投影，无在线底图）**完成图层叠加、缩放平移、矩形/多边形绘制；`frontend/.env.example` 预留 `VITE_AMAP_JS_KEY` 等占位但当前未接入 AMap JS 适配器。真实高德数据已由后端 Web 服务接入并经 GCJ-02→WGS84 纠偏后叠加显示。若验收强制要求 AMap JS API 2.0，需要提供浏览器端 JS Key/安全码后另行接入并验收，本报告不宣称该项已完成。
+- 未实现 E2E 浏览器自动化全部历史任务；提供 `frontend/scripts/e2e-mock.mjs`（MOCK 全链路浏览器测试，需本机 Chrome + 已启动前后端）与可选的 `e2e-real-view.mjs`（打开已完成 REAL 任务截图核验）。这些脚本不随 `npm test` 自动跑（依赖实时服务/Chrome）。`npm test` 运行 Node 原生 SSE 解析器测试 5 项。
+
+## 11. MVP 运行限制与未完成/后续项
+
+- 单进程内存 `InMemoryStore`、内存任务执行器（`ThreadPoolExecutor`，默认 2 线程）、无 Redis/数据库：**只能单 Worker 运行**，进程重启丢失任务/区域/图层/事件；多实例不共享；无任务历史持久化（不提供 `/history`）。生产化需持久化 TaskStore、事件存储、结果存储与独立队列。
+- 无用户认证/RBAC/多租户；CORS 允许本地开发源；部署时需置于受信网络/网关后。
+- 未实现 p-median/p-center、人口栅格、建筑/用地/规划数据、网络距离覆盖（仅诊断）、实时交通、多行业策略（仅 PHARMACY）。`applications/pharmacy/config.json` 已把药店阈值/权重/标签外置，新增行业需新增策略与配置。
+- 前端静态资源 ECharts 打包体积约 1.4 MB（gzip ~478 KB），未做路由级代码分割/地图大数据优化；真实图层 5665 条道路在浏览器端渲染约 5724 条 path 可用但后续可换 Canvas/WebGL 瓦片。
+- 高德 JS API 2.0 适配器未接入（见上）。
+- 真实数据受外部配额、许可与时效影响：高德 POI 分页上限可能截断，需求锚点可能不完整，OSM PBF 为本地快照；所有限制均在结果 warnings/limitations 中显式可见。
+- `/docs`（FastAPI OpenAPI）可直接查看接口 schema；生产部署不启用 `--reload`，Nginx 反代 SSE 必须 `proxy_buffering off`、`proxy_read_timeout` 足够长。
