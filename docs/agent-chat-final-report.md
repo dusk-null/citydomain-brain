@@ -1,0 +1,93 @@
+# CityDomain Brain 对话式空间分析工作台重构 —— 最终交付总结（阶段 1–16）
+
+> 本文件汇总本次长周期重构的交付状态、最终验证结果与剩余边界。各阶段细节见 `docs/agent-chat-phase1.md` … `docs/agent-chat-phase16-map-locate-skill.md`。
+
+## 1. 交付状态总览
+
+| 阶段 | 提交 | 主要内容 |
+|---|---|---|
+| 阶段 1 | `b6a2a54` | `POST /api/v1/agent/chat`、最小 LangGraph 对话图、白名单 SkillRegistry、3 个区域 Skill、`uiEvents`、草稿/澄清 |
+| 阶段 2a | `a818ead` | 确认后 `task.create_analysis` → `TaskService.create_task`；Planner/execute_tools；`task_created` uiEvent；确认前不建任务 |
+| 阶段 3a | `ea0c31e` | 前端迁移到对话接口；六类消息类型、`AgentTaskCard`、`uiEvents`、E2E 与截图 |
+| 阶段 4 | `08b8ff9` | 任务审计日志（LLM 原始输出/模型/温度/seed/Prompt 版本/token/校验）、解析有限重试、`post_validate` 节点（含模板回退）、`GET /tasks/{id}/audit` |
+| 阶段 5 | `71f2a6c` | `POST /agent/chat/stream` 逐节点 SSE（`agent_progress/agent_result/agent_error`）+ 前端流式消费/进度文案 + 契约测试 |
+| 阶段 6 | `09bfb08` | 对话失败模式/预算：澄清轮次、Token、耗时、工具调用上限、非法 State、流式 `agent_error`、`budget` 响应字段 |
+| 阶段 7 | `c811251` | 对话回合审计 `turnAudit`、会话 `turnAuditLog` + `GET /agent/sessions/{id}/audit`；前端「后置校验与任务审计」卡 + 对话轮审计行 |
+| 阶段 8 | `0d0c040` | Registry 4→12：map.locate_region、data.fetch_*×3、spatial.normalize、coverage.euclidean、environment.detect、explanation.compose；`GET /agent/skills` 自描述 |
+| 阶段 9 | `e310286` | Registry 补齐 14/14：candidate.generate_and_score、optimization.solve_mclp |
+| 阶段 10 | `ce8065b` | Planner Registry 驱动 11 步工具计划（toolPlan）、缺工具时确认被 `CAPABILITY_PLAN_REJECTED` 拒绝、k=0 跳过候选/MCLP、前端摘要 |
+| 阶段 11 | `eb35145` | 任务图 `detect_environment`、`generate_explanation` 两节点真正经 Registry 执行 |
+| 阶段 12 | `22cd047` | 任务图 `run_coverage_analysis` 经 Registry 调 `coverage.euclidean`，includeGeometry 重建 `CoverageResult` |
+| 阶段 13 | `5d8bd3f` | 任务图 `normalize_spatial_data` 经 Registry 调 `spatial.normalize`，输出重建 `UnifiedDataset` |
+| 阶段 14 | `c94dbbe` | 任务图 `run_optimization` 主解/What-if 经 Registry 调 `optimization.solve_mclp`，重建 `McplpSolution` |
+| 阶段 15 | `faa3427` | 任务审计追加 `skill_call`（5 个 Registry 节点，失败也记）；前端审计明细展示 SkillRegistry 行 |
+| 阶段 16 | `31828ac` | 任务图 `acquire_region_data` 经 Registry 调 `map.locate_region`（center/bbox；失败显式） |
+| 最终收尾 | 本次提交 | 全量回归 + REAL/地址/绘制 E2E + 最终交付总结；截图 19 刷新为 REAL 任务 11 条审计 |
+
+更早提交：`8e00081` MVP 初始交付、`a15deaf` 文档截图、`0d8767e` 高德 JS API 2.0、`658534d` 对话主入口前端（当时 `/agent/parse`）。
+
+## 2. 最终架构与行为（已验证）
+
+- **对话入口**：前端主流程 `POST /api/v1/agent/chat/stream`（SSE `agent_progress` 逐节点 → `agent_result` 完整 `AgentChatResponse`；异常 `agent_error`）；同步 `/agent/chat` 保留兼容；旧 `/agent/parse` 仅后端兼容。
+- **确认前不创建任务**：普通消息仅解析/区域定位/参数回显/澄清；用户点击开始分析（`confirm:true`）或确认文本且 `validate_parameters` 通过时才进入 `plan_capabilities → execute_tools`。
+- **Planner（阶段 10）**：从 14 个白名单工具生成 11 步 `toolPlan`，逐项经 Registry `check`；计划内必需工具缺失/未启用 → `selected=[]`、`CAPABILITY_PLAN_REJECTED`、不建任务；k=0 时 `candidate.generate_and_score`/`optimization.solve_mclp` 标记 skipped。
+- **白名单工具（14/14 注册，`GET /agent/skills` 自描述）**：
+  - 区域 3：region.resolve_administrative/address_buffer/use_current_drawing
+  - 任务 1：task.create_analysis（仅确认后调用 TaskService；实际执行仍为 TaskExecutor 17 节点）
+  - 分析 10：map.locate_region、data.fetch_pharmacy_poi/roads/waterways、spatial.normalize、coverage.euclidean、environment.detect、candidate.generate_and_score、optimization.solve_mclp、explanation.compose
+- **任务图 Registry 化进展**：6 个任务节点实际经 Registry 调用并写 `skill_call` 审计：
+  `acquire_region_data→map.locate_region`、`normalize_spatial_data→spatial.normalize`、`run_coverage_analysis→coverage.euclidean`、`detect_environment→environment.detect`、`run_optimization→optimization.solve_mclp`（主解+What-if）、`generate_explanation→explanation.compose`；加上对话图的 `task.create_analysis` 共 **7/11 个计划步骤真正经 Registry**。其余 4 个 `task_executor_equivalent` 见 §5。
+- **LLM 与审计**：DeepSeek 需求解析有限重试（默认 2 次）→ 规则回退；解释润色数字回查；任务审计（`/tasks/{id}/audit`、`result.audit`）含 `llm_parse/llm_explanation/deterministic_validation/skill_call`（典型完整 MOCK/REAL 任务 10–11 条：11 条为 llm_parse + map/spatial/env/coverage/opt×3/explanation skill_call + llm_explanation + post_validate）；会话回合审计 `turnAudit`/`GET /agent/sessions/{id}/audit`（最近 50 轮，内存）。
+- **后置校验**：`post_validate` 节点（任务图 17 节点）做 schema、参数二次校验、解释数字回查、引用 ID 存在性、禁用表述；解释类失败回退模板并披露；结构/参数一致性问题显式 `POST_VALIDATION_FAILED`。
+- **失败模式/预算**：耗时 `AGENT_TURN_TIMEOUT_SECONDS=60`、Token `AGENT_MAX_TOKENS_PER_TURN=8000`、工具调用 `AGENT_MAX_TOOL_CALLS=4`、澄清轮次 `AGENT_MAX_CLARIFICATION_ROUNDS=6`；同步 `error_card`/流式 `agent_error`；`budget` 摘要随响应；非法 State `AGENT_STATE_INVALID`；确认轮绕过澄清 precheck（可手动补齐后确认）。
+- **前端**：左侧对话（流式阶段文案、本轮审计行、AgentTaskCard + Registry 工具计划摘要、区域/澄清卡）、地图区域联动（regionStore→AMap/Vector）、右侧结果（摘要/候选/方案对比/数据与口径）、数据与口径页「后置校验与任务审计」卡（5 项检查、回退提示、审计明细含 SkillRegistry·skill_call 行）；区县重名无上级城市必须澄清，绝不猜默认城市；仅现状 `newFacilityCount=0` 不生成候选/不跑 MCLP/What-if。
+
+## 3. 最终验证（2026-12-17）
+
+| 检查 | 结果 |
+|---|---|
+| 后端 Ruff | `All checks passed!` |
+| 后端全量 pytest | **257 passed, 1 skipped, 1197 warnings**（约 8.6 s；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 前端 typecheck / lint | 通过 / 0 warnings |
+| 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
+| 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
+| `e2e-mock.mjs`（阶段 16 后端 + 前端，Chrome/AMap） | **ALL GOOD**；流式解析 2635ms；`task_4eda47a2b3774b0f` COMPLETED（16 设施/65 候选/3 picked；count=LLM_PARSED(3)、radius=USER_EXPLICIT(1000)；What-if 3）；仅现状 `task_06e1667365654158` `SKIPPED_COVERAGE_ONLY`；刷新恢复；截图 01–10 |
+| **`e2e-real-chat.mjs`（最终 REAL 复验）** | **ALL GOOD**；`task_f3c66c9aeed14074`，REAL；152 设施/80 候选/2 picked（cand_018、cand_038）/覆盖率 0.715263/OPTIMAL；地址+半径 500m；截图 17/18 刷新 |
+| **`e2e-real-view.mjs`** | **ALL GOOD**（task_f3c66c9aeed14074）；AMap 2.0；REAL 徽标；10 个图层元数据；道路懒加载 5665 条；点击 cand_038 详情；截图 09-real-analysis/10-real-candidates 刷新 |
+| **`e2e-chat-regions.mjs`** | **ALL GOOD**；A 地址澄清卡→文本确认 `task_1d525709c9114125`（count0 USER_EXPLICIT/radius 默认/无候选）；B 绘制自动同步→`task_e938f9bdd6cf4722`（GCJ02→WGS84、1.36 km²、无候选）；C 精确设置选区域自动回执未建任务；截图 11–16 刷新 |
+| 最终审计 UI（REAL 任务 `task_f3c66c9aeed14074`，临时 Playwright 脚本已删除） | ALL GOOD；数据与口径→后置校验与任务审计卡：后置校验通过、5 项 ✓、解释 LLM 润色通过、任务审计日志 **11 条**；展开：`#1 llm_parse`、`#2 map.locate_region`、`#3 spatial.normalize`、`#4 environment.detect`、`#5 coverage.euclidean`、`#6–#8 optimization.solve_mclp`（主解+What-if）、`#9 explanation.compose`、`#10 llm_explanation`、`#11 deterministic_validation`；截图 `19-audit-postvalidation.png` 已刷新 |
+
+最终服务已重启到阶段 16 代码：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
+
+复现命令：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m ruff check app tests scripts\benchmark.py scripts\eval_agent_live.py
+.\.venv\Scripts\python.exe -m pytest tests -q
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+cd ..\frontend
+npm run typecheck; npm run lint; npm test; npm run build; npm run dev
+node scripts/e2e-mock.mjs
+node scripts/e2e-chat-regions.mjs
+node scripts/e2e-real-chat.mjs        # 需 backend/.env 有 DeepSeek/高德 Key 与本地 OSM PBF
+$env:E2E_TASK_ID='task_f3c66c9aeed14074'; node scripts/e2e-real-view.mjs
+```
+
+## 4. 新增文档/截图（本轮长周期）
+
+- 阶段文档：`docs/agent-chat-phase1.md` … `docs/agent-chat-phase16-map-locate-skill.md`（每阶段含 schema/改动文件/测试/未完成项）。
+- 最终总结：本文件 `docs/agent-chat-final-report.md`。
+- 截图：`docs/screenshots/01…18`（阶段 16/最终 E2E 刷新）、`19-audit-postvalidation.png`（最终 REAL 任务 11 条审计）。
+- README / `docs/development-report.md` / `docs/test-report.md` / `docs/implementation-notes.md` 已随各阶段同步计数与说明（最终后端计数 **257**）。
+
+## 5. 明确未完成 / 已知边界（非阻塞交付，但如实披露）
+
+1. **任务图仍有 4 个工具是 `task_executor_equivalent`（未逐节点经 Registry）**：`data.fetch_pharmacy_poi`、`data.fetch_roads`、`data.fetch_waterways`（数据获取仍为合并 `MapDataService.acquire`，含全部分层/network_stats/fallback/timings）、`candidate.generate_and_score`（候选生成节点仍直接调 `generate_demand_grid`/`generate_candidates` 并用内部 `DemandGrid`/`CandidateGenerationResult` 对象）。它们已被 Planner 计划/Registry 核验，但实际执行绕过 Registry，也不产生 `skill_call` 审计。
+2. `candidate.generate_and_score` 尚未输出 weights/covering 供 `optimization.solve_mclp` 自动串联；两个工具不能自动完成端到端选址；Planner 固定有序计划，无动态循环/重规划；`AGENT_MAX_TOOL_CALLS` 目前只统计 `task.create_analysis`。
+3. **非 token 级流式**：`/agent/chat/stream` 是事件级流（逐节点 `agent_progress` + 最终完整 `agent_result`），不是逐 token 文本；流不可重放/不落库；确认轮在任务创建后断流可能拿不到 taskId（任务仍后台执行）。
+4. 经 Registry 的节点有 JSON 序列化/反序列化开销（datasets/geometry/候选/求解结果重建）；覆盖/标准化/求解进行中的协作式取消延迟至 Skill 返回后检查；`McplpSolution.objective_weight` 由 summary（round 6）重建可能有末位精度差异；未做 REAL 大数据集性能基准。
+5. 仍无统一序列化 `timeline: AgentUiMessage[]`（文本在 chat store，卡片由 draft/clarifications/latestTask 派生；`AgentUiMessageType` 六类已定义）。
+6. 单 Worker 内存 MVP：TaskStore/任务审计/结果/区域/会话草稿/回合审计（最近 50）/toolbox 采集缓存均重启丢失；无多实例/多租户/RBAC/任务历史持久化。
+7. 预算为协作式节点边界检查，不强行中断在途单次 LLM/高德 HTTP 调用；Token 预算只统计对话 `parse_intent`；`skill_call` 审计只记元数据（outputKeys），不记完整输入/输出；`task.create_analysis`/区域 Skills 不写入任务审计（只在对话 `turnAudit`/`skillCalls`）。
+8. 未进行生产 Nginx SSE 反代实测/移动端真机 E2E；`AGENT_SEED`/`DEEPSEEK_SEED` 默认 null（Provider 默认）；LLM/高德真实在线行为依赖 Key 与配额。
