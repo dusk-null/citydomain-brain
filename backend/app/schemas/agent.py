@@ -87,6 +87,19 @@ class AgentChatStreamError(BaseModel):
     message: str
 
 
+class AgentTurnAudit(BaseModel):
+    """阶段 7：单轮对话审计（随响应返回，并写入会话内存 turnAuditLog；不同于任务的持久审计日志）。"""
+
+    turnId: str
+    at: str
+    parseSource: str | None = None
+    llm: dict[str, Any] = Field(default_factory=dict)
+    budget: dict[str, Any] = Field(default_factory=dict)
+    needsClarification: bool = False
+    needsRegion: bool = False
+    taskCreated: str | None = None
+
+
 class AgentChatResponse(BaseModel):
     """POST /api/v1/agent/chat data 字段的 Pydantic 响应 schema。"""
 
@@ -115,4 +128,5 @@ class AgentChatResponse(BaseModel):
     plannedSkills: list[str] = Field(default_factory=list, description="本轮 Planner 从白名单 Registry 选中的 Skill（未确认时为空）")
     capabilityPlan: dict[str, Any] = Field(default_factory=dict, description="Planner + Registry 前置条件检查记录（可审计）")
     budget: dict[str, Any] = Field(default_factory=dict, description="阶段 6 本轮预算摘要：elapsedMs/tokenUsage/toolCallsUsed/clarificationRounds 及对应上限")
+    turnAudit: AgentTurnAudit | None = Field(default=None, description="阶段 7 当前对话回合审计：parseSource/LLM 元数据/预算/任务创建结果（确认轮 skipped=true）")
     updatedAt: str

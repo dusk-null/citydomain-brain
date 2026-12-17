@@ -1,12 +1,32 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import type { TaskAuditEntry } from '@/api/types'
 import { useTaskStore } from '@/stores/task'
 import { dataModeText, formatNumber, formatTime } from '@/utils/format'
 
 const taskStore = useTaskStore()
 const result = computed(() => taskStore.result)
 const quality = computed(() => result.value?.dataQuality)
+const postValidation = computed(() => result.value?.postValidation ?? null)
+const audit = computed(() => result.value?.audit ?? null)
+const auditEntries = computed<TaskAuditEntry[]>(() => audit.value?.entries ?? [])
+
+const POST_CHECK_LABEL: Record<string, string> = {
+  schema: '结构 Schema',
+  parameterSpecs: '参数二次校验',
+  numberGrounding: '解释数字回查',
+  referenceIds: '引用 ID 存在性',
+  bannedClaims: '禁用表述',
+}
+const AUDIT_STAGE_LABEL: Record<string, string> = {
+  parse_intent: '需求解析',
+  generate_explanation: '解释生成',
+  post_validate: '后置校验',
+  llm_parse: 'LLM 解析',
+  llm_explanation: 'LLM 解释',
+  deterministic_validation: '确定性校验',
+}
 
 const DATASET_LABEL: Record<string, string> = {
   ROAD: '道路',
@@ -50,6 +70,50 @@ function checkBadge(status: string): string {
 
 function checkLabel(name: string): string {
   return CHECK_LABEL[name] ?? name
+}
+
+function postCheckLabel(name: string): string {
+  return POST_CHECK_LABEL[name] ?? name
+}
+
+function postBadgeText(): string {
+  const pv = postValidation.value
+  if (!pv) return '无后置校验记录'
+  if (pv.fallbackApplied) return '解释已回退模板'
+  return pv.passed ? '后置校验通过' : '后置校验未通过'
+}
+
+function postBadgeClass(): string {
+  const pv = postValidation.value
+  if (!pv) return 'badge-gray'
+  if (pv.fallbackApplied) return 'badge-amber'
+  return pv.passed ? 'badge-green' : 'badge-red'
+}
+
+function auditStageLabel(entry: TaskAuditEntry): string {
+  return AUDIT_STAGE_LABEL[entry.stage] ?? entry.stage ?? entry.kind ?? '审计记录'
+}
+
+function auditValidationText(entry: TaskAuditEntry): string {
+  const value = entry.validation
+  if (typeof value === 'string') return value
+  if (!value) return ''
+  if (typeof value.status === 'string') return value.status
+  if (typeof value.passed === 'boolean') {
+    if (value.fallbackApplied) return '校验未通过 → 已回退模板'
+    return value.passed ? 'PASSED' : '未通过'
+  }
+  return ''
+}
+
+function auditTokens(entry: TaskAuditEntry): string {
+  const usage = entry.tokenUsage
+  if (!usage) return '—'
+  const total = usage.total_tokens ?? usage.totalTokens
+  if (total !== undefined && total !== null) return `${total} tokens`
+  const input = usage.input_tokens ?? usage.prompt_tokens ?? 0
+  const output = usage.output_tokens ?? usage.completion_tokens ?? 0
+  return `${Number(input) + Number(output)} tokens`
 }
 </script>
 
@@ -170,6 +234,53 @@ function checkLabel(name: string): string {
       <ol class="limit-list">
         <li v-for="(lim, idx) in result.limitations" :key="idx">{{ lim }}</li>
       </ol>
+    </section>
+
+    <!-- 后置校验与任务审计（阶段 4/7） -->
+    <section v-if="postValidation || audit" class="dq-card card" data-testid="post-validation-card">
+      <header class="dq-head">
+        <div class="section-title"><span class="step">PV</span> 后置校验与任务审计</div>
+        <span class="badge" :class="postBadgeClass()">{{ postBadgeText() }}</span>
+      </header>
+      <template v-if="postValidation">
+        <div class="pv-checks">
+          <span v-for="check in postValidation.checks" :key="check.name" class="pv-check" :class="check.passed ? 'pv-ok' : 'pv-bad'">
+            {{ check.passed ? '✓' : '✗' }} {{ postCheckLabel(check.name) }}
+          </span>
+        </div>
+        <div v-if="postValidation.errors?.length" class="warn-box">
+          <b>后置校验问题：</b>
+          <div v-for="(issue, idx) in postValidation.errors" :key="idx" class="small">
+            {{ postCheckLabel(issue.check) }}：{{ issue.message }}
+          </div>
+        </div>
+        <div v-if="postValidation.fallbackApplied" class="warn-box">
+          <b>解释回退：</b>后置校验未通过，已回退确定性模板{{ postValidation.fallbackReason ? `；原因：${postValidation.fallbackReason}` : '' }}
+        </div>
+        <div class="small muted">
+          校验版本 v{{ postValidation.version }} · 解释：{{ result.explanation.llmUsed ? 'LLM 润色（已通过）' : '确定性模板' }} · {{ result.explanation.validation }}
+        </div>
+      </template>
+      <div v-if="audit" class="audit-summary">
+        任务审计日志 <b>{{ audit.count ?? auditEntries.length }}</b> 条：LLM 原始输出、模型名/温度/Seed/Prompt 版本、Token 用量、校验与回退记录（只读）。
+      </div>
+      <details v-if="auditEntries.length" class="audit-details">
+        <summary>查看审计明细（{{ auditEntries.length }} 条）</summary>
+        <div v-for="entry in auditEntries" :key="entry.seq" class="audit-row">
+          <div class="audit-row-head">
+            <b>#{{ entry.seq }} {{ auditStageLabel(entry) }}</b>
+            <span class="badge badge-gray">{{ entry.kind }}</span>
+          </div>
+          <div class="audit-meta">
+            {{ entry.model || '规则/确定性（未调用模型）' }}
+            <template v-if="entry.temperature !== null && entry.temperature !== undefined"> · 温度 {{ entry.temperature }}</template>
+            <template v-if="entry.seed !== null && entry.seed !== undefined"> · Seed {{ entry.seed }}</template>
+            <template v-if="entry.promptVersion"> · Prompt {{ entry.promptVersion }}</template>
+            · {{ auditTokens(entry) }}
+            <template v-if="auditValidationText(entry)"> · 校验 {{ auditValidationText(entry) }}</template>
+          </div>
+        </div>
+      </details>
     </section>
 
     <!-- 完整报告 -->
@@ -407,6 +518,69 @@ function checkLabel(name: string): string {
   color: #64748b;
   word-break: break-all;
   line-height: 1.5;
+}
+.pv-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pv-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  border: 1px solid var(--border);
+}
+.pv-ok {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+.pv-bad {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+.audit-summary {
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.audit-details {
+  border-top: 1px dashed var(--border);
+  padding-top: 5px;
+  font-size: 10.5px;
+}
+.audit-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--text-2);
+  padding: 2px 0;
+}
+.audit-row {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  margin-top: 4px;
+  background: #fcfdff;
+}
+.audit-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.audit-row-head .badge {
+  height: 17px;
+  font-size: 9px;
+}
+.audit-meta {
+  margin-top: 2px;
+  color: var(--muted);
+  line-height: 1.5;
+  word-break: break-word;
 }
 .limit-list {
   margin: 0;

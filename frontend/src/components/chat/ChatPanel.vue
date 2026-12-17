@@ -43,6 +43,14 @@ watch(
     <RegionConfirmCard v-if="agent.draft?.regionResolved" />
     <AgentClarificationCard v-if="agent.clarifications.length" />
     <AgentTaskCard v-if="agent.latestTask" />
+    <div v-if="agent.lastTurnAudit" class="turn-audit" data-testid="agent-turn-audit">
+      <span class="ta-dot" aria-hidden="true"></span>
+      <span>本轮审计 · {{ agent.lastTurnAudit.parseSource || '—' }}</span>
+      <span v-if="agent.lastTurnAudit.llm?.model">· {{ agent.lastTurnAudit.llm.model }}</span>
+      <span>· {{ Math.round(Number(agent.lastTurnAudit.budget?.elapsedMs ?? 0)) }} ms</span>
+      <span>· {{ Number(agent.lastTurnAudit.budget?.tokenUsage?.total_tokens ?? 0) }} tokens</span>
+      <span>· 上限 {{ agent.lastTurnAudit.budget?.maxElapsedSeconds ?? '—' }} s / {{ agent.lastTurnAudit.budget?.maxTokensPerTurn ?? '—' }} tokens</span>
+    </div>
   </section>
 </template>
 
@@ -163,5 +171,22 @@ watch(
 .system-error {
   background: #fef2f2;
   color: #b91c1c;
+}
+.turn-audit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  padding: 4px 2px 2px;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+.ta-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #34d399;
+  flex: none;
 }
 </style>

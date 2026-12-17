@@ -145,6 +145,19 @@ class ConversationNodes:
                 "skill_calls": [],
                 "region_reused": False,
                 "region_skill": None,
+                "llm_audit": {
+                    "source": "CONFIRMATION",
+                    "skipped": True,
+                    "model": None,
+                    "temperature": None,
+                    "seed": None,
+                    "promptVersion": None,
+                    "rawOutput": None,
+                    "tokenUsage": {},
+                    "attempts": 0,
+                    "fallbackReason": None,
+                    "validation": {"status": "SKIPPED", "errors": []},
+                },
             }
         prompt = (state.get("user_message") or "").strip()
         if not prompt:
@@ -174,6 +187,22 @@ class ConversationNodes:
         warnings = _merge_warnings([outcome.warning] if outcome.warning else [])
         base: dict[str, Any] = {
             "token_usage": usage,
+            "llm_audit": {
+                "source": outcome.source,
+                "skipped": False,
+                "model": outcome.model,
+                "temperature": outcome.temperature,
+                "seed": outcome.seed,
+                "promptVersion": outcome.prompt_version,
+                "rawOutput": outcome.raw_output,
+                "tokenUsage": usage,
+                "attempts": outcome.attempts,
+                "fallbackReason": outcome.fallback_reason or outcome.warning,
+                "validation": {
+                    "status": "PASSED" if outcome.source == "LLM" else ("NOT_CALLED" if outcome.source == "RULE" else "FALLBACK_TO_RULE"),
+                    "errors": [],
+                },
+            },
             "parse_source": outcome.source,
             "parse_warning": outcome.warning,
             "parsed_intent": parsed_dump,

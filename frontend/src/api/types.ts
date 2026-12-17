@@ -429,6 +429,49 @@ export interface ParameterCatalogItem {
   unit?: string
 }
 
+export interface PostValidationCheck {
+  name: string
+  passed: boolean
+}
+
+export interface PostValidationIssue {
+  check: string
+  message: string
+  details?: Record<string, any>
+}
+
+export interface PostValidationReport {
+  version: string
+  passed: boolean
+  fallbackApplied: boolean
+  fallbackReason?: string
+  checks: PostValidationCheck[]
+  errors: PostValidationIssue[]
+}
+
+export interface TaskAuditEntry {
+  seq: number
+  taskId: string
+  at: string
+  stage: string
+  kind: string
+  model?: string | null
+  temperature?: number | null
+  seed?: number | null
+  promptVersion?: string | null
+  attempts?: number
+  validation?: { status?: string; passed?: boolean; fallbackApplied?: boolean; errors?: any[] } | string | null
+  tokenUsage?: Record<string, any> | null
+  rawOutput?: string | null
+  stage_label?: string
+  [key: string]: any
+}
+
+export interface TaskAuditLog {
+  count: number
+  entries: TaskAuditEntry[]
+}
+
 export interface AnalysisResult {
   taskId: string
   applicationType: string
@@ -462,6 +505,10 @@ export interface AnalysisResult {
   whatIf: WhatIfScenario[]
   selectedCandidateIds: string[]
   evidence: Record<string, any>
+  /** 阶段 4：确定性后置校验报告 */
+  postValidation?: PostValidationReport | null
+  /** 阶段 4：任务审计日志（LLM 原始输出/模型参数/token/校验与回退） */
+  audit?: TaskAuditLog | null
 }
 
 export interface LayerMeta {

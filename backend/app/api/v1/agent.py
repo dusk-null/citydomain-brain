@@ -31,6 +31,12 @@ def chat_with_agent(req: AgentChatRequest, request: Request) -> dict:
     return ok(request, data)
 
 
+@router.get("/sessions/{session_id}/audit")
+def get_session_audit(session_id: str, request: Request) -> dict:
+    """阶段 7：会话回合审计（内存 MVP）：最近 50 轮的 parseSource/LLM 元数据/预算/任务结果；不是任务审计日志。"""
+    return ok(request, container_of(request).agent_chat.get_session_audit(session_id))
+
+
 @router.post("/chat/stream")
 def chat_with_agent_stream(req: AgentChatRequest, request: Request) -> StreamingResponse:
     """同一 Agent 对话的 SSE 流式版本。

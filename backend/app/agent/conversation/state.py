@@ -44,6 +44,7 @@ class AgentConversationState(TypedDict, total=False):
     supported: bool
     parse_source: str
     parse_warning: str | None
+    llm_audit: dict[str, Any] | None
     parsed_intent: dict[str, Any]
     region_intent: dict[str, Any]
 

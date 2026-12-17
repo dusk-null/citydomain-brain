@@ -150,6 +150,7 @@ export interface AgentChatResponse {
   plannedSkills?: string[]
   capabilityPlan?: Record<string, any>
   budget?: Record<string, any>
+  turnAudit?: Record<string, any> | null
   updatedAt?: string
 }
 

@@ -124,6 +124,8 @@ export const useAgentStore = defineStore('agent', () => {
   const latestTask = ref<AgentTaskCreated | null>(null)
   /** 最近一个 /agent/chat/stream `agent_progress` 事件的节点（用于对话内进度文案） */
   const streamNode = ref<string | null>(null)
+  /** 阶段 7：最近一轮对话审计（parseSource / LLM 元数据 / 预算 / taskCreated），由响应 turnAudit 提供 */
+  const lastTurnAudit = ref<Record<string, any> | null>(null)
 
   const streamStage = computed(() =>
     streamNode.value ? (STREAM_NODE_LABELS[streamNode.value] ?? `正在执行 ${streamNode.value}…`) : '正在理解你的需求、解析区域并定位地图…',
@@ -192,6 +194,7 @@ export const useAgentStore = defineStore('agent', () => {
       updatedAt: resp.updatedAt,
     }
     lastUiEvents.value = resp.uiEvents ?? []
+    lastTurnAudit.value = resp.turnAudit ?? null
     if (!options.preserveStarted) latestTask.value = null
     if (resp.sessionId) {
       sessionId.value = resp.sessionId
@@ -450,6 +453,7 @@ export const useAgentStore = defineStore('agent', () => {
     latestTask,
     streamNode,
     streamStage,
+    lastTurnAudit,
     clarifications,
     needsClarification,
     needsRegion,

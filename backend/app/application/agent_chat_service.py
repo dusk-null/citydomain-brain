@@ -81,9 +81,12 @@ class AgentChatService:
         *,
         last_task_id: str | None = None,
         clarification_rounds: int = 0,
+        turn_audit: dict[str, Any] | None = None,
     ) -> None:
         with self._lock:
             previous = self._sessions.get(session_id) or {}
+            previous_audit = previous.get("turnAuditLog") if isinstance(previous.get("turnAuditLog"), list) else []
+            audit_log = [*previous_audit[-49:], copy.deepcopy(turn_audit)] if turn_audit else list(previous_audit)
             self._sessions[session_id] = {
                 "draft": copy.deepcopy(draft),
                 "clarificationFields": list(clarification_fields),
@@ -92,7 +95,22 @@ class AgentChatService:
                 "updatedAt": draft.get("updatedAt") or utc_now_iso(),
                 "turnCount": int(previous.get("turnCount", 0)) + 1,
                 "clarificationRounds": max(0, int(clarification_rounds)),
+                # 阶段 7：会话内存对话回合审计（保留最近 50 轮；重启丢失；含 LLM 元数据/预算/任务结果）
+                "turnAuditLog": audit_log,
             }
+
+    def get_session_audit(self, session_id: str) -> dict[str, Any]:
+        """会话回合审计（内存 MVP）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
+        with self._lock:
+            session = copy.deepcopy(self._sessions.get(session_id) or {})
+        turns = list(session.get("turnAuditLog") or [])
+        return {
+            "sessionId": session_id,
+            "count": len(turns),
+            "turnCount": int(session.get("turnCount", 0)),
+            "lastTaskId": session.get("lastTaskId"),
+            "turns": turns,
+        }
 
     # ---------------------------------------------------------- turn plumbing
     def _prepare_turn(self, req: AgentChatRequest) -> dict[str, Any]:
@@ -182,6 +200,29 @@ class AgentChatService:
         supported = bool(final.get("supported", True))
         clarifications = list(final.get("clarifications") or [])
         task_created = final.get("task_created") if isinstance(final.get("task_created"), dict) else None
+        settings = self.container.settings
+        started = float(prepared.get("started_monotonic") or time.monotonic())
+        awaiting_clarification = bool(final.get("awaiting_clarification", False))
+        budget: dict[str, Any] = {
+            "elapsedMs": round(max(0.0, time.monotonic() - started) * 1000.0, 1),
+            "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
+            "tokenUsage": dict(final.get("token_usage") or {}),
+            "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
+            "toolCallsUsed": int(final.get("tool_calls_used") or 0),
+            "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
+            "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0) + (1 if awaiting_clarification else 0),
+            "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
+        }
+        turn_audit: dict[str, Any] = {
+            "turnId": turn_id,
+            "at": updated_at,
+            "parseSource": final.get("parse_source"),
+            "llm": dict(final.get("llm_audit") or {}),
+            "budget": budget,
+            "needsClarification": awaiting_clarification,
+            "needsRegion": bool(final.get("needs_region", False)),
+            "taskCreated": task_created.get("taskId") if task_created else None,
+        }
         if supported:
             draft = dict(final.get("draft") or {})
             draft["updatedAt"] = updated_at
@@ -199,13 +240,12 @@ class AgentChatService:
                 last_message,
                 last_task_id=task_created.get("taskId") if task_created else None,
                 clarification_rounds=new_rounds,
+                turn_audit=turn_audit,
             )
         else:
             # 不支持/错误回合不覆盖会话里已有的有效草稿
             final["draft"] = None
         warnings = list(final.get("warnings") or [])
-        settings = self.container.settings
-        started = float(prepared.get("started_monotonic") or time.monotonic())
         data: dict[str, Any] = {
             "sessionId": session_id,
             "turnId": turn_id,
@@ -236,17 +276,8 @@ class AgentChatService:
                 "warnings": warnings,
             },
             "updatedAt": updated_at,
-            "budget": {
-                "elapsedMs": round(max(0.0, time.monotonic() - started) * 1000.0, 1),
-                "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
-                "tokenUsage": dict(final.get("token_usage") or {}),
-                "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
-                "toolCallsUsed": int(final.get("tool_calls_used") or 0),
-                "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
-                "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0)
-                + (1 if bool(final.get("awaiting_clarification", False)) else 0),
-                "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
-            },
+            "budget": budget,
+            "turnAudit": turn_audit,
         }
         # 用公开 Pydantic schema 再校验一次返回结构（避免状态字段名/枚举序列化漂移）
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
