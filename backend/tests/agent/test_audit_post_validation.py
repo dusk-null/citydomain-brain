@@ -157,6 +157,7 @@ def test_task_result_has_audit_log_post_validation_and_audit_endpoint(client):
 
     skill_calls = [entry for entry in entries if entry["kind"] == "skill_call"]
     assert {entry["skill"] for entry in skill_calls} == {
+        "map.locate_region",
         "spatial.normalize",
         "environment.detect",
         "coverage.euclidean",

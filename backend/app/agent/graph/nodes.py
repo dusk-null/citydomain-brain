@@ -371,6 +371,23 @@ class WorkflowNodes:
             raise AppError("REGION_NOT_FOUND", f"区域不存在或已过期：{state['region_id']}", {"regionId": state["region_id"]}, 404)
         ws = self._ws(task_id)
         ws.region = region
+        # 阶段 16：地图视图定位（center/bbox）改由白名单 Skill `map.locate_region`（Registry）提供；算法=RegionService.get_region。
+        viewport_result = self.container.skills.execute(
+            "map.locate_region",
+            {"regionId": region.regionId},
+            container=self.container,
+            preconditions={},
+        )
+        self._audit_skill(task_id, "acquire_region_data", viewport_result)
+        if not viewport_result.success or not isinstance(viewport_result.output, dict):
+            error = viewport_result.error or {}
+            raise AppError(
+                "REGION_VIEWPORT_UNAVAILABLE",
+                f"地图区域定位工具执行失败：{error.get('message', '未知错误')}",
+                {"skill": "map.locate_region", "error": error},
+                status_code=422,
+            )
+        viewport = viewport_result.output
         region_type = region.regionType.value if hasattr(region.regionType, "value") else str(region.regionType)
         resolved = {
             "regionId": region.regionId,
@@ -379,8 +396,8 @@ class WorkflowNodes:
             "name": region.name,
             "city": region.city,
             "areaSquareMeters": region.areaSquareMeters,
-            "centroid": region.centroid,
-            "bbox": region.bbox,
+            "centroid": viewport["center"],
+            "bbox": viewport["bbox"],
             "source": region.source,
             "sourceProvider": region.sourceProvider,
             "sourceCoordinateSystem": region.sourceCoordinateSystem,

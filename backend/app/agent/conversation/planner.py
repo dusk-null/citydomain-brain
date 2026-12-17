@@ -54,7 +54,7 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
     # 唯一由对话图白名单实际执行的工具：task.create_analysis（确认+校验通过后才计划）
     add("task.create_analysis", "task_creation", "conversation_planner", task_check)
     # 后续分析流水线：Registry 全部登记；由 TaskExecutor 既有确定性节点等价执行（尚未逐节点调用 Skill）
-    add("map.locate_region", "map", "task_executor_equivalent")
+    add("map.locate_region", "map", "task_executor_registry")
     add("data.fetch_pharmacy_poi", "data", "task_executor_equivalent")
     add("data.fetch_roads", "data", "task_executor_equivalent")
     add("data.fetch_waterways", "data", "task_executor_equivalent")
@@ -80,7 +80,7 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
         "executionMode": "CONVERSATION_PLUS_TASK_EXECUTOR",
         "note": (
             "工具计划由 Registry 生成：task.create_analysis 由对话图白名单实际执行；"
-            "spatial.normalize、environment.detect、coverage.euclidean、optimization.solve_mclp 与 explanation.compose 由 TaskExecutor 节点"
+            "map.locate_region、spatial.normalize、environment.detect、coverage.euclidean、optimization.solve_mclp 与 explanation.compose 由 TaskExecutor 节点"
             "经 SkillRegistry 实际调用；其余能力由既有 TaskExecutor 17 节点确定性流水线等价执行，尚未逐节点通过 SkillRegistry 调用。"
             "候选/优化在 newFacilityCount=0 时跳过。"
         ),

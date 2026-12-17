@@ -218,8 +218,8 @@ def test_task_graph_invokes_environment_and_explanation_via_skill_registry(clien
     tid = create_task(client, rid, data_mode="MOCK")
     finished = wait_task(client, tid)
     assert finished["status"] == "COMPLETED", finished.get("error")
-    # 阶段 11–14：任务图的五个节点现在真的经 Registry 白名单执行；其余任务节点仍走既有直接流水线
-    assert "spatial.normalize" in calls
+    # 阶段 11–16：任务图的六个节点现在真的经 Registry 白名单执行；其余任务节点仍走既有直接流水线
+    assert "map.locate_region" in calls and "spatial.normalize" in calls
     assert "environment.detect" in calls and "explanation.compose" in calls and "coverage.euclidean" in calls
     assert "optimization.solve_mclp" in calls
     assert "task.create_analysis" not in calls  # 本测试走 /tasks 直接创建，不经过对话 Planner
