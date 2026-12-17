@@ -10,6 +10,10 @@ const taskStore = useTaskStore()
 
 const task = computed(() => agent.latestTask)
 const liveTask = computed(() => (task.value && taskStore.taskId === task.value.taskId ? taskStore.task : null))
+const plan = computed(() => agent.lastCapabilityPlan)
+const planDelegated = computed<string[]>(() => (Array.isArray(plan.value?.delegatedSkills) ? plan.value.delegatedSkills : []))
+const planSkipped = computed<string[]>(() => (Array.isArray(plan.value?.skippedSkills) ? plan.value.skippedSkills : []))
+const planTotal = computed(() => (plan.value?.toolPlan ? plan.value.toolPlan.length : 0))
 const status = computed(() => liveTask.value?.status ?? task.value?.status ?? 'QUEUED')
 const effectiveMode = computed(() => liveTask.value?.effectiveDataMode ?? task.value?.requestedDataMode ?? '')
 const statusText: Record<string, string> = {
@@ -52,6 +56,9 @@ function badgeClass(value: string): string {
     </div>
     <p class="tc-note">
       已由白名单工具 task.create_analysis 创建异步任务<template v-if="timeText">（{{ timeText }}）</template>；阶段进度由任务 SSE 推送，结果就绪后右侧面板会自动加载。
+    </p>
+    <p v-if="plan && planTotal" class="tc-note tc-plan" data-testid="agent-tool-plan" :title="plan.delegatedSkills?.join(' → ')">
+      Registry 工具计划 {{ planTotal }} 步：task.create_analysis 对话执行；{{ planDelegated.length }} 项由 TaskExecutor 等价执行<template v-if="planSkipped.length">；仅现状跳过 {{ planSkipped.length }} 项（候选 / MCLP）</template>。
     </p>
     <RouterLink class="btn btn-sm tc-link" :to="{ name: 'task', params: { taskId: task.taskId } }">查看任务进度</RouterLink>
   </article>

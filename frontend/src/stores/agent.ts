@@ -126,6 +126,8 @@ export const useAgentStore = defineStore('agent', () => {
   const streamNode = ref<string | null>(null)
   /** 阶段 7：最近一轮对话审计（parseSource / LLM 元数据 / 预算 / taskCreated），由响应 turnAudit 提供 */
   const lastTurnAudit = ref<Record<string, any> | null>(null)
+  /** 阶段 10：最近一次确认回合的 Registry 工具计划（capabilityPlan；含 toolPlan/delegatedSkills/skippedSkills） */
+  const lastCapabilityPlan = ref<Record<string, any> | null>(null)
 
   const streamStage = computed(() =>
     streamNode.value ? (STREAM_NODE_LABELS[streamNode.value] ?? `正在执行 ${streamNode.value}…`) : '正在理解你的需求、解析区域并定位地图…',
@@ -195,6 +197,7 @@ export const useAgentStore = defineStore('agent', () => {
     }
     lastUiEvents.value = resp.uiEvents ?? []
     lastTurnAudit.value = resp.turnAudit ?? null
+    lastCapabilityPlan.value = resp.capabilityPlan && Object.keys(resp.capabilityPlan).length ? resp.capabilityPlan : null
     if (!options.preserveStarted) latestTask.value = null
     if (resp.sessionId) {
       sessionId.value = resp.sessionId
@@ -454,6 +457,7 @@ export const useAgentStore = defineStore('agent', () => {
     streamNode,
     streamStage,
     lastTurnAudit,
+    lastCapabilityPlan,
     clarifications,
     needsClarification,
     needsRegion,

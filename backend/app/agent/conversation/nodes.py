@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.agent.conversation.budget import check_time_budget, check_token_budget
+from app.agent.conversation.planner import build_analysis_tool_plan
 from app.agent.conversation.state import AgentConversationState
 from app.agent.region_parser import normalize_admin_intent
 from app.agent.rule_parser import parse_bare_count
@@ -598,13 +599,27 @@ class ConversationNodes:
             "analysis_plan_ready": bool(state.get("validation_passed")),
         }
         check = self.skills.check("task.create_analysis", preconditions)
-        selected = ["task.create_analysis"] if check.get("satisfied") else []
+        tool_plan = build_analysis_tool_plan(state, self.skills)
+        # 只有 task.create_analysis 与全部计划内 Registry 工具均满足时才允许进入 execute_tools
+        selected = ["task.create_analysis"] if check.get("satisfied") and tool_plan["allRegisteredPreconditionsSatisfied"] else []
+        rejected = [] if selected else ["task.create_analysis"]
+        if not tool_plan["allRegisteredPreconditionsSatisfied"]:
+            rejected = [*rejected, *[item["skill"] for item in tool_plan["toolPlan"] if item["status"] == "planned" and not item["satisfied"]]]
         plan = {
             "registryVersion": self.skills.registry_version,
             "preconditions": preconditions,
             "checks": [check],
             "selected": selected,
-            "rejected": [] if selected else ["task.create_analysis"],
+            "rejected": rejected,
+            "registrySkillCount": len(self.skills.names()),
+            "registeredSkills": self.skills.names(),
+            "toolPlan": tool_plan["toolPlan"],
+            "toolPlanVersion": tool_plan["toolPlanVersion"],
+            "delegatedSkills": tool_plan["delegatedSkills"],
+            "skippedSkills": tool_plan["skippedSkills"],
+            "allRegisteredPreconditionsSatisfied": tool_plan["allRegisteredPreconditionsSatisfied"],
+            "executionMode": tool_plan["executionMode"],
+            "toolPlanNote": tool_plan["note"],
         }
         return {"capability_plan": plan, "planned_skills": selected}
 
