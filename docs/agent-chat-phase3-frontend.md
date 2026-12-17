@@ -1,5 +1,7 @@
 # 阶段 3（前端迁移）：对话主入口切换到 `POST /api/v1/agent/chat`
 
+> **阶段 5 更新**：前端主流程进一步改用 `POST /api/v1/agent/chat/stream`（逐节点 SSE 进度 + 最终完整 `AgentChatResponse`；数据结构/确认语义不变），见 [agent-chat-phase5-streaming.md](agent-chat-phase5-streaming.md)。本文档中“前端调用 `/agent/chat`”的同步描述为阶段 3 快照；同步接口仍保留。
+
 > 阶段 1–2 的后端文档见 [agent-chat-phase1.md](agent-chat-phase1.md)、[agent-chat-phase2.md](agent-chat-phase2.md)。本阶段把既有 Vue 3 对话主入口从“前端调 `/agent/parse` + 前端自己拼 `/analyses`”迁移为“前端只调 `/agent/chat`（普通轮解析、确认轮 `confirm:true` 创建任务）”。旧 `/agent/parse` 仍保留为后端兼容入口，前端主流程已不再调用；旧 `/analyses` 前端 API 封装保留给脚本/兼容用途。
 > 仍未实现：真正 token 级流式回复、后端其余数据/GIS Skill 与审计/后置校验（见 §6）；本阶段不做“假流式”。
 

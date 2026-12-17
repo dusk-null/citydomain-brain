@@ -13,7 +13,7 @@ const agent = useAgentStore()
 const listRef = ref<HTMLElement | null>(null)
 
 watch(
-  () => [chat.messages.length, agent.draftVersion, agent.parsing],
+  () => [chat.messages.length, agent.draftVersion, agent.parsing, agent.starting, agent.streamStage],
   async () => {
     await nextTick()
     if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
@@ -35,9 +35,9 @@ watch(
       <div v-else class="system-pill" :class="`system-${message.kind}`">{{ message.content }}</div>
     </article>
 
-    <article v-if="agent.parsing" class="message role-assistant typing-row">
+    <article v-if="agent.parsing || agent.starting" class="message role-assistant typing-row">
       <div class="avatar avatar-ai" aria-hidden="true">智</div>
-      <div class="bubble typing-bubble"><span class="spinner"></span> 正在理解你的需求、解析区域并定位地图…（未确认前不会创建任务）</div>
+      <div class="bubble typing-bubble"><span class="spinner"></span> {{ agent.streamStage }}<template v-if="!agent.starting">（未确认前不会创建任务）</template></div>
     </article>
 
     <RegionConfirmCard v-if="agent.draft?.regionResolved" />

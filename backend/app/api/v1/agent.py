@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import container_of
 from app.core.responses import ok
@@ -28,3 +29,22 @@ def chat_with_agent(req: AgentChatRequest, request: Request) -> dict:
     container = container_of(request)
     data = container.agent_chat.chat(req)
     return ok(request, data)
+
+
+@router.post("/chat/stream")
+def chat_with_agent_stream(req: AgentChatRequest, request: Request) -> StreamingResponse:
+    """同一 Agent 对话的 SSE 流式版本。
+
+    事件（本接口自有协议，**不是**任务事件注册表的一部分）：
+    - `agent_progress`：每完成一个 LangGraph 节点/开始，data 为 AgentChatProgressEvent（轻量，不含 GeoJSON）
+    - `agent_result`：流结束前的最终完整 AgentChatResponse（与同步 /agent/chat 的 data 相同）
+    - `agent_error`：执行异常时替代 agent_result，data 为 AgentChatStreamError；不伪装成功
+    身份/参数校验仍由 FastAPI 在建立流之前以普通 JSON envelope 返回。流结束即关闭，不重放、不落库。
+    """
+    container = container_of(request)
+    headers = {"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
+    return StreamingResponse(
+        container.agent_chat.chat_stream(req),
+        media_type="text/event-stream; charset=utf-8",
+        headers=headers,
+    )

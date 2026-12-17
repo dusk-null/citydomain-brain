@@ -1,4 +1,4 @@
-"""Agent 会话用例（POST /api/v1/agent/chat，阶段 2）。
+"""Agent 会话用例（POST /api/v1/agent/chat 与 /agent/chat/stream，阶段 5）。
 
 LangGraph ``agent_conversation``：
 parse_intent → extract_parameters → resolve_region_intent → resolve_parameters → validate_parameters
@@ -10,18 +10,29 @@ parse_intent → extract_parameters → resolve_region_intent → resolve_parame
   任务执行图在后台执行，阶段进度走任务 SSE，结果通过既有 /tasks/:id/result 等接口提供。
 - 多轮上下文：按 sessionId 保存上轮完整 draft（内存 MVP，单 Worker）；前端也可回传 context。
 - 区域解析通过白名单 SkillRegistry（region.resolve_*）+ RegionService；参数沿用同一参数治理。
+- **阶段 5 流式**：`chat_stream` 用 LangGraph `graph.stream(stream_mode="updates")` 逐节点产出
+  ``agent_progress`` SSE，最终产出 ``agent_result``（与同步 /agent/chat 相同的完整响应体）；
+  执行异常产出 ``agent_error``；一次响应结束后关闭流，不重放/不落库。旧 `/agent/chat` 同步接口保留。
 """
 
 from __future__ import annotations
 
 import copy
+import json
+import logging
 import threading
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
 from app.domain.events import utc_now_iso
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
+
+logger = logging.getLogger(__name__)
+
+# 与 frontend/src/api/agent.ts 的 AGENT_CHAT_STREAM_EVENTS 由契约测试逐项比对（本流不是任务 SSE）
+AGENT_CHAT_STREAM_EVENTS: tuple[str, ...] = ("agent_progress", "agent_result", "agent_error")
 
 _CONFIRM_COMMANDS = {
     "开始分析",
@@ -79,8 +90,8 @@ class AgentChatService:
                 "turnCount": int(previous.get("turnCount", 0)) + 1,
             }
 
-    # ------------------------------------------------------------------ chat
-    def chat(self, req: AgentChatRequest) -> dict[str, Any]:
+    # ---------------------------------------------------------- turn plumbing
+    def _prepare_turn(self, req: AgentChatRequest) -> dict[str, Any]:
         session_id = (req.session_id or "").strip() or f"session_{uuid.uuid4().hex[:12]}"
         turn_id = f"turn_{uuid.uuid4().hex[:12]}"
         updated_at = utc_now_iso()
@@ -136,7 +147,23 @@ class AgentChatService:
                 initial_state["region_intent"] = {"type": "DRAWING_REFERENCE"}
             else:
                 initial_state["region_intent"] = previous_draft.get("regionIntent") or {"type": "NONE"}
-        final = self.graph.invoke(initial_state)
+        return {
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "updated_at": updated_at,
+            "prompt": prompt,
+            "previous_last_message": previous_last_message,
+            "confirmation_requested": confirmation_requested,
+            "initial_state": initial_state,
+        }
+
+    def _finalize_turn(self, final: dict[str, Any], prepared: dict[str, Any]) -> dict[str, Any]:
+        session_id = prepared["session_id"]
+        turn_id = prepared["turn_id"]
+        updated_at = prepared["updated_at"]
+        prompt = prepared["prompt"]
+        previous_last_message = prepared["previous_last_message"]
+        confirmation_requested = prepared["confirmation_requested"]
         supported = bool(final.get("supported", True))
         clarifications = list(final.get("clarifications") or [])
         task_created = final.get("task_created") if isinstance(final.get("task_created"), dict) else None
@@ -193,5 +220,43 @@ class AgentChatService:
         # 用公开 Pydantic schema 再校验一次返回结构（避免状态字段名/枚举序列化漂移）
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
 
+    # ------------------------------------------------------------------ chat
+    def chat(self, req: AgentChatRequest) -> dict[str, Any]:
+        prepared = self._prepare_turn(req)
+        final = self.graph.invoke(prepared["initial_state"])
+        return self._finalize_turn(final, prepared)
 
-__all__ = ["AgentChatService"]
+    # ----------------------------------------------------------- chat streaming
+    @staticmethod
+    def _sse(event_type: str, data: dict[str, Any]) -> str:
+        return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    def chat_stream(self, req: AgentChatRequest) -> Iterator[str]:
+        """同步生成器交给 FastAPI StreamingResponse（在线程池迭代）：逐节点 agent_progress + 最终 agent_result。"""
+        try:
+            prepared = self._prepare_turn(req)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Agent chat stream preparation failed")
+            yield self._sse("agent_error", {"code": "AGENT_EXECUTION_FAILED", "message": f"Agent 对话初始化失败：{type(exc).__name__}"})
+            return
+        session_id = prepared["session_id"]
+        turn_id = prepared["turn_id"]
+        yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
+        final_state = dict(prepared["initial_state"])
+        try:
+            for chunk in self.graph.stream(prepared["initial_state"], stream_mode="updates"):
+                for node, update in (chunk or {}).items():
+                    if node.startswith("__"):
+                        continue
+                    if isinstance(update, dict):
+                        final_state.update(update)
+                    yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": node, "status": "completed"})
+            response = self._finalize_turn(final_state, prepared)
+            yield self._sse("agent_result", response)
+        except Exception:  # noqa: BLE001
+            logger.exception("Agent chat stream failed session=%s", session_id)
+            yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": "AGENT_EXECUTION_FAILED", "message": "Agent 对话流执行失败，请重试或查看后端日志"})
+            return
+
+
+__all__ = ["AGENT_CHAT_STREAM_EVENTS", "AgentChatService"]

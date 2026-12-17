@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { chatWithAgent } from '@/api/agent'
+import { chatWithAgentStream } from '@/api/agent'
 import type {
   AgentChatPayload,
   AgentChatResponse,
@@ -38,6 +38,17 @@ const SESSION_STORAGE_KEY = 'cdb_agent_session_v1'
 const PARAM_LABELS: Record<string, string> = {
   newFacilityCount: '推荐新增药店数量',
   serviceThresholdMeters: '药店服务半径',
+}
+const STREAM_NODE_LABELS: Record<string, string> = {
+  start: '正在连接 Agent…',
+  parse_intent: '正在理解你的需求…',
+  extract_parameters: '正在抽取分析参数…',
+  resolve_region_intent: '正在解析并定位区域…',
+  resolve_parameters: '正在合并参数与来源…',
+  validate_parameters: '正在校验参数规格…',
+  check_clarification: '正在检查是否可确认…',
+  plan_capabilities: '正在规划白名单能力…',
+  execute_tools: '正在创建分析任务…',
 }
 
 function createSessionId(): string {
@@ -111,7 +122,12 @@ export const useAgentStore = defineStore('agent', () => {
   const lastUiEvents = ref<AgentUiEvent[]>([])
   /** 当前已创建的任务摘要：用于对话内 task_card；任务明细/进度由 taskStore + TaskProgress 提供 */
   const latestTask = ref<AgentTaskCreated | null>(null)
+  /** 最近一个 /agent/chat/stream `agent_progress` 事件的节点（用于对话内进度文案） */
+  const streamNode = ref<string | null>(null)
 
+  const streamStage = computed(() =>
+    streamNode.value ? (STREAM_NODE_LABELS[streamNode.value] ?? `正在执行 ${streamNode.value}…`) : '正在理解你的需求、解析区域并定位地图…',
+  )
   const clarifications = computed<ClarificationField[]>(() => draft.value?.clarifications ?? [])
   const needsClarification = computed(() => clarifications.value.length > 0)
   const needsRegion = computed(() => Boolean(draft.value) && !draft.value?.regionResolved)
@@ -195,6 +211,7 @@ export const useAgentStore = defineStore('agent', () => {
     parsing.value = true
     error.value = null
     actionError.value = null
+    streamNode.value = null
     try {
       const context = buildContext()
       const payload: AgentChatPayload = {
@@ -204,7 +221,9 @@ export const useAgentStore = defineStore('agent', () => {
         currentRegionId: options.currentRegionId ?? regionStore.current?.regionId ?? null,
         ...(context ? { context } : {}),
       }
-      const resp = await chatWithAgent(payload)
+      const resp = await chatWithAgentStream(payload, (evt) => {
+        if (evt.event === 'agent_progress' && evt.data?.node) streamNode.value = String(evt.data.node)
+      })
       lastUiEvents.value = resp.uiEvents ?? []
       if (!resp.supported) {
         chat.addAssistant(resp.reply || '当前版本仅支持药店（PHARMACY）场景。', 'error')
@@ -231,6 +250,7 @@ export const useAgentStore = defineStore('agent', () => {
       return false
     } finally {
       parsing.value = false
+      streamNode.value = null
     }
   }
 
@@ -349,15 +369,21 @@ export const useAgentStore = defineStore('agent', () => {
     starting.value = true
     error.value = null
     actionError.value = null
+    streamNode.value = null
     const previousLastPrompt = current.lastPrompt || '分析当前区域药店覆盖情况'
     try {
       const context = buildContext()
-      const resp = await chatWithAgent({
-        sessionId: sessionId.value,
-        confirm: true,
-        dataMode: dataMode.value,
-        ...(context ? { context } : {}),
-      })
+      const resp = await chatWithAgentStream(
+        {
+          sessionId: sessionId.value,
+          confirm: true,
+          dataMode: dataMode.value,
+          ...(context ? { context } : {}),
+        },
+        (evt) => {
+          if (evt.event === 'agent_progress' && evt.data?.node) streamNode.value = String(evt.data.node)
+        },
+      )
       lastUiEvents.value = resp.uiEvents ?? []
       if (resp.supported && resp.taskCreated) {
         applyResponse(resp, previousLastPrompt, { preserveStarted: true })
@@ -381,6 +407,7 @@ export const useAgentStore = defineStore('agent', () => {
       return null
     } finally {
       starting.value = false
+      streamNode.value = null
     }
   }
 
@@ -421,6 +448,8 @@ export const useAgentStore = defineStore('agent', () => {
     draftVersion,
     lastUiEvents,
     latestTask,
+    streamNode,
+    streamStage,
     clarifications,
     needsClarification,
     needsRegion,

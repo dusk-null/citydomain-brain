@@ -1,4 +1,6 @@
-import { apiPost } from './http'
+import { parseSseBuffer } from '@/utils/sse'
+
+import { ApiError, apiPost } from './http'
 import type { ClarificationField, DataMode, ParameterSource, ParameterValue, RegionRecord } from './types'
 
 export type AgentRegionIntentType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'DRAWING_REFERENCE' | 'NONE'
@@ -150,7 +152,96 @@ export interface AgentChatResponse {
   updatedAt?: string
 }
 
-/** 对话式 Agent 主接口（LangGraph 对话图：解析 → 区域 Skill/参数治理 → 确认 → task.create_analysis）。 */
+/** 同步对话接口（保留兼容；前端主流程使用 /agent/chat/stream）。 */
 export function chatWithAgent(payload: AgentChatPayload): Promise<AgentChatResponse> {
   return apiPost<AgentChatResponse>('/agent/chat', payload)
+}
+
+/** `/agent/chat/stream` SSE 事件名；后端 `AGENT_CHAT_STREAM_EVENTS` 与契约测试逐项同步（不是任务 SSE 事件）。 */
+export const AGENT_CHAT_STREAM_EVENTS = ['agent_progress', 'agent_result', 'agent_error'] as const
+
+export interface AgentChatProgress {
+  sessionId?: string | null
+  turnId?: string | null
+  node: string
+  status: string
+}
+
+export interface AgentChatStreamEvent {
+  event: string
+  data: any
+}
+
+export type AgentChatStreamHandler = (event: AgentChatStreamEvent) => void
+
+/**
+ * 对话流式调用：`POST /agent/chat/stream`（fetch + 既有 parseSseBuffer）。
+ * - 逐节点 `agent_progress`（轻量）→ `onEvent` 回调更新“正在解析/定位…”进度；
+ * - 最终 `agent_result` 的 data 为完整 AgentChatResponse（与同步 /agent/chat data 相同），作为 Promise resolve 值；
+ * - `agent_error` / 不完整流 / HTTP 错误 → 抛出 ApiError，不伪装成功；
+ * - 未知事件名不崩溃（透传给 onEvent 兼容未来扩展）。
+ */
+export async function chatWithAgentStream(
+  payload: AgentChatPayload,
+  onEvent?: AgentChatStreamHandler,
+): Promise<AgentChatResponse> {
+  const response = await fetch('/api/v1/agent/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    let body: any = null
+    try {
+      body = await response.json()
+    } catch {
+      /* non-JSON error */
+    }
+    throw new ApiError(
+      body?.code || `HTTP_${response.status}`,
+      body?.message || `请求失败（HTTP ${response.status}）`,
+      body?.details || {},
+      body?.requestId || '',
+      response.status,
+    )
+  }
+  if (!response.body) throw new ApiError('STREAM_UNSUPPORTED', '浏览器不支持流式响应或响应为空', {}, '', 0)
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let finalResponse: AgentChatResponse | null = null
+  const handleRaw = (eventName: string, dataText: string): void => {
+    let data: any
+    try {
+      data = JSON.parse(dataText)
+    } catch {
+      throw new ApiError('STREAM_INVALID_JSON', 'Agent 流式响应不是合法 JSON，已中止', {}, '', 0)
+    }
+    if (eventName === 'agent_error') {
+      throw new ApiError(
+        data?.code || 'AGENT_EXECUTION_FAILED',
+        data?.message || 'Agent 对话流执行失败',
+        data?.details || {},
+        '',
+        0,
+      )
+    }
+    if (eventName === 'agent_result') finalResponse = data as AgentChatResponse
+    onEvent?.({ event: eventName, data })
+  }
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const parsed = parseSseBuffer(buffer)
+    buffer = parsed.rest
+    for (const raw of parsed.events) handleRaw(raw.event || 'message', raw.data)
+  }
+  // flush decoder / trailing event（服务端每条事件以 \n\n 结束；这里只做稳健兜底）
+  buffer += decoder.decode()
+  if (buffer.trim()) {
+    for (const raw of parseSseBuffer(`${buffer}\n\n`).events) handleRaw(raw.event || 'message', raw.data)
+  }
+  if (!finalResponse) throw new ApiError('STREAM_INCOMPLETE', 'Agent 流式响应未包含最终结果', {}, '', 0)
+  return finalResponse
 }

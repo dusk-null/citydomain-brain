@@ -69,6 +69,24 @@ class AgentChatWorkflowInfo(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class AgentChatProgressEvent(BaseModel):
+    """`POST /agent/chat/stream` 的 SSE `agent_progress` data schema（轻量，不携带 GeoJSON）。"""
+
+    sessionId: str | None = None
+    turnId: str | None = None
+    node: str = Field(description="start 或对话图节点名：parse_intent / ... / execute_tools")
+    status: str = Field(description="started | completed")
+
+
+class AgentChatStreamError(BaseModel):
+    """`POST /agent/chat/stream` 的 SSE `agent_error` data schema。"""
+
+    sessionId: str | None = None
+    turnId: str | None = None
+    code: str
+    message: str
+
+
 class AgentChatResponse(BaseModel):
     """POST /api/v1/agent/chat data 字段的 Pydantic 响应 schema。"""
 
