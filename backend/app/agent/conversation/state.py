@@ -20,6 +20,15 @@ class AgentConversationState(TypedDict, total=False):
     base_region_id: str | None
     updated_at: str
 
+    # ---- 确认 / 任务创建（阶段 2）
+    confirmation_requested: bool
+    task_prompt: str
+    requested_data_mode: str | None
+    next_action: str
+    capability_plan: dict[str, Any]
+    planned_skills: list[str]
+    task_created: dict[str, Any] | None
+
     # ---- 输入上下文（dict[str, dict] / list[str]）
     context_parameters: dict[str, dict[str, Any]]
     context_clarification_fields: list[str]
@@ -49,7 +58,7 @@ class AgentConversationState(TypedDict, total=False):
     region_skill: str | None
     skill_calls: list[dict[str, Any]]
 
-    # ---- 最终输出草稿
+    # ---- 最终输出草稿 / uiEvents / Skill 审计
     warnings: list[str]
     needs_region: bool
     can_confirm: bool

@@ -124,6 +124,26 @@ class ConversationNodes:
 
     # ------------------------------------------------------------ parse_intent
     def parse_intent(self, state: AgentConversationState) -> dict[str, Any]:
+        # 阶段 2：确认回合（“开始分析”/“确认”/confirm=true）不调用 LLM 重新解析，直接沿用上轮草稿上下文
+        if state.get("confirmation_requested"):
+            return {
+                "supported": True,
+                "parse_source": "CONFIRMATION",
+                "parse_warning": None,
+                "parsed_intent": {
+                    "applicationType": "PHARMACY",
+                    "goal": "COVERAGE_ONLY",
+                    "newFacilityCount": None,
+                    "serviceThresholdMeters": None,
+                    "regionIntent": state.get("region_intent") or {"type": "NONE"},
+                    "unsupportedReason": None,
+                    "confidence": 1.0,
+                },
+                "warnings": [],
+                "skill_calls": [],
+                "region_reused": False,
+                "region_skill": None,
+            }
         prompt = (state.get("user_message") or "").strip()
         if not prompt:
             reply = "请输入你的分析需求，例如“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”。"
@@ -509,6 +529,119 @@ class ConversationNodes:
             "reply": reply,
             "ui_events": ui_events,
             "draft": draft,
+        }
+
+    # -------------------------------------------------------- check_clarification
+    def check_clarification(self, state: AgentConversationState) -> dict[str, Any]:
+        """决定对话回合的出口：只回执/等待确认/进入已确认的任务创建。"""
+        if state.get("supported") is False:
+            return {"next_action": "unsupported"}
+        if state.get("awaiting_clarification") or state.get("needs_region"):
+            return {"next_action": "needs_clarification"}
+        if not state.get("confirmation_requested"):
+            return {"next_action": "await_confirmation"}
+        if state.get("can_confirm") and state.get("validation_passed"):
+            return {"next_action": "execute"}
+        return {"next_action": "rejected"}
+
+    # ---------------------------------------------------------- plan_capabilities
+    def plan_capabilities(self, state: AgentConversationState) -> dict[str, Any]:
+        """Planner 只能从 SkillRegistry 选择已注册且前置条件满足的能力（本阶段：task.create_analysis）。"""
+        if state.get("next_action") != "execute":
+            return {}
+        region = state.get("region_resolved")
+        preconditions = {
+            "application_supported": state.get("supported") is not False,
+            "region_resolved": bool(region),
+            "analysis_plan_ready": bool(state.get("validation_passed")),
+        }
+        check = self.skills.check("task.create_analysis", preconditions)
+        selected = ["task.create_analysis"] if check.get("satisfied") else []
+        plan = {
+            "registryVersion": self.skills.registry_version,
+            "preconditions": preconditions,
+            "checks": [check],
+            "selected": selected,
+            "rejected": [] if selected else ["task.create_analysis"],
+        }
+        return {"capability_plan": plan, "planned_skills": selected}
+
+    # ------------------------------------------------------------ execute_tools
+    def execute_tools(self, state: AgentConversationState) -> dict[str, Any]:
+        """执行 Planner 选择的白名单 Skill；本阶段仅 task.create_analysis（用户确认后）。"""
+        if state.get("next_action") != "execute":
+            return {}
+        existing_events = list(state.get("ui_events") or [])
+        # 确认成功/失败后替换掉等待确认阶段的 confirmation_required/agent_text，保留 region_resolved 等上下文
+        kept_events = [event for event in existing_events if event.get("type") not in ("confirmation_required", "agent_text")]
+        warnings = list(state.get("warnings") or [])
+        skill_calls = list(state.get("skill_calls") or [])
+        planned = list(state.get("planned_skills") or [])
+        region = state.get("region_resolved") or {}
+        if "task.create_analysis" not in planned:
+            reply = "创建分析任务失败：任务创建工具未通过能力规划/前置条件检查"
+            events = kept_events + [{"type": "error_card", "data": {"code": "CAPABILITY_PLAN_REJECTED", "message": reply}}, {"type": "agent_text", "data": {"text": reply}}]
+            return {"task_created": None, "reply": reply, "ui_events": events, "can_confirm": False, "next_action": "task_failed"}
+
+        analysis_config: dict[str, dict[str, Any]] = {}
+        parsed_parameters: dict[str, Any] = {}
+        for name, item in (state.get("parameter_values") or {}).items():
+            if item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
+                continue
+            if item.get("source") == "USER_EXPLICIT":
+                analysis_config[name] = {"value": item.get("effectiveValue"), "source": "USER_EXPLICIT", "userConfirmed": True}
+            elif item.get("source") == "LLM_PARSED":
+                parsed_parameters[name] = item.get("effectiveValue")
+            # APPLICATION_DEFAULT 不发送，由 TaskService/Strategy 按当前行业配置重新填默认值
+        skill_input = {
+            "sessionId": state.get("session_id"),
+            "regionId": region.get("regionId"),
+            "applicationType": "PHARMACY",
+            "userPrompt": state.get("task_prompt") or state.get("user_message") or "分析当前区域药店覆盖情况",
+            "dataMode": state.get("requested_data_mode"),
+            "confirmed": True,
+            "analysisConfig": analysis_config,
+            "parsedParameters": parsed_parameters,
+        }
+        result = self.skills.execute(
+            "task.create_analysis",
+            skill_input,
+            container=self.container,
+            preconditions={"region_resolved": bool(region), "analysis_plan_ready": bool(state.get("validation_passed"))},
+        )
+        skill_calls.append(result.to_dict())
+        if result.success and result.output:
+            task = dict(result.output)
+            reply = (
+                f"已按确认的区域与参数创建分析任务：{task.get('taskId')}（数据模式 {task.get('requestedDataMode')}，状态 {task.get('status')}）。"
+                "任务正在后台执行，阶段进度由任务 SSE 推送；结果就绪后右侧面板会自动加载。"
+            )
+            events = kept_events + [{"type": "task_created", "data": task}, {"type": "agent_text", "data": {"text": reply}}]
+            return {
+                "task_created": task,
+                "skill_calls": skill_calls,
+                "warnings": _merge_warnings(warnings),
+                "reply": reply,
+                "ui_events": events,
+                "can_confirm": False,
+                "next_action": "task_created",
+            }
+        error = (result.error if result is not None else None) or {}
+        code = str(error.get("code") or "TASK_CREATE_FAILED")
+        message = str(error.get("message") or "创建分析任务失败")
+        reply = f"创建分析任务失败：{message}"
+        events = kept_events + [
+            {"type": "error_card", "data": {"code": code, "message": reply}},
+            {"type": "agent_text", "data": {"text": reply}},
+        ]
+        return {
+            "task_created": None,
+            "skill_calls": skill_calls,
+            "warnings": _merge_warnings(warnings, [f"Skill task.create_analysis 执行状态 {result.status}：{message}"]),
+            "reply": reply,
+            "ui_events": events,
+            "can_confirm": False,
+            "next_action": "task_failed",
         }
 
 

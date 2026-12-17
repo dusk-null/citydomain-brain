@@ -15,7 +15,15 @@ CONVERSATION_NODE_NAMES: tuple[str, ...] = (
     "resolve_region_intent",
     "resolve_parameters",
     "validate_parameters",
+    "check_clarification",
+    "plan_capabilities",
+    "execute_tools",
 )
+
+
+def route_after_check_clarification(state: AgentConversationState) -> str:
+    """只有用户明确确认且参数/区域校验通过时才进入 Planner→Tools；其余情况仅返回对话回执。"""
+    return "execute" if state.get("next_action") == "execute" else "end"
 
 
 def build_conversation_workflow(container: Any):
@@ -26,13 +34,23 @@ def build_conversation_workflow(container: Any):
     graph.add_node("resolve_region_intent", nodes.resolve_region_intent)
     graph.add_node("resolve_parameters", nodes.resolve_parameters)
     graph.add_node("validate_parameters", nodes.validate_parameters)
+    graph.add_node("check_clarification", nodes.check_clarification)
+    graph.add_node("plan_capabilities", nodes.plan_capabilities)
+    graph.add_node("execute_tools", nodes.execute_tools)
     graph.add_edge(START, "parse_intent")
     graph.add_edge("parse_intent", "extract_parameters")
     graph.add_edge("extract_parameters", "resolve_region_intent")
     graph.add_edge("resolve_region_intent", "resolve_parameters")
     graph.add_edge("resolve_parameters", "validate_parameters")
-    graph.add_edge("validate_parameters", END)
+    graph.add_edge("validate_parameters", "check_clarification")
+    graph.add_conditional_edges(
+        "check_clarification",
+        route_after_check_clarification,
+        {"execute": "plan_capabilities", "end": END},
+    )
+    graph.add_edge("plan_capabilities", "execute_tools")
+    graph.add_edge("execute_tools", END)
     return graph.compile(), nodes
 
 
-__all__ = ["CONVERSATION_NODE_NAMES", "build_conversation_workflow"]
+__all__ = ["CONVERSATION_NODE_NAMES", "build_conversation_workflow", "route_after_check_clarification"]

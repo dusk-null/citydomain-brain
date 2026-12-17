@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.parameter import ParameterValue
 from app.domain.region import RegionRecord
@@ -34,13 +34,25 @@ class AgentParseRequest(BaseModel):
 
 
 class AgentChatRequest(BaseModel):
-    """POST /api/v1/agent/chat 请求体（阶段 1：解析/定位/回显参数，不创建任务）。"""
+    """POST /api/v1/agent/chat 请求体。
+
+    阶段 2：普通 message 只解析/定位/回显；用户确认（confirm=true 或“开始分析/确认”消息）且草稿校验通过后，
+    才通过白名单 task.create_analysis Skill 调用 TaskService.create_task（异步任务）。
+    """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
     session_id: str | None = Field(default=None, alias="sessionId", max_length=128, description="多轮会话 ID；缺省时由服务端生成并返回")
-    message: str = Field(..., min_length=1, max_length=4000, description="用户本轮自然语言输入")
+    message: str = Field("", max_length=4000, description="用户本轮自然语言输入；confirm=true 时可为空")
     current_region_id: str | None = Field(default=None, alias="currentRegionId", max_length=100, description="当前地图 regionStore 中的区域 ID")
     context: AgentParseContext | None = Field(default=None, description="前端会话草稿（可选）；不传时沿用服务端 sessionId 草稿")
+    confirm: bool = Field(default=False, description="用户点击「开始分析」确认按钮时为 true：跳过重新解析，按会话草稿确认并创建任务")
+    data_mode: Literal["REAL", "MOCK", "AUTO"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
+
+    @model_validator(mode="after")
+    def _require_message_or_confirm(self) -> AgentChatRequest:
+        if not self.confirm and not self.message.strip():
+            raise ValueError("message 不能为空（confirm=true 时可不传消息）")
+        return self
 
 
 class AgentUiEvent(BaseModel):
@@ -80,4 +92,8 @@ class AgentChatResponse(BaseModel):
     uiEvents: list[AgentUiEvent] = Field(default_factory=list)
     skillCalls: list[dict[str, Any]] = Field(default_factory=list)
     workflow: AgentChatWorkflowInfo = Field(default_factory=AgentChatWorkflowInfo)
+    # 阶段 2：只有用户确认且 task.create_analysis Skill 成功后才出现
+    taskCreated: dict[str, Any] | None = Field(default=None, description="创建成功的任务摘要 {taskId,status,createdAt,sessionId,requestedDataMode,progress}；未确认/失败时为 null")
+    plannedSkills: list[str] = Field(default_factory=list, description="本轮 Planner 从白名单 Registry 选中的 Skill（未确认时为空）")
+    capabilityPlan: dict[str, Any] = Field(default_factory=dict, description="Planner + Registry 前置条件检查记录（可审计）")
     updatedAt: str

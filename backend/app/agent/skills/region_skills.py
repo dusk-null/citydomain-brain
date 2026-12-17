@@ -106,6 +106,10 @@ def build_default_skill_registry() -> SkillRegistry:
             permissions=("read:region_store",),
         )
     )
+    # 阶段 2：确认后的任务创建 Skill（与区域 Skill 一样只调用 Application Service）
+    from app.agent.skills.task_skills import register_task_skills
+
+    register_task_skills(registry)
     return registry
 
 

@@ -27,7 +27,7 @@
 | Vue 3 + TypeScript 三栏工作台、**Agent 对话主入口**（自然语言解析区域/参数 → 地图定位 → 区域确认卡/澄清卡 → 确认后才创建任务）、上下文状态条、可折叠精确设置抽屉、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（对话解析 + 确认流程、AMap 与内置矢量引擎均已验证） |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现（真实 OSM 实测）；**网络距离覆盖未启用**（仅欧氏覆盖） |
 
-**验证结果**：后端 `220 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（约 13.1 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
+**验证结果**：后端 `225 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（约 13.1 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
 
 > 详细阶段对照见 [开发完成报告](docs/development-report.md)，测试与验收记录见 [测试报告](docs/test-report.md)，性能数据见 [性能报告](docs/performance-report.md)，接口补充与实现语义见 [实现说明](docs/implementation-notes.md)。
 
@@ -71,7 +71,7 @@ citydomain-brain/
 │  │  ├─ application/   # region、agent_parse_service、map_data、spatial_normalizer、task_service、layer/report builder
 │  │  ├─ agent/         # llm、rule_parser、region_parser、schemas、graph（16 节点）、registry/capabilities
 │  │  └─ infrastructure/# store、events、executor、container
-│  ├─ tests/            # 220 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步/对话解析与仅现状/agent chat 阶段 1）
+│  ├─ tests/            # 225 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步/对话解析与仅现状/agent chat 阶段 1–2）
 │  ├─ scripts/          # stage0/00–10、benchmark.py、eval_agent_live.py
 │  ├─ docs/stage0-report.md
 │  ├─ data/osm/guangdong-261207.osm.pbf   # 本地 PBF 快照（体积大，不提交 Git；按需放置）
@@ -201,7 +201,7 @@ npm run dev
 | `GET /health` | 状态、版本、非敏感能力布尔值、MVP 运行限制 |
 | `POST /regions/geocode` / `administrative` / `address-buffer` / `drawing` | 区域解析（统一 envelope；精确设置抽屉与地图绘制仍使用这些接口） |
 | `POST /agent/parse` | **对话式预解析（不创建任务）**：输入 `sessionId/userPrompt/currentRegionId/context{regionId,parameters,clarificationFields}`；返回 `regionIntent/regionResolved/regionError/needsRegion/parameters/parameterCatalog/clarifications/needsClarification/canConfirm/reply/draft/sessionId`；LLM 解析失败自动回退规则 `region_parser.py` |
-| `POST /agent/chat`（**阶段 1**） | 新 LangGraph 对话图 `agent_conversation`（parse_intent → extract_parameters → resolve_region_intent → resolve_parameters → validate_parameters）+ 白名单 `SkillRegistry`（region.resolve_administrative / region.resolve_address_buffer / region.use_current_drawing）；多轮 `sessionId` 草稿；返回 `reply/regionResolved/parameters/clarifications/uiEvents/skillCalls/workflow`；**阶段 1 不创建任务**（确认/任务/解释/后置校验与前端迁移在后续阶段）；详见 [阶段 1 文档](docs/agent-chat-phase1.md) |
+| `POST /agent/chat`（**阶段 1–2**） | 新 LangGraph 对话图 `agent_conversation`（parse_intent → extract_parameters → resolve_region_intent → resolve_parameters → validate_parameters → check_clarification →(仅确认)→ plan_capabilities → execute_tools）+ 白名单 `SkillRegistry`（region.resolve_administrative / region.resolve_address_buffer / region.use_current_drawing / task.create_analysis）；多轮 `sessionId` 草稿；普通消息只回显确认，`confirm:true` 或“开始分析”确认且校验通过后，才经 `task.create_analysis` 调用 `TaskService.create_task`（实际 GIS 仍由既有 TaskExecutor 确定性运行，进度走既有任务 SSE）；返回 `reply/regionResolved/parameters/clarifications/uiEvents/skillCalls/taskCreated/plannedSkills/capabilityPlan/workflow`。详见 [阶段 1](docs/agent-chat-phase1.md)、[阶段 2](docs/agent-chat-phase2.md)；其余数据/GIS Skill、统一对话图节点、审计/后置校验与前端迁移在后续阶段 |
 | `POST /analyses` | 创建任务（202，返回 taskId/status=QUEUED/createdAt）；支持可选 `parsedParameters`（已确认的 LLM_PARSED 纯值，与 `analysisConfig` 的 USER_EXPLICIT 分开） |
 | `GET /tasks/{id}` | 任务详情（状态权威来源） |
 | `GET /tasks/{id}/events` | SSE 事件流 |
@@ -240,7 +240,7 @@ node scripts/e2e-real-chat.mjs        # 可选：真实 DeepSeek + 高德 + OSM 
 $env:E2E_TASK_ID='task_xxx'; node scripts/e2e-real-view.mjs
 ```
 
-- 后端 **220 passed, 1 skipped**（含 `tests/api/test_agent_parse.py` 9 项与 **阶段 1 `tests/api/test_agent_chat.py` 11 项**：`/agent/chat` 最小 LangGraph、3 个区域 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
+- 后端 **225 passed, 1 skipped**（含 `tests/api/test_agent_parse.py` 9 项与 **阶段 1–2 `tests/api/test_agent_chat.py` 16 项**：对话图 8 节点、4 个白名单 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务；新增确认后 `task.create_analysis` → `TaskService.create_task` 异步任务完成且来源保留、`confirm:true` 无 message 按钮路径、缺参确认不建任务、无草稿确认不建任务、任务创建失败显式 error_card 不伪造成功）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
 - 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（AMap 底图 + Agent 对话主入口：行政区/地址+半径/绘制解析并自动定位、区域确认卡/澄清卡、`开始分析` 文本确认、抽屉改参回显、来源保留、仅现状覆盖、道路懒加载、候选标记点击、刷新恢复）；内置矢量地图空 Key 兜底独立验证通过。
 - 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（复跑：55 条全部调用成功；类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55=83.6%，差异逐条复核见测试报告）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)。

@@ -1,4 +1,4 @@
-"""/agent/chat 阶段 1：最小 LangGraph 对话图 + 白名单区域 Skill + 多轮草稿/参数治理测试。"""
+"""/agent/chat 阶段 1–2：最小 LangGraph 对话图、白名单区域/任务 Skill、多轮草稿与确认后任务创建测试。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from app.agent.conversation.state import CONVERSATION_STATE_FIELDS
 from app.core.exceptions import AppError
 from app.providers.amap.client import DistrictResult, GeocodeResult
 from app.schemas.agent import AgentChatResponse
-from tests.conftest import draw_region
+from tests.conftest import draw_region, wait_task
 
 
 def _fake_district(container, *, ambiguous_without_city: bool = False):
@@ -96,6 +96,9 @@ def test_chat_uses_minimal_langgraph_and_whitelisted_region_skill(client):
         "resolve_region_intent",
         "resolve_parameters",
         "validate_parameters",
+        "check_clarification",
+        "plan_capabilities",
+        "execute_tools",
     )
     assert data["parseSource"] == "RULE"
     assert data["regionResolved"]["regionType"] == "ADMINISTRATIVE"
@@ -152,6 +155,7 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
         "region.resolve_administrative",
         "region.resolve_address_buffer",
         "region.use_current_drawing",
+        "task.create_analysis",
     ]
     described = registry.describe_all()
     assert described["registryVersion"] == "1.0.0"
@@ -341,6 +345,129 @@ def test_chat_invalid_explicit_context_value_is_rejected_not_defaulted(client):
     assert "newFacilityCount" in [f["parameterName"] for f in data["clarifications"]]
     assert data["needsClarification"] is True and data["canConfirm"] is False
     assert any("用户显式参数未通过校验" in str(f.get("reason")) for f in data["clarifications"])
+
+
+# --------------------------------------------------------------------------- Phase 2: confirm -> task
+def test_chat_confirm_creates_task_and_runs_existing_deterministic_pipeline(client):
+    container = client.app.state.container
+    _fake_district(container)
+    prompt = "分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米"
+    first = _chat(client, sessionId="chat_confirm", message=prompt, dataMode="MOCK")
+    assert first["canConfirm"] is True and first["taskCreated"] is None
+    assert first["plannedSkills"] == [] and first["capabilityPlan"] == {}
+    assert _event_types(first) == ["region_resolved", "confirmation_required", "agent_text"]
+    region_id = first["regionResolved"]["regionId"]
+    assert len(container.store._tasks) == 0  # noqa: SLF001 - 未确认绝不建任务
+
+    confirmed = _chat(client, sessionId="chat_confirm", message="开始分析", dataMode="MOCK")
+    assert confirmed["parseSource"] == "CONFIRMATION"
+    assert confirmed["canConfirm"] is False
+    task = confirmed["taskCreated"]
+    assert task and task["taskId"].startswith("task_") and task["status"] == "QUEUED"
+    assert task["requestedDataMode"] == "MOCK" and task["sessionId"] == "chat_confirm"
+    assert confirmed["plannedSkills"] == ["task.create_analysis"]
+    assert confirmed["capabilityPlan"]["selected"] == ["task.create_analysis"]
+    assert confirmed["capabilityPlan"]["checks"][0]["satisfied"] is True
+    assert [call["name"] for call in confirmed["skillCalls"]] == ["region.use_current_drawing", "task.create_analysis"]
+    assert confirmed["skillCalls"][-1]["status"] == "SUCCESS"
+    assert _event_types(confirmed) == ["region_resolved", "task_created", "agent_text"]
+    assert "confirmation_required" not in _event_types(confirmed)
+    assert confirmed["uiEvents"][1]["data"]["taskId"] == task["taskId"]
+    assert "创建分析任务" in confirmed["reply"] and task["taskId"] in confirmed["reply"]
+    # 确认时未重新调用高德/LLM：技能只有复用当前区域 + 任务创建
+    assert len(container.store._tasks) == 1  # noqa: SLF001
+
+    final = wait_task(client, task["taskId"], timeout=30)
+    assert final["status"] == "COMPLETED", final.get("error")
+    assert final["regionId"] == region_id
+    assert final["effectiveDataMode"] == "MOCK"
+    assert final["userPrompt"] == prompt  # 确认回合不把“开始分析”写进任务需求
+    params = final["parameters"]
+    assert params["newFacilityCount"]["effectiveValue"] == 3 and params["newFacilityCount"]["source"] == "LLM_PARSED"
+    assert params["serviceThresholdMeters"]["effectiveValue"] == 800.0 and params["serviceThresholdMeters"]["source"] == "LLM_PARSED"
+    assert final["requestedDataMode"] == "MOCK"
+    # 任务结果由既有任务图/结果接口提供（对话图只负责确认后创建任务）
+    result = client.get(f"/api/v1/tasks/{task['taskId']}/result")
+    assert result.status_code == 200
+    assert result.json()["data"]["metrics"]["coverage"]["areaCoverageRatio"] >= 0
+
+
+def test_chat_confirm_button_flag_without_message_carries_explicit_context_override(client):
+    container = client.app.state.container
+    _fake_district(container)
+    first = _chat(client, sessionId="chat_confirm_flag", message="分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米")
+    assert first["canConfirm"] is True
+    confirmed = _chat(
+        client,
+        sessionId="chat_confirm_flag",
+        confirm=True,  # 点击按钮：不需要 message；不能重新调用 LLM 解析“开始分析”
+        dataMode="MOCK",
+        context={
+            "regionId": first["regionResolved"]["regionId"],
+            "parameters": {
+                "newFacilityCount": {"value": 3, "source": "LLM_PARSED"},
+                "serviceThresholdMeters": {"value": 1000.0, "source": "USER_EXPLICIT"},
+            },
+        },
+    )
+    assert confirmed["parseSource"] == "CONFIRMATION"
+    task = confirmed["taskCreated"]
+    assert task and task["taskId"].startswith("task_")
+    final = wait_task(client, task["taskId"], timeout=30)
+    assert final["status"] == "COMPLETED", final.get("error")
+    assert final["parameters"]["newFacilityCount"]["source"] == "LLM_PARSED"
+    assert final["parameters"]["serviceThresholdMeters"]["effectiveValue"] == 1000.0
+    assert final["parameters"]["serviceThresholdMeters"]["source"] == "USER_EXPLICIT"
+    assert final["userPrompt"] == "分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米"
+
+
+def test_chat_confirm_with_pending_clarification_does_not_create_task(client):
+    container = client.app.state.container
+    _fake_district(container)
+    first = _chat(client, sessionId="chat_confirm_pending", message="分析深圳市南山区药店覆盖，服务半径 800 米", dataMode="MOCK")
+    assert first["needsClarification"] is True and first["canConfirm"] is False
+    assert [field["parameterName"] for field in first["clarifications"]] == ["newFacilityCount"]
+
+    attempted = _chat(client, sessionId="chat_confirm_pending", message="开始分析", dataMode="MOCK")
+    assert attempted["supported"] is True
+    assert attempted["taskCreated"] is None
+    assert attempted["plannedSkills"] == [] and attempted["capabilityPlan"] == {}
+    assert attempted["needsClarification"] is True and attempted["canConfirm"] is False
+    assert attempted["parseSource"] == "CONFIRMATION"
+    assert [call["name"] for call in attempted["skillCalls"]] == ["region.use_current_drawing"]
+    assert "clarification_required" in _event_types(attempted) and "task_created" not in _event_types(attempted)
+    assert len(container.store._tasks) == 0  # noqa: SLF001 - 缺参确认不能建任务
+
+
+def test_chat_confirmation_text_without_any_draft_does_not_create_task(client):
+    container = client.app.state.container
+    data = _chat(client, sessionId="chat_no_draft", message="开始分析", dataMode="MOCK")
+    assert data["supported"] is True
+    assert data["taskCreated"] is None and data["plannedSkills"] == []
+    assert data["regionResolved"] is None and data["regionError"]["code"] == "REGION_REQUIRED"
+    assert data["parseSource"] != "CONFIRMATION"
+    assert len(container.store._tasks) == 0  # noqa: SLF001
+
+
+def test_chat_task_creation_failure_is_reported_not_faked(client, monkeypatch):
+    container = client.app.state.container
+    _fake_district(container)
+    first = _chat(client, sessionId="chat_task_fail", message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米", dataMode="MOCK")
+    assert first["canConfirm"] is True
+
+    def boom(**kwargs):
+        raise AppError("AGENT_EXECUTION_FAILED", "模拟任务创建失败：执行器不可用", status_code=500)
+
+    monkeypatch.setattr(container.task_service, "create_task", boom)
+    failed = _chat(client, sessionId="chat_task_fail", message="开始分析", dataMode="MOCK")
+    assert failed["taskCreated"] is None
+    assert failed["canConfirm"] is False
+    assert "创建分析任务失败" in failed["reply"] and "模拟任务创建失败" in failed["reply"]
+    assert _event_types(failed) == ["region_resolved", "error_card", "agent_text"]
+    assert failed["skillCalls"][-1]["name"] == "task.create_analysis"
+    assert failed["skillCalls"][-1]["status"] == "FAILED"
+    assert failed["skillCalls"][-1]["error"]["code"] == "AGENT_EXECUTION_FAILED"
+    assert len(container.store._tasks) == 0  # noqa: SLF001
 
 
 def test_chat_unsupported_industry_does_not_call_skill_or_create_task(client):

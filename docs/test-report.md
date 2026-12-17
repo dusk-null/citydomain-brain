@@ -8,7 +8,7 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **220 passed, 1 skipped**（约 5 s；`test_agent_parse.py` 9 项 + **阶段 1 `test_agent_chat.py` 11 项**：最小 LangGraph/区域 Skill Registry/多轮/重名澄清/非法值；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段 1 细节见 [agent-chat-phase1.md](agent-chat-phase1.md) |
+| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **225 passed, 1 skipped**（约 5.5 s；`test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：8 节点对话图/4 个白名单 Skill（含 task.create_analysis）/多轮/重名澄清/非法值/确认后任务创建/确认按钮无 message/缺参确认不建任务/创建失败显式报错；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段细节见 [agent-chat-phase1.md](agent-chat-phase1.md) / [agent-chat-phase2.md](agent-chat-phase2.md) |
 | 后端 Ruff | `python -m ruff check app tests scripts/benchmark.py scripts/eval_agent_live.py` | All checks passed |
 | 后端依赖 | `python -m pip check` | No broken requirements found |
 | 前端 TypeScript | `npm run typecheck` | 通过（vue-tsc 无错误） |

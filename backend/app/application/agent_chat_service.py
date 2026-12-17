@@ -1,13 +1,15 @@
-"""Agent 会话用例（POST /api/v1/agent/chat，阶段 1）。
+"""Agent 会话用例（POST /api/v1/agent/chat，阶段 2）。
 
-本阶段运行独立的 LangGraph ``agent_conversation`` 最小图：
-parse_intent → extract_parameters → resolve_region_intent → resolve_parameters → validate_parameters。
+LangGraph ``agent_conversation``：
+parse_intent → extract_parameters → resolve_region_intent → resolve_parameters → validate_parameters
+→ check_clarification →(仅确认且校验通过)→ plan_capabilities → execute_tools。
 
+- 普通消息只解析/定位/回显参数，返回 confirmation_required，**不创建任务**。
+- 用户确认（confirm=true 或“开始分析/确认/执行”消息）复用同一会话草稿，经 Planner 白名单选择
+  task.create_analysis Skill，Skill 仅调用 TaskService.create_task；实际 GIS/候选/优化由既有
+  任务执行图在后台执行，阶段进度走任务 SSE，结果通过既有 /tasks/:id/result 等接口提供。
 - 多轮上下文：按 sessionId 保存上轮完整 draft（内存 MVP，单 Worker）；前端也可回传 context。
-- 区域解析通过白名单 SkillRegistry（region.resolve_* 三个 Skill）执行；Skill 仅调用 RegionService。
-- 参数沿用同一参数治理（USER_EXPLICIT > LLM_PARSED > APPLICATION_DEFAULT），非法值不静默默认。
-- **阶段 1 只返回 reply + region + parameters + uiEvents，不创建任务**；后续阶段会把
-  check_clarification / plan_capabilities / execute_tools / task.create_analysis 等接入本图。
+- 区域解析通过白名单 SkillRegistry（region.resolve_*）+ RegionService；参数沿用同一参数治理。
 """
 
 from __future__ import annotations
@@ -20,6 +22,28 @@ from typing import Any
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
 from app.domain.events import utc_now_iso
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
+
+_CONFIRM_COMMANDS = {
+    "开始分析",
+    "开始",
+    "开始执行",
+    "开始吧",
+    "确认",
+    "确认分析",
+    "确认并开始",
+    "可以开始",
+    "执行",
+    "运行",
+    "start",
+    "run",
+}
+
+
+def _is_confirm_text(text: str) -> bool:
+    compact = (text or "").strip().lower().replace(" ", "").replace("\u3000", "")
+    for char in (",", "，", "。", ".", "!", "！", "?", "？"):
+        compact = compact.replace(char, "")
+    return compact in _CONFIRM_COMMANDS
 
 
 class AgentChatService:
@@ -35,13 +59,22 @@ class AgentChatService:
             stored = self._sessions.get(session_id)
             return copy.deepcopy(stored) if stored else {}
 
-    def _save_session(self, session_id: str, draft: dict[str, Any], clarification_fields: list[str], prompt: str) -> None:
+    def _save_session(
+        self,
+        session_id: str,
+        draft: dict[str, Any],
+        clarification_fields: list[str],
+        last_message: str,
+        *,
+        last_task_id: str | None = None,
+    ) -> None:
         with self._lock:
             previous = self._sessions.get(session_id) or {}
             self._sessions[session_id] = {
                 "draft": copy.deepcopy(draft),
                 "clarificationFields": list(clarification_fields),
-                "lastMessage": prompt,
+                "lastMessage": last_message,
+                "lastTaskId": last_task_id or previous.get("lastTaskId"),
                 "updatedAt": draft.get("updatedAt") or utc_now_iso(),
                 "turnCount": int(previous.get("turnCount", 0)) + 1,
             }
@@ -54,7 +87,10 @@ class AgentChatService:
         prompt = (req.message or "").strip()
         previous = self._get_session(session_id)
         previous_draft = previous.get("draft") if isinstance(previous.get("draft"), dict) else {}
+        previous_last_message = str(previous.get("lastMessage") or "").strip()
         ctx = req.context
+        # 阶段 2：确认回合（按钮 confirm=true 或“开始分析/确认/执行”文本）不重新调用 LLM
+        confirmation_requested = bool(req.confirm) or (_is_confirm_text(prompt) and bool(previous_draft))
         if ctx is not None:
             context_parameters = {
                 name: {"value": entry.value, "source": entry.source or "LLM_PARSED"}
@@ -63,7 +99,10 @@ class AgentChatService:
             }
             context_region_id = ctx.regionId
             clarification_fields = list(ctx.clarificationFields)
-            base_region_id = req.current_region_id or ctx.regionId or previous_draft.get("regionId")
+            if confirmation_requested:
+                base_region_id = previous_draft.get("regionId") or req.current_region_id or ctx.regionId
+            else:
+                base_region_id = req.current_region_id or ctx.regionId or previous_draft.get("regionId")
         else:
             context_parameters = {
                 name: dict(entry)
@@ -72,9 +111,12 @@ class AgentChatService:
             }
             context_region_id = previous_draft.get("regionId")
             clarification_fields = list(previous.get("clarificationFields") or [])
-            base_region_id = req.current_region_id or previous_draft.get("regionId")
+            if confirmation_requested:
+                base_region_id = previous_draft.get("regionId") or req.current_region_id
+            else:
+                base_region_id = req.current_region_id or previous_draft.get("regionId")
 
-        initial_state = {
+        initial_state: dict[str, Any] = {
             "session_id": session_id,
             "turn_id": turn_id,
             "user_message": prompt,
@@ -84,19 +126,34 @@ class AgentChatService:
             "context_parameters": context_parameters,
             "context_clarification_fields": clarification_fields,
             "updated_at": updated_at,
+            "confirmation_requested": confirmation_requested,
+            "task_prompt": previous_last_message if confirmation_requested and previous_last_message else (prompt or previous_last_message or "分析当前区域药店覆盖情况"),
+            "requested_data_mode": req.data_mode,
         }
+        if confirmation_requested:
+            # 已解析草稿直接复用当前 region（不再调用高德/llm）；未解析时沿用上次草稿里的区域意图（可能仍失败并澄清）
+            if previous_draft.get("regionId"):
+                initial_state["region_intent"] = {"type": "DRAWING_REFERENCE"}
+            else:
+                initial_state["region_intent"] = previous_draft.get("regionIntent") or {"type": "NONE"}
         final = self.graph.invoke(initial_state)
         supported = bool(final.get("supported", True))
         clarifications = list(final.get("clarifications") or [])
+        task_created = final.get("task_created") if isinstance(final.get("task_created"), dict) else None
         if supported:
             draft = dict(final.get("draft") or {})
             draft["updatedAt"] = updated_at
             final["draft"] = draft
+            if confirmation_requested and previous_last_message:
+                last_message = previous_last_message
+            else:
+                last_message = prompt or previous_last_message or "分析当前区域药店覆盖情况"
             self._save_session(
                 session_id,
                 draft,
                 [str(field.get("parameterName")) for field in clarifications if field.get("parameterName")],
-                prompt,
+                last_message,
+                last_task_id=task_created.get("taskId") if task_created else None,
             )
         else:
             # 不支持/错误回合不覆盖会话里已有的有效草稿
@@ -122,6 +179,9 @@ class AgentChatService:
             "draft": final.get("draft"),
             "uiEvents": list(final.get("ui_events") or []),
             "skillCalls": list(final.get("skill_calls") or []),
+            "taskCreated": task_created,
+            "plannedSkills": list(final.get("planned_skills") or []),
+            "capabilityPlan": final.get("capability_plan") or {},
             "workflow": {
                 "graph": "agent_conversation",
                 "nodes": list(CONVERSATION_NODE_NAMES),

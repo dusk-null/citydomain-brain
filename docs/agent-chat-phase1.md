@@ -1,5 +1,7 @@
 # 阶段 1：`POST /api/v1/agent/chat` + 最小 LangGraph + Skill Registry 骨架
 
+> 本文记录阶段 1 交付快照；阶段 2 已追加 `check_clarification → plan_capabilities → execute_tools`、`task.create_analysis` Skill 与确认后创建任务，见 [agent-chat-phase2.md](agent-chat-phase2.md)。
+
 > 本轮只实现并交付**第一阶段后端**；既有 `/api/v1/agent/parse`、前端对话主入口、任务执行图、SSE 与结果页**均未改动/未迁移**，现有功能保持可运行。
 > 阶段 1 中 `/agent/chat` **只解析区域/参数并返回 uiEvents，不创建任务**；任务确认/执行/解释等节点在后续阶段接入。
 
