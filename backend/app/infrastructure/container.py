@@ -11,6 +11,7 @@ from app.agent.registry.capabilities import build_default_registry
 from app.agent.skills.region_skills import build_default_skill_registry
 from app.application.agent_chat_service import AgentChatService
 from app.application.agent_parse_service import AgentParseService
+from app.application.analysis_toolbox import AnalysisToolbox
 from app.application.map_data_service import MapDataService
 from app.application.region_service import RegionService
 from app.application.spatial_normalizer import SpatialNormalizer
@@ -43,6 +44,15 @@ class Container:
         self.normalizer = SpatialNormalizer()
         self.parser = RequestParser(settings)
         self.explainer = ExplanationGenerator(settings)
+        # 阶段 8：GIS/数据/解释白名单 Skill 的 Application 入口（独立于任务执行图）
+        self.toolbox = AnalysisToolbox(
+            settings=settings,
+            region_service=self.region_service,
+            map_data=self.map_data,
+            applications=self.applications,
+            normalizer=self.normalizer,
+            explainer=self.explainer,
+        )
         self.skills = build_default_skill_registry()
         self.agent_parse = AgentParseService(self)
         self.agent_chat = AgentChatService(self)

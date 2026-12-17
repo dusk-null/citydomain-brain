@@ -31,6 +31,12 @@ def chat_with_agent(req: AgentChatRequest, request: Request) -> dict:
     return ok(request, data)
 
 
+@router.get("/skills")
+def list_agent_skills(request: Request) -> dict:
+    """阶段 8：白名单 SkillRegistry 自描述（名称/版本/输入输出 schema/前置条件/权限/超时；只读，不执行工具）。"""
+    return ok(request, container_of(request).skills.describe_all())
+
+
 @router.get("/sessions/{session_id}/audit")
 def get_session_audit(session_id: str, request: Request) -> dict:
     """阶段 7：会话回合审计（内存 MVP）：最近 50 轮的 parseSource/LLM 元数据/预算/任务结果；不是任务审计日志。"""

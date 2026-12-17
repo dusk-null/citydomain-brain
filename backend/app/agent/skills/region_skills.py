@@ -110,6 +110,10 @@ def build_default_skill_registry() -> SkillRegistry:
     from app.agent.skills.task_skills import register_task_skills
 
     register_task_skills(registry)
+    # 阶段 8：GIS/数据/解释工具（map.locate_region、data.fetch_*、spatial.normalize、environment.detect、explanation.compose）
+    from app.agent.skills.analysis_skills import register_analysis_skills
+
+    register_analysis_skills(registry)
     return registry
 
 

@@ -1,0 +1,154 @@
+"""阶段 8：白名单 GIS/数据/解释工具（map.locate_region、data.fetch_*、spatial.normalize、environment.detect、explanation.compose）。"""
+
+from __future__ import annotations
+
+from tests.conftest import draw_region
+
+
+def _exec(container, name: str, payload: dict):
+    return container.skills.execute(name, payload, container=container)
+
+
+def test_skill_registry_http_description_exposes_stage8_tools(client):
+    resp = client.get("/api/v1/agent/skills")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["registryVersion"] == "1.0.0"
+    by_name = {item["name"]: item for item in data["skills"]}
+    assert len(by_name) == 12
+    for name in (
+        "map.locate_region",
+        "data.fetch_pharmacy_poi",
+        "data.fetch_roads",
+        "data.fetch_waterways",
+        "spatial.normalize",
+        "coverage.euclidean",
+        "environment.detect",
+        "explanation.compose",
+        "task.create_analysis",
+    ):
+        item = by_name[name]
+        assert item["enabled"] is True
+        assert item["inputSchema"]["type"] == "object" and item["outputSchema"]["type"] == "object"
+        assert item["timeoutSeconds"] > 0 and isinstance(item["permissions"], list)
+    # 目录自描述只读；未执行任何工具，不创建任务
+    assert "taskCreated" not in data
+
+
+def test_locate_region_skill_returns_viewport_from_region_store(client):
+    container = client.app.state.container
+    rid = draw_region(client)
+    res = _exec(container, "map.locate_region", {"regionId": rid})
+    assert res.success, res.error
+    out = res.output
+    assert out["regionId"] == rid and out["fit"] is True
+    assert len(out["center"]) == 2 and len(out["bbox"]) == 4
+    assert out["internalCoordinateSystem"] == "WGS84" and out["displayCoordinateSystem"] == "GCJ02"
+    failed = _exec(container, "map.locate_region", {"regionId": "region_missing_stage8"})
+    assert failed.status == "FAILED" and failed.error and failed.error["code"]
+
+
+def test_data_fetch_skills_return_mock_layers_and_share_acquisition_cache(client):
+    container = client.app.state.container
+    rid = draw_region(client)
+    names = {
+        "pharmacies": "data.fetch_pharmacy_poi",
+        "roads": "data.fetch_roads",
+        "waterways": "data.fetch_waterways",
+    }
+    fetched: dict[str, dict] = {}
+    cache_flags: list[bool] = []
+    for layer, name in names.items():
+        res = _exec(container, name, {"regionId": rid, "requestedDataMode": "MOCK"})
+        assert res.success, res.error
+        out = res.output
+        assert out["layer"] == layer and out["regionId"] == rid and out["applicationType"] == "PHARMACY"
+        assert out["requestedDataMode"] == "MOCK" and out["effectiveDataMode"] == "MOCK"
+        assert isinstance(out["dataset"], dict) and "geojson" in out["dataset"]
+        assert out["warnings"], "MOCK 必须披露模拟数据模式"
+        cache_flags.append(out["cacheUsed"])
+        fetched[layer] = out["dataset"]
+    # 同区域/模式/行业的 data.fetch_* 复用同一次 MapDataService.acquire 结果
+    assert cache_flags == [False, True, True]
+
+    # 输入 schema/未知区域必须显式失败，不伪装成功
+    bad_mode = _exec(container, "data.fetch_pharmacy_poi", {"regionId": rid, "requestedDataMode": "BOGUS"})
+    assert bad_mode.status == "FAILED" and bad_mode.error["code"] == "SKILL_INPUT_INVALID"
+    missing = _exec(container, "data.fetch_road_not_registered", {"regionId": rid})
+    assert missing.status == "FAILED" and missing.error["code"] == "SKILL_NOT_REGISTERED"
+
+
+def test_normalize_and_environment_skills_chain_with_fetched_mock_layers(client):
+    container = client.app.state.container
+    rid = draw_region(client)
+    datasets: dict[str, dict] = {}
+    for layer, name in (
+        ("pharmacies", "data.fetch_pharmacy_poi"),
+        ("roads", "data.fetch_roads"),
+        ("waterways", "data.fetch_waterways"),
+    ):
+        res = _exec(container, name, {"regionId": rid, "requestedDataMode": "MOCK"})
+        assert res.success, res.error
+        datasets[layer] = res.output["dataset"]
+
+    normalized = _exec(container, "spatial.normalize", {"regionId": rid, "datasets": datasets})
+    assert normalized.success, normalized.error
+    norm_out = normalized.output
+    assert norm_out["regionId"] == rid
+    assert set(norm_out["datasetKeys"]) >= {"pharmacies", "roads", "waterways"}
+    assert set(norm_out["featureCounts"]) >= {"pharmacies", "roads", "waterways"}
+    assert all(isinstance(count, int) and count >= 0 for count in norm_out["featureCounts"].values())
+    assert norm_out["warnings"] and "覆盖" in norm_out["warnings"][0]
+
+    env = _exec(container, "environment.detect", {"regionId": rid, "datasets": norm_out["datasets"], "dataMode": "MOCK"})
+    assert env.success, env.error
+    environment = env.output["environment"]
+    assert env.output["dataMode"] == "MOCK" and environment["dataMode"] == "MOCK"
+    assert "summary" in environment and environment["areaSquareKilometers"] > 0
+    assert environment["roadFeatureCount"] >= 0 and environment["waterFeatureCount"] >= 0
+    assert environment["warnings"], "MOCK 环境摘要必须披露模拟数据"
+
+    empty = _exec(container, "spatial.normalize", {"regionId": rid, "datasets": {}})
+    assert empty.status == "FAILED" and empty.error["code"] == "NORMALIZE_INPUT_EMPTY"
+
+
+def test_coverage_euclidean_skill_uses_existing_facilities_and_threshold(client):
+    container = client.app.state.container
+    rid = draw_region(client)
+    fetched = _exec(container, "data.fetch_pharmacy_poi", {"regionId": rid, "requestedDataMode": "MOCK"})
+    assert fetched.success, fetched.error
+    res = _exec(
+        container,
+        "coverage.euclidean",
+        {"regionId": rid, "pharmaciesDataset": fetched.output["dataset"], "thresholdMeters": 800},
+    )
+    assert res.success, res.error
+    out = res.output
+    assert out["regionId"] == rid and out["thresholdMeters"] == 800
+    metrics = out["metrics"]
+    assert 0.0 <= metrics["areaCoverageRatio"] <= 1.0
+    assert metrics["distanceType"] == "EUCLIDEAN" and metrics["thresholdMeters"] == 800
+    assert out["facilityCount"] == metrics["facilityCount"]
+    assert "不包含候选点/MCLP/What-if" in out["note"]
+    invalid = _exec(container, "coverage.euclidean", {"regionId": rid, "pharmaciesDataset": fetched.output["dataset"], "thresholdMeters": 0})
+    assert invalid.status == "FAILED" and invalid.error["code"] == "SKILL_INPUT_INVALID"
+
+
+def test_explanation_compose_skill_uses_template_when_llm_disabled(client):
+    container = client.app.state.container
+    evidence = {
+        "metrics": {"coverage": {"areaCoverageRatio": 0.1}},
+        "parameters": {},
+        "dataMode": {"effectiveDataMode": "MOCK"},
+        "selectedCandidateIds": [],
+    }
+    res = _exec(container, "explanation.compose", {"evidence": evidence, "templateSummary": "测试模板摘要：仅用于验证 compose 工具。"})
+    assert res.success, res.error
+    out = res.output
+    assert out["templateSummary"].startswith("测试模板摘要")
+    assert out["narration"] == out["templateSummary"]
+    assert out["llmUsed"] is False and out["validation"] == "TEMPLATE_ONLY"
+    assert out["audit"]["promptVersion"] == "explanation_v1.0.0" and out["audit"]["attempts"] == 0
+
+    empty = _exec(container, "explanation.compose", {"evidence": {}})
+    assert empty.status == "FAILED" and empty.error["code"] == "EXPLANATION_INPUT_INVALID"

@@ -156,6 +156,14 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
         "region.resolve_address_buffer",
         "region.use_current_drawing",
         "task.create_analysis",
+        "map.locate_region",
+        "data.fetch_pharmacy_poi",
+        "data.fetch_roads",
+        "data.fetch_waterways",
+        "spatial.normalize",
+        "coverage.euclidean",
+        "environment.detect",
+        "explanation.compose",
     ]
     described = registry.describe_all()
     assert described["registryVersion"] == "1.0.0"
