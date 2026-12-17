@@ -36,7 +36,6 @@ from app.spatial.coverage.euclidean import (
     analyze_euclidean_coverage,
 )
 from app.spatial.demand.proxy import generate_demand_grid
-from app.spatial.environment.analyzer import analyze_environment
 from app.spatial.geometry.validator import shape_from_geojson
 from app.spatial.optimization.mclp import (
     ALGORITHM_NAME as MCLP_NAME,
@@ -455,19 +454,30 @@ class WorkflowNodes:
         self._enter(task_id, "DETECTING_ENVIRONMENT")
         ws = self._ws(task_id)
         self._require("environment_detection", {"region": ws.region is not None, "datasets": bool(ws.datasets)})
-        try:
-            epsg = int(str(ws.region.metricCrs).split(":")[1])
-        except Exception as exc:  # noqa: BLE001
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "区域米制 CRS 无法解析", status_code=500) from exc
         outcome = ws.acquisition
-        environment = analyze_environment(
-            region_area_square_meters=ws.region.areaSquareMeters,
-            epsg=epsg,
-            datasets=ws.datasets,
-            network_stats=outcome.network_stats if outcome else None,
-            network_diagnostics_reason=outcome.network_diagnostics_reason if outcome else None,
-            data_mode=state.get("effective_data_mode", "REAL"),
+        # 阶段 11：环境诊断改由白名单 Skill `environment.detect`（Registry）执行；toolbox 仍调用同一 analyze_environment 算法。
+        datasets_payload = {key: dataset.model_dump(mode="json") for key, dataset in ws.datasets.items()}
+        skill_result = self.container.skills.execute(
+            "environment.detect",
+            {
+                "regionId": ws.region.regionId,
+                "datasets": datasets_payload,
+                "networkStats": outcome.network_stats if outcome else None,
+                "networkDiagnosticsReason": outcome.network_diagnostics_reason if outcome else None,
+                "dataMode": state.get("effective_data_mode", "REAL"),
+            },
+            container=self.container,
+            preconditions={},
         )
+        if not skill_result.success or not isinstance(skill_result.output, dict):
+            error = skill_result.error or {}
+            raise AppError(
+                "ENVIRONMENT_DETECTION_FAILED",
+                f"环境感知工具执行失败：{error.get('message', '未知错误')}",
+                {"skill": "environment.detect", "error": error},
+                status_code=422,
+            )
+        environment = skill_result.output["environment"]
         ws.environment = environment
         warnings = _merge_warnings(state.get("warnings"), environment.get("warnings"))
         self.publisher.publish(
@@ -1288,7 +1298,37 @@ class WorkflowNodes:
         if ws.evidence is None:
             raise AppError("AGENT_EXECUTION_FAILED", "解释生成缺少证据包", status_code=500)
         bundle = build_report_bundle(ws.evidence)
-        polished = self.explainer.polish(ws.evidence, bundle["summary"])
+        # 阶段 11：解释组织改由白名单 Skill `explanation.compose`（Registry）执行；
+        # 该 Skill 只调用 ExplanationGenerator.polish（同一算法/数字回查）。工具失败时回退模板，不伪造 LLM 成功。
+        skill_result = self.container.skills.execute(
+            "explanation.compose",
+            {"evidence": ws.evidence, "templateSummary": bundle["summary"]},
+            container=self.container,
+            preconditions={},
+        )
+        if skill_result.success and isinstance(skill_result.output, dict):
+            polished = dict(skill_result.output)
+        else:
+            error = skill_result.error or {}
+            polished = {
+                "templateSummary": bundle["summary"],
+                "narration": bundle["summary"],
+                "llmUsed": False,
+                "validation": "FALLBACK_TO_TEMPLATE",
+                "warning": f"解释工具执行失败，已回退确定性模板解释（{error.get('code', 'SKILL_EXECUTION_FAILED')}）",
+                "rejectedNumbers": [],
+                "audit": {
+                    "model": None,
+                    "temperature": None,
+                    "seed": None,
+                    "promptVersion": None,
+                    "rawOutput": None,
+                    "tokenUsage": None,
+                    "attempts": skill_result.attempts,
+                    "validation": "FALLBACK_TO_TEMPLATE",
+                    "fallbackReason": error.get("message"),
+                },
+            }
         # 审计：润色 LLM 调用元数据（模型名/温度/seed/Prompt 版本/原始输出/token/校验/回退原因）
         self.store.append_audit(
             task_id,

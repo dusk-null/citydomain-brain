@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.conftest import draw_region
+from tests.conftest import create_task, draw_region, wait_task
 
 
 def _exec(container, name: str, payload: dict):
@@ -202,6 +202,30 @@ def test_solve_mclp_skill_calls_existing_solver_on_small_problem(client):
     assert res.output["timeLimitSeconds"] == 2.0
     bad = _exec(container, "optimization.solve_mclp", {"weights": [1.0], "covering": [[0], [1]], "k": 1})
     assert bad.status == "FAILED" and bad.error["code"] == "MCLP_INPUT_INVALID"
+
+
+def test_task_graph_invokes_environment_and_explanation_via_skill_registry(client, monkeypatch):
+    container = client.app.state.container
+    rid = draw_region(client)
+    original_execute = container.skills.execute
+    calls: list[str] = []
+
+    def spying_execute(name, raw_input, **kwargs):
+        calls.append(name)
+        return original_execute(name, raw_input, **kwargs)
+
+    monkeypatch.setattr(container.skills, "execute", spying_execute)
+    tid = create_task(client, rid, data_mode="MOCK")
+    finished = wait_task(client, tid)
+    assert finished["status"] == "COMPLETED", finished.get("error")
+    # 阶段 11：任务图的两个节点现在真的经 Registry 白名单执行；其余任务节点仍走既有直接流水线
+    assert "environment.detect" in calls and "explanation.compose" in calls
+    assert "task.create_analysis" not in calls  # 本测试走 /tasks 直接创建，不经过对话 Planner
+    result = client.get(f"/api/v1/tasks/{tid}/result").json()["data"]
+    assert result["environment"]["dataMode"] == "MOCK"
+    assert "areaSquareKilometers" in result["environment"]
+    assert result["explanation"]["validation"] in ("TEMPLATE_ONLY", "PASSED_NUMBER_GROUNDING")
+    assert result["postValidation"]["passed"] is True
 
 
 def test_explanation_compose_skill_uses_template_when_llm_disabled(client):

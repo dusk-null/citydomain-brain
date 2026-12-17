@@ -44,7 +44,7 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
             "registered": bool(check.get("registered")),
             "enabled": bool(check.get("enabled")),
             "satisfied": bool(check.get("satisfied")),
-            "invokedViaRegistry": execution == "conversation_planner",
+            "invokedViaRegistry": execution in ("conversation_planner", "task_executor_registry"),
             "registryCheck": check,
         }
         if skip_reason:
@@ -59,12 +59,13 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
     add("data.fetch_roads", "data", "task_executor_equivalent")
     add("data.fetch_waterways", "data", "task_executor_equivalent")
     add("spatial.normalize", "spatial", "task_executor_equivalent")
-    add("environment.detect", "environment", "task_executor_equivalent")
+    # 阶段 11：这两个任务节点已改为经 Registry 调白名单 Skill（toolbox 仍调用既有算法/生成器）
+    add("environment.detect", "environment", "task_executor_registry")
     add("coverage.euclidean", "analysis", "task_executor_equivalent")
     skip_reason = "newFacilityCount=0：仅分析现状，不生成候选/不做 MCLP（TaskExecutor 同样跳过）" if coverage_only else None
     add("candidate.generate_and_score", "candidates", "task_executor_equivalent", skipped=coverage_only, skip_reason=skip_reason)
     add("optimization.solve_mclp", "optimization", "task_executor_equivalent", skipped=coverage_only, skip_reason=skip_reason)
-    add("explanation.compose", "explanation", "task_executor_equivalent")
+    add("explanation.compose", "explanation", "task_executor_registry")
 
     required = [item for item in steps if item["status"] == "planned" and item["phase"] != "task_creation"]
     skipped = [item for item in steps if item["status"] == "skipped"]
@@ -78,8 +79,9 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
         "allRegisteredPreconditionsSatisfied": all_ok,
         "executionMode": "CONVERSATION_PLUS_TASK_EXECUTOR",
         "note": (
-            "工具计划由 Registry 生成：task.create_analysis 由对话图白名单实际执行；其余能力由既有 TaskExecutor 17 节点确定性流水线等价执行，"
-            "当前尚未逐节点通过 SkillRegistry 调用。候选/优化在 newFacilityCount=0 时跳过。"
+            "工具计划由 Registry 生成：task.create_analysis 由对话图白名单实际执行；environment.detect 与 explanation.compose 由 TaskExecutor 节点"
+            "经 SkillRegistry 实际调用；其余能力由既有 TaskExecutor 17 节点确定性流水线等价执行，尚未逐节点通过 SkillRegistry 调用。"
+            "候选/优化在 newFacilityCount=0 时跳过。"
         ),
     }
 
