@@ -244,7 +244,7 @@ class AmapProvider:
             lng, lat = float(lng_s), float(lat_s)
         except ValueError as exc:
             raise AppError("COORDINATE_TRANSFORM_FAILED", "高德地理编码坐标无法解析", {"provider": "AMAP"}, 502) from exc
-        return GeocodeResult(
+        result = GeocodeResult(
             longitude=lng,
             latitude=lat,
             coordinateSystem="GCJ02",
@@ -255,6 +255,72 @@ class AmapProvider:
             district=_clean_text(item.get("district")) or None,
             level=_clean_text(item.get("level")) or None,
         )
+        refined = self._refine_coarse_geocode(address, city, result)
+        return refined or result
+
+    # 具体地物关键词：当 geocode 返回省/市/区县级粗粒度时，改用高德 POI 文本搜索定位到真实兴趣点
+    _PLACE_KEYWORDS = (
+        "大学", "学院", "学校", "中学", "小学", "幼儿园", "医院", "诊所", "站", "机场", "码头",
+        "公园", "广场", "大厦", "大楼", "中心", "酒店", "宾馆", "小区", "社区", "村", "校区",
+        "馆", "园", "路", "街", "巷", "号", "桥", "市场", "商场", "银行",
+    )
+
+    def _refine_coarse_geocode(self, address: str, city: str | None, result: GeocodeResult) -> GeocodeResult | None:
+        """geocode 对“河南师范大学”这类具体地物可能只返回“河南省”省级粗点；用 POI 文本搜索纠正到真实地点。
+
+        仅当 geocode 级别为省/市/区县（粗粒度）且地址含具体地物关键词时触发；纯行政区查询（如“南山区”）不改变。
+        POI 搜索失败/为空时保留原 geocode 结果并记录日志（不伪造新坐标）。
+        """
+        level = (result.level or "").strip()
+        address_text = (address or "").strip()
+        if not address_text or not any(keyword in address_text for keyword in self._PLACE_KEYWORDS):
+            return None
+        if level not in ("省", "市", "区县", "乡镇", "开发区"):
+            return None
+        try:
+            params: dict[str, Any] = {"keywords": address_text, "offset": 10, "page": 1, "extensions": "base"}
+            if city:
+                params["city"] = city
+                params["citylimit"] = "true"
+            payload = self._get("/place/text", params)
+            pois = payload.get("pois") or []
+            chosen: dict[str, Any] | None = None
+            for poi in pois:
+                location = _clean_text(poi.get("location"))
+                if location and "," in location:
+                    chosen = poi
+                    if _clean_text(poi.get("name")) == address_text:
+                        break
+            if chosen is None:
+                return None
+            lng_s, lat_s = str(_clean_text(chosen.get("location"))).split(",", 1)
+            lng, lat = float(lng_s), float(lat_s)
+            name = _clean_text(chosen.get("name")) or address_text
+            parts: list[str] = []
+            for part in (
+                _clean_text(chosen.get("pname")),
+                _clean_text(chosen.get("cityname")),
+                _clean_text(chosen.get("adname")),
+                _clean_text(chosen.get("address")),
+                name,
+            ):
+                if part and part not in parts:
+                    parts.append(part)
+            formatted = "".join(parts) or name or address_text
+            return GeocodeResult(
+                longitude=lng,
+                latitude=lat,
+                coordinateSystem="GCJ02",
+                formattedAddress=formatted,
+                provider="AMAP_POI_TEXT",
+                adcode=_clean_text(chosen.get("adcode")) or None,
+                city=_clean_text(chosen.get("cityname")) or city,
+                district=_clean_text(chosen.get("adname")) or None,
+                level="兴趣点（POI 文本搜索纠偏）",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("AMap geocode 粗粒度结果经 POI 文本搜索纠偏失败，保留原结果：%s", type(exc).__name__)
+            return None
 
     # ----------------------------------------------------------------- district
     def _query_districts(self, keywords: str, subdistrict: int, extensions: str) -> list[dict[str, Any]]:

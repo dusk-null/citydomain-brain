@@ -25,6 +25,10 @@ class CreateAnalysisTaskInput(SkillInput):
         default_factory=dict,
         description="对话解析并确认的 LLM_PARSED 参数纯值（与 analysisConfig 分开，来源不丢失）",
     )
+    autoParameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="系统按确定性规则自动评估的参数纯值（AUTO_ESTIMATED，如未指定新增数量时的面积配额法）；低于用户/LLM 优先级",
+    )
 
 
 class CreateAnalysisTaskOutput(SkillInput):
@@ -47,6 +51,7 @@ def _create_analysis_task(payload: CreateAnalysisTaskInput, container: Any) -> C
         analysis_config=payload.analysisConfig,
         data_mode=payload.dataMode,
         parsed_parameters=payload.parsedParameters,
+        auto_parameters=payload.autoParameters,
     )
     return CreateAnalysisTaskOutput(
         taskId=task.taskId,

@@ -25,7 +25,7 @@ export type TaskStatus =
   | 'CANCELLED'
 export type RegionType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'USER_DRAWING'
 export type CoordinateSystem = 'WGS84' | 'GCJ02'
-export type ParameterSource = 'USER_EXPLICIT' | 'LLM_PARSED' | 'APPLICATION_DEFAULT'
+export type ParameterSource = 'USER_EXPLICIT' | 'LLM_PARSED' | 'AUTO_ESTIMATED' | 'APPLICATION_DEFAULT'
 export type ValidationStatus = 'PENDING' | 'VALID' | 'INVALID' | 'NEEDS_CONFIRMATION'
 export type QualityStatus = 'GOOD' | 'DEGRADED' | 'INSUFFICIENT'
 

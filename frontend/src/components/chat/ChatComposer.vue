@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { useStartAnalysis } from '@/composables/useStartAnalysis'
 import { useAgentStore } from '@/stores/agent'
@@ -10,6 +11,7 @@ const agent = useAgentStore()
 const chat = useChatStore()
 const taskStore = useTaskStore()
 const { start } = useStartAnalysis()
+const router = useRouter()
 
 const prompt = ref('')
 
@@ -83,7 +85,14 @@ async function send(): Promise<void> {
     return
   }
   const ok = await agent.parsePrompt(text)
-  if (ok) prompt.value = ''
+  if (ok) {
+    prompt.value = ''
+    // 阶段 17：后端对未指定新增数量的分析请求自动评估并已创建任务 → 自动进入任务页（无需手动确认）
+    const autoTaskId = agent.draft?.startedTaskId
+    if (autoTaskId) {
+      await router.push({ name: 'task', params: { taskId: autoTaskId } })
+    }
+  }
 }
 
 function onKeydown(event: KeyboardEvent): void {

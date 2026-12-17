@@ -42,6 +42,7 @@ class TaskService:
         analysis_config: dict[str, Any],
         data_mode: str | None,
         parsed_parameters: dict[str, Any] | None = None,
+        auto_parameters: dict[str, Any] | None = None,
     ) -> TaskRecord:
         region = self.store.get_region(region_id)
         if region is None:
@@ -73,6 +74,17 @@ class TaskService:
                 {"errors": {name: "未知参数" for name in unknown}},
                 status_code=422,
             )
+        # 阶段 17：系统按确定性规则自动评估的参数（AUTO_ESTIMATED，如未指定新增数量时的面积配额法）。
+        # 只接受已知参数名；优先级低于 USER_EXPLICIT/LLM_PARSED，高于 APPLICATION_DEFAULT。
+        auto: dict[str, Any] = {name: value for name, value in (auto_parameters or {}).items() if value is not None}
+        unknown_auto = sorted(set(auto) - known_names)
+        if unknown_auto:
+            raise AppError(
+                "ANALYSIS_CONFIG_INVALID",
+                "autoParameters 含未知参数：" + "、".join(unknown_auto),
+                {"errors": {name: "未知参数" for name in unknown_auto}},
+                status_code=422,
+            )
         mode_raw = (data_mode or self.settings.data_mode or "REAL").strip().upper()
         if mode_raw not in {m.value for m in DataMode}:
             raise AppError("INVALID_REQUEST", f"不支持的数据模式：{data_mode}", {"supported": ["REAL", "MOCK", "AUTO"]}, 400)
@@ -91,7 +103,7 @@ class TaskService:
             requestedDataMode=mode,
             currentStage="QUEUED",
         )
-        self.store.create_task(task, explicit, parsed)
+        self.store.create_task(task, explicit, parsed, auto)
         if self.executor is not None:
             self.executor.submit(task_id)
         # 返回创建时的 QUEUED 快照（后台线程可能已迅速进入 RUNNING，但 POST 契约示例为 QUEUED）

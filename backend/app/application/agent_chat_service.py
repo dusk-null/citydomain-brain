@@ -189,6 +189,7 @@ class AgentChatService:
             "context_clarification_fields": clarification_fields,
             "updated_at": updated_at,
             "confirmation_requested": confirmation_requested,
+            "auto_start_requested": False,
             "task_prompt": previous_last_message if confirmation_requested and previous_last_message else (prompt or previous_last_message or "分析当前区域药店覆盖情况"),
             "requested_data_mode": req.data_mode,
             # 阶段 6：耗时 / Token / 工具调用预算与每轮会话澄清轮次计数

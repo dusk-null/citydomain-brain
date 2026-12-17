@@ -46,12 +46,14 @@ export const DATA_MODE_TEXT: Record<string, string> = {
 export const SOURCE_TEXT: Record<ParameterSource, string> = {
   USER_EXPLICIT: '用户显式输入',
   LLM_PARSED: '需求解析值',
+  AUTO_ESTIMATED: '自动评估·面积配额法',
   APPLICATION_DEFAULT: '行业应用默认值',
 }
 
 export const SOURCE_COLOR: Record<ParameterSource, string> = {
   USER_EXPLICIT: '#2563eb',
   LLM_PARSED: '#7c3aed',
+  AUTO_ESTIMATED: '#0d9488',
   APPLICATION_DEFAULT: '#64748b',
 }
 

@@ -25,10 +25,13 @@ def test_clarification_round_limit_returns_error_card_without_task(client, monke
     container = client.app.state.container
     _fake_district(container)
     monkeypatch.setattr(container.settings, "agent_max_clarification_rounds", 2)
-    prompt = "分析深圳市南山区药店覆盖"  # 缺 newFacilityCount
+    # 阶段 17：缺 newFacilityCount 不再追问；用显式非法 radius 制造需要澄清的回合（持续存在于会话草稿）
+    prompt = "分析深圳市南山区药店覆盖"  # 不在本轮 prompt 写半径，显式非法 threshold 才能进入澄清
     sid = "fail_clar_rounds"
-    first = _chat(client, sessionId=sid, message=prompt)
+    invalid_radius_context = {"parameters": {"serviceThresholdMeters": {"value": 999999, "source": "USER_EXPLICIT"}}}
+    first = _chat(client, sessionId=sid, message=prompt, context=invalid_radius_context)
     assert first["needsClarification"] is True and first["taskCreated"] is None
+    assert first["clarifications"][0]["parameterName"] == "serviceThresholdMeters"
     assert first["budget"]["clarificationRounds"] == 1
     second = _chat(client, sessionId=sid, message=prompt)
     assert second["needsClarification"] is True and second["taskCreated"] is None
@@ -47,7 +50,13 @@ def test_clarification_round_limit_returns_error_card_without_task(client, monke
         sessionId=sid,
         confirm=True,
         dataMode="MOCK",
-        context={"regionId": region_id, "parameters": {"newFacilityCount": {"value": 0, "source": "USER_EXPLICIT"}}},
+        context={
+            "regionId": region_id,
+            "parameters": {
+                "newFacilityCount": {"value": 0, "source": "USER_EXPLICIT"},
+                "serviceThresholdMeters": {"value": 800, "source": "USER_EXPLICIT"},
+            },
+        },
     )
     assert confirmed["taskCreated"] is not None
     assert confirmed["taskCreated"]["taskId"].startswith("task_")

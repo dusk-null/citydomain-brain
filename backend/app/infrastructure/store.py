@@ -27,6 +27,7 @@ class InMemoryStore:
         self._layers: dict[str, dict[str, dict[str, Any]]] = {}
         self._input_configs: dict[str, dict[str, Any]] = {}
         self._parsed_configs: dict[str, dict[str, Any]] = {}
+        self._auto_configs: dict[str, dict[str, Any]] = {}
         self._audit_logs: dict[str, list[dict[str, Any]]] = {}
         self.cancel_flags: set[str] = set()
 
@@ -46,6 +47,7 @@ class InMemoryStore:
         task: TaskRecord,
         explicit_config: dict[str, Any],
         parsed_config: dict[str, Any] | None = None,
+        auto_config: dict[str, Any] | None = None,
     ) -> None:
         with self.lock:
             if task.taskId in self._tasks:
@@ -54,6 +56,7 @@ class InMemoryStore:
             self._events[task.taskId] = []
             self._input_configs[task.taskId] = copy.deepcopy(explicit_config)
             self._parsed_configs[task.taskId] = copy.deepcopy(parsed_config or {})
+            self._auto_configs[task.taskId] = copy.deepcopy(auto_config or {})
             self._audit_logs[task.taskId] = []
 
     def get_task(self, task_id: str) -> TaskRecord | None:
@@ -72,6 +75,10 @@ class InMemoryStore:
     def get_parsed_config(self, task_id: str) -> dict[str, Any]:
         with self.lock:
             return copy.deepcopy(self._parsed_configs.get(task_id, {}))
+
+    def get_auto_config(self, task_id: str) -> dict[str, Any]:
+        with self.lock:
+            return copy.deepcopy(self._auto_configs.get(task_id, {}))
 
     # ---------------------------------------------------------------- audit log
     def append_audit(self, task_id: str, entry: dict[str, Any]) -> dict[str, Any]:

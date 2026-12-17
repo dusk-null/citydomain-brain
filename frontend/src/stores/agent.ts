@@ -245,8 +245,19 @@ export const useAgentStore = defineStore('agent', () => {
         ? (draft.value?.lastPrompt || '分析当前区域药店覆盖情况')
         : trimmed
       applyResponse(resp, lastPrompt)
+      if (resp.taskCreated) {
+        // 阶段 17：未指定新增数量时后端按自动评估 k 直接开始分析（无需手动确认），这里接纳 taskCreated 并标记任务
+        latestTask.value = resp.taskCreated
+        if (draft.value) {
+          draft.value.startedTaskId = resp.taskCreated.taskId
+          draftVersion.value += 1
+        }
+      }
       if (resp.reply) {
-        chat.addAssistant(resp.reply, resp.needsClarification ? 'clarification' : resp.needsRegion ? 'info' : 'region')
+        chat.addAssistant(
+          resp.reply,
+          resp.taskCreated ? 'result' : resp.needsClarification ? 'clarification' : resp.needsRegion ? 'info' : 'region',
+        )
       }
       if (resp.regionResolved) {
         regionStore.setCurrent(resp.regionResolved)

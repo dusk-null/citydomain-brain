@@ -31,6 +31,7 @@ class QualityStatus(StrEnum):
 class ParameterSource(StrEnum):
     USER_EXPLICIT = "USER_EXPLICIT"
     LLM_PARSED = "LLM_PARSED"
+    AUTO_ESTIMATED = "AUTO_ESTIMATED"  # 阶段 17：系统按确定性规则自动评估（非用户输入、非 LLM 猜测）
     APPLICATION_DEFAULT = "APPLICATION_DEFAULT"
 
 

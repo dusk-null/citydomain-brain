@@ -27,6 +27,7 @@ def make_settings(**overrides: Any) -> Settings:
         "allow_auto_mock_fallback": False,
         "osm_enabled": True,
         "osm_pbf_path": "nonexistent-test.pbf",
+        "osm_online_fallback_enabled": False,
         "network_diagnostics_enabled": False,
         "task_max_workers": 1,
         "sse_poll_interval_seconds": 0.02,

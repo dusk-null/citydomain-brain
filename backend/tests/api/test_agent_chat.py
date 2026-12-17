@@ -248,10 +248,16 @@ def test_chat_address_buffer_and_multiturn_followups_use_session_draft(client):
     assert first["skillCalls"][0]["status"] == "SUCCESS"
     assert first["parameters"]["serviceThresholdMeters"]["effectiveValue"] == 800.0
     assert first["parameters"]["serviceThresholdMeters"]["source"] == "APPLICATION_DEFAULT"
-    assert "newFacilityCount" not in first["parameters"]
-    assert first["needsClarification"] is True and first["canConfirm"] is False
-    assert [f["parameterName"] for f in first["clarifications"]] == ["newFacilityCount"]
-    assert _event_types(first) == ["region_resolved", "clarification_required", "agent_text"]
+    # 阶段 17：未指定新增数量不再追问；按「区域面积配额法」自动评估（28.26 km² × 45% ÷ π×0.8² ≈ 6.33 → 7 家）
+    assert first["parameters"]["newFacilityCount"]["effectiveValue"] == 7
+    assert first["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
+    assert "自动评估" in first["parameters"]["newFacilityCount"]["validationMessage"]
+    assert first["needsClarification"] is False
+    assert first["clarifications"] == []
+    # 用户明确让“分析…”且新增数量由系统自动评估 → 后端直接开始分析（无需手动确认）
+    assert first["taskCreated"] is not None and first["taskCreated"]["taskId"].startswith("task_")
+    assert _event_types(first) == ["region_resolved", "task_created", "agent_text"]
+    assert any(call["name"] == "task.create_analysis" for call in first["skillCalls"])
     first_region_id = first["regionResolved"]["regionId"]
 
     # 多轮：不传 context/currentRegionId，仅 sessionId 沿用服务端草稿（区域 + 参数）
@@ -277,16 +283,21 @@ def test_chat_address_buffer_and_multiturn_followups_use_session_draft(client):
     assert len(geocode_calls) == 1  # 追问没有重新做地理编码/缓冲区，只读 existing region
 
 
-def test_chat_bare_number_answers_pending_clarification(client):
+def test_chat_bare_number_overrides_auto_estimated_count(client):
     container = client.app.state.container
     _fake_district(container)
-    first = _chat(client, sessionId="chat_bare", message="分析深圳市南山区药店覆盖，服务半径 800 米")
-    assert first["needsClarification"] is True
-    assert [f["parameterName"] for f in first["clarifications"]] == ["newFacilityCount"]
-    second = _chat(client, sessionId="chat_bare", message="两家")
-    assert second["parameters"]["newFacilityCount"]["effectiveValue"] == 2
+    # 不带“分析/覆盖/推荐”等动作词：只补齐区域+阈值草稿，不触发自动开始
+    first = _chat(client, sessionId="chat_bare", message="深圳市南山区，服务半径 800 米")
+    assert first["needsClarification"] is False
+    assert first["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
+    assert first["parameters"]["newFacilityCount"]["effectiveValue"] == 2  # 测试区域 6.84 km² × 45% ÷ π×0.8² ≈ 1.53 → 2
+    assert first["canConfirm"] is True and first["taskCreated"] is None
+    # 自动评估只是默认：用户用纯数量短回答“三家”可覆盖它，来源变为 LLM_PARSED（不静默覆盖用户）
+    second = _chat(client, sessionId="chat_bare", message="三家")
+    assert second["parameters"]["newFacilityCount"]["effectiveValue"] == 3
     assert second["parameters"]["newFacilityCount"]["source"] == "LLM_PARSED"
     assert second["needsClarification"] is False and second["canConfirm"] is True
+    assert second["taskCreated"] is None
     assert second["regionResolved"]["regionId"] == first["regionResolved"]["regionId"]
 
 
@@ -434,9 +445,16 @@ def test_chat_confirm_button_flag_without_message_carries_explicit_context_overr
 def test_chat_confirm_with_pending_clarification_does_not_create_task(client):
     container = client.app.state.container
     _fake_district(container)
-    first = _chat(client, sessionId="chat_confirm_pending", message="分析深圳市南山区药店覆盖，服务半径 800 米", dataMode="MOCK")
+    first = _chat(
+        client,
+        sessionId="chat_confirm_pending",
+        message="分析深圳市南山区药店覆盖",
+        dataMode="MOCK",
+        context={"parameters": {"serviceThresholdMeters": {"value": 999999, "source": "USER_EXPLICIT"}}},
+    )
     assert first["needsClarification"] is True and first["canConfirm"] is False
-    assert [field["parameterName"] for field in first["clarifications"]] == ["newFacilityCount"]
+    assert [field["parameterName"] for field in first["clarifications"]] == ["serviceThresholdMeters"]
+    assert first["taskCreated"] is None
 
     attempted = _chat(client, sessionId="chat_confirm_pending", message="开始分析", dataMode="MOCK")
     assert attempted["supported"] is True

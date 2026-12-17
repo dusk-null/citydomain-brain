@@ -69,8 +69,8 @@ class PharmacyStrategy:
     def validate_explicit(self, explicit: dict[str, Any]) -> dict[str, str]:
         return validate_explicit_config(self._specs, explicit)
 
-    def resolve(self, explicit: dict[str, Any], parsed: dict[str, Any]) -> ResolutionResult:
-        return resolve_parameters(self._specs, explicit, parsed, self.defaults())
+    def resolve(self, explicit: dict[str, Any], parsed: dict[str, Any], auto: dict[str, Any] | None = None) -> ResolutionResult:
+        return resolve_parameters(self._specs, explicit, parsed, self.defaults(), auto=auto)
 
     def parameter_schema(self) -> list[dict[str, Any]]:
         return [s.describe() for s in self._specs]

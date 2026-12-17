@@ -16,8 +16,9 @@ from pydantic import BaseModel, ConfigDict
 from app.domain.enums import ParameterSource, ValidationStatus
 
 SOURCE_PRIORITY: dict[ParameterSource, int] = {
-    ParameterSource.USER_EXPLICIT: 3,
-    ParameterSource.LLM_PARSED: 2,
+    ParameterSource.USER_EXPLICIT: 4,
+    ParameterSource.LLM_PARSED: 3,
+    ParameterSource.AUTO_ESTIMATED: 2,
     ParameterSource.APPLICATION_DEFAULT: 1,
 }
 
@@ -184,14 +185,19 @@ def resolve_parameters(
     explicit: dict[str, Any],
     parsed: dict[str, Any],
     defaults: dict[str, Any] | None = None,
+    *,
+    auto: dict[str, Any] | None = None,
 ) -> ResolutionResult:
     """按固定优先级逐参数合并并校验。
 
+    优先级：USER_EXPLICIT > LLM_PARSED > AUTO_ESTIMATED（确定性自动评估，阶段 17）> APPLICATION_DEFAULT。
     - explicit 中的非法值：标记 INVALID，effectiveValue=None，记录 explicit_errors，不回落。
     - parsed 中的非法值：标记 NEEDS_CONFIRMATION，effectiveValue=None，进入澄清。
+    - auto 为系统按规则自动评估的值；仅在用户/LLM 未提供该参数时生效（不覆盖用户或 LLM 意图）。
     - 必填参数缺失：不生成默认值，进入澄清。
     """
     overrides = defaults or {}
+    auto_values = auto or {}
     result = ResolutionResult()
     for spec in specs:
         # 显式传入的 defaults 覆盖规格默认值；未传则使用 spec.default
@@ -204,6 +210,9 @@ def resolve_parameters(
         elif spec.name in parsed and parsed[spec.name] is not None:
             chosen_raw = parsed[spec.name]
             source = ParameterSource.LLM_PARSED
+        elif auto_values.get(spec.name) is not None:
+            chosen_raw = auto_values[spec.name]
+            source = ParameterSource.AUTO_ESTIMATED
         elif default_value is not None:
             chosen_raw = default_value
             source = ParameterSource.APPLICATION_DEFAULT
@@ -264,13 +273,14 @@ def resolve_parameters(
                 )
             )
         else:
-            # 应用默认值非法属于配置缺陷，直接以 INVALID 暴露
+            # 应用默认值/自动评估值非法：直接以 INVALID 暴露（不伪装为合法，也不静默回落）
+            prefix = "自动评估值不合法" if source == ParameterSource.AUTO_ESTIMATED else "应用默认值不合法"
             result.parameters[spec.name] = ParameterValue(
                 value=chosen_raw,
                 source=source,
                 userConfirmed=False,
                 validationStatus=ValidationStatus.INVALID,
                 effectiveValue=None,
-                validationMessage=f"应用默认值不合法：{message}",
+                validationMessage=f"{prefix}：{message}",
             )
     return result

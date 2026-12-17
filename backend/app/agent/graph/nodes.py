@@ -281,7 +281,8 @@ class WorkflowNodes:
         self._enter(task_id, "RESOLVING_PARAMETERS")
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
         explicit = self.store.get_explicit_config(task_id)
-        resolution = strategy.resolve(explicit, state.get("extracted_parameters", {}))
+        auto = self.store.get_auto_config(task_id)
+        resolution = strategy.resolve(explicit, state.get("extracted_parameters", {}), auto=auto)
         if resolution.explicit_errors:
             raise AppError(
                 "ANALYSIS_CONFIG_INVALID",
@@ -302,7 +303,7 @@ class WorkflowNodes:
                 "parameters": parameters_api,
                 "clarifications": clarifications,
                 "needsClarification": resolution.needs_clarification,
-                "precedence": "USER_EXPLICIT > LLM_PARSED > APPLICATION_DEFAULT",
+                "precedence": "USER_EXPLICIT > LLM_PARSED > AUTO_ESTIMATED > APPLICATION_DEFAULT",
             },
         )
         return {

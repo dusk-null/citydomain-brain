@@ -7,20 +7,32 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.agent.conversation.budget import check_time_budget, check_token_budget
 from app.agent.conversation.planner import build_analysis_tool_plan
 from app.agent.conversation.state import AgentConversationState
+from app.agent.facility_count_planner import AUTO_FACILITY_RULE, AUTO_FACILITY_RULE_VERSION, estimate_new_facility_count
 from app.agent.region_parser import normalize_admin_intent
 from app.agent.rule_parser import parse_bare_count
 from app.agent.schemas import RegionIntent
 from app.agent.skills.base import SkillResult
 from app.agent.skills.registry import SkillRegistry
 
+logger = logging.getLogger(__name__)
+
+_ANALYSIS_INTENT_KEYWORDS = ("分析", "评估", "选址", "覆盖", "推荐", "测算", "规划", "看看", "帮我")
+
+
+def _has_analysis_intent(text: str) -> bool:
+    return any(keyword in (text or "") for keyword in _ANALYSIS_INTENT_KEYWORDS)
+
+
 _SOURCE_LABELS = {
     "USER_EXPLICIT": "用户显式输入",
     "LLM_PARSED": "LLM 解析·待确认",
+    "AUTO_ESTIMATED": "自动评估·面积配额法",
     "APPLICATION_DEFAULT": "行业默认值",
 }
 
@@ -251,8 +263,10 @@ class ConversationNodes:
             spec = next((item for item in strategy.parameter_specs() if item.name == "newFacilityCount"), None)
             base_entry = (state.get("context_parameters") or {}).get("newFacilityCount") or {}
             base_value = base_entry.get("value") if isinstance(base_entry, dict) else None
+            base_source = base_entry.get("source") if isinstance(base_entry, dict) else None
             base_count_valid = bool(base_value is not None and spec is not None and spec.validate(base_value)[0])
-            if spec is not None and not base_count_valid:
+            # 上下文无有效数量，或当前数量只是系统 AUTO_ESTIMATED 默认值：允许用户用“2/两家”等纯数量短回答覆盖自动评估
+            if spec is not None and (not base_count_valid or base_source == "AUTO_ESTIMATED"):
                 value = parse_bare_count(state.get("user_message") or "")
                 if value is not None:
                     extracted["newFacilityCount"] = value
@@ -425,6 +439,7 @@ class ConversationNodes:
         known_names = {spec.name for spec in specs}
         explicit_inputs: dict[str, Any] = {}
         parsed_inputs: dict[str, Any] = {}
+        auto_inputs: dict[str, Any] = {}
         extracted = state.get("extracted_parameters") or {}
         for name, entry in (state.get("context_parameters") or {}).items():
             if name not in known_names or name in extracted or not isinstance(entry, dict):
@@ -437,13 +452,49 @@ class ConversationNodes:
                 explicit_inputs[name] = value
             elif source == "LLM_PARSED":
                 parsed_inputs[name] = value
+            elif source == "AUTO_ESTIMATED":
+                auto_inputs[name] = value
         for name, value in extracted.items():
             if name in known_names and value is not None:
                 parsed_inputs[name] = value
                 explicit_inputs.pop(name, None)
-        resolution = strategy.resolve(explicit_inputs, parsed_inputs)
+        resolution = strategy.resolve(explicit_inputs, parsed_inputs, auto_inputs)
         clarifications: list[dict[str, Any]] = [field.to_dict() for field in resolution.clarifications]
         spec_map = {spec.name: spec for spec in specs}
+
+        # 阶段 17：用户/LLM 都没有给出 newFacilityCount 时，不再追问；由确定性「区域面积配额法」自动评估。
+        # 注意：这条默认只补 missing 的 newFacilityCount；用户/LLM 显式给出（含非法值）时绝不覆盖。
+        parameter_values: dict[str, Any] = resolution.to_api()
+        auto_filled = False
+        count_item = parameter_values.get("newFacilityCount")
+        count_valid = isinstance(count_item, dict) and count_item.get("validationStatus") == "VALID" and count_item.get("effectiveValue") is not None
+        count_supplied = "newFacilityCount" in explicit_inputs or "newFacilityCount" in parsed_inputs or "newFacilityCount" in auto_inputs
+        region_resolved = state.get("region_resolved") or {}
+        area_square_meters = float(region_resolved.get("areaSquareMeters") or 0.0) if isinstance(region_resolved, dict) else 0.0
+        if not count_supplied and not count_valid and region_resolved and area_square_meters > 0:
+            threshold_item = parameter_values.get("serviceThresholdMeters") or {}
+            threshold_value = threshold_item.get("effectiveValue") if isinstance(threshold_item, dict) else None
+            if threshold_value is None:
+                service_spec = spec_map.get("serviceThresholdMeters")
+                threshold_value = service_spec.default if service_spec is not None else 800.0
+            k_value, rationale = estimate_new_facility_count(area_square_meters, float(threshold_value))
+            count_spec = spec_map.get("newFacilityCount")
+            ok_flag, normalized, error_message = count_spec.validate(k_value) if count_spec is not None else (True, k_value, None)
+            if ok_flag:
+                parameter_values["newFacilityCount"] = {
+                    "value": normalized,
+                    "source": "AUTO_ESTIMATED",
+                    "userConfirmed": False,
+                    "validationStatus": "VALID",
+                    "effectiveValue": normalized,
+                    "validationMessage": rationale,
+                    "autoRule": AUTO_FACILITY_RULE,
+                    "autoRuleVersion": AUTO_FACILITY_RULE_VERSION,
+                }
+                auto_filled = True
+                clarifications = [c for c in clarifications if c.get("parameterName") != "newFacilityCount"]
+            else:
+                logger.warning("自动评估 newFacilityCount 未通过规格校验：%s", error_message)
         for name, message in resolution.explicit_errors.items():
             spec = spec_map.get(name)
             clarifications.append(
@@ -458,12 +509,14 @@ class ConversationNodes:
                     "allowedValues": None,
                 }
             )
+        auto_start_requested = bool(auto_filled and _has_analysis_intent(str(state.get("user_message") or "")))
         return {
-            "parameter_values": resolution.to_api(),
+            "parameter_values": parameter_values,
             "parameter_catalog": strategy.parameter_schema(),
             "clarifications": clarifications,
             "awaiting_clarification": bool(clarifications),
             "explicit_errors": dict(resolution.explicit_errors),
+            "auto_start_requested": auto_start_requested,
         }
 
     # ------------------------------------------------------- validate_parameters
@@ -493,10 +546,20 @@ class ConversationNodes:
         params_sentence = _params_sentence(parameters)
         if params_sentence:
             parts.append(params_sentence)
+        auto_messages = [
+            str(item.get("validationMessage")).strip()
+            for item in parameters.values()
+            if isinstance(item, dict) and item.get("source") == "AUTO_ESTIMATED" and item.get("validationMessage")
+        ]
+        if auto_messages:
+            parts.append("自动评估依据：" + auto_messages[0].rstrip("。") + "。")
         if clarifications:
             parts.append(_clarification_sentence(clarifications))
         elif can_confirm:
-            parts.append("回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。")
+            if state.get("auto_start_requested"):
+                parts.append("已按自动评估的新增数量与当前区域/参数开始分析（无需手动确认）。")
+            else:
+                parts.append("回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。")
         reply = "".join(parts)
 
         ui_events: list[dict[str, Any]] = []
@@ -580,10 +643,12 @@ class ConversationNodes:
             return {"next_action": "unsupported"}
         if state.get("awaiting_clarification") or state.get("needs_region"):
             return {"next_action": "needs_clarification"}
+        if state.get("can_confirm") and state.get("validation_passed") and (
+            state.get("confirmation_requested") or state.get("auto_start_requested")
+        ):
+            return {"next_action": "execute"}
         if not state.get("confirmation_requested"):
             return {"next_action": "await_confirmation"}
-        if state.get("can_confirm") and state.get("validation_passed"):
-            return {"next_action": "execute"}
         return {"next_action": "rejected"}
 
     # ---------------------------------------------------------- plan_capabilities
@@ -659,6 +724,7 @@ class ConversationNodes:
 
         analysis_config: dict[str, dict[str, Any]] = {}
         parsed_parameters: dict[str, Any] = {}
+        auto_parameters: dict[str, Any] = {}
         for name, item in (state.get("parameter_values") or {}).items():
             if item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
                 continue
@@ -666,6 +732,8 @@ class ConversationNodes:
                 analysis_config[name] = {"value": item.get("effectiveValue"), "source": "USER_EXPLICIT", "userConfirmed": True}
             elif item.get("source") == "LLM_PARSED":
                 parsed_parameters[name] = item.get("effectiveValue")
+            elif item.get("source") == "AUTO_ESTIMATED":
+                auto_parameters[name] = item.get("effectiveValue")
             # APPLICATION_DEFAULT 不发送，由 TaskService/Strategy 按当前行业配置重新填默认值
         skill_input = {
             "sessionId": state.get("session_id"),
@@ -676,6 +744,7 @@ class ConversationNodes:
             "confirmed": True,
             "analysisConfig": analysis_config,
             "parsedParameters": parsed_parameters,
+            "autoParameters": auto_parameters,
         }
         used_tool_calls += 1
         result = self.skills.execute(
