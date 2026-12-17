@@ -102,3 +102,33 @@ def test_osm_online_fallback_parses_real_osm_xml_roads_waterways_bridges_and_cac
     with pytest.raises(AppError) as exc:
         provider._fetch_online_bundle((110.0, 30.0, 115.0, 35.0))  # noqa: SLF001
     assert exc.value.code == "DATA_PROVIDER_ERROR"
+
+
+def test_osm_online_fallback_retries_transient_ssl_failure(monkeypatch):
+    import requests
+
+    xml = """<?xml version='1.0' encoding='UTF-8'?>
+<osm version='0.6'>
+  <node id='1' lat='35.300' lon='113.900'/>
+  <node id='2' lat='35.301' lon='113.901'/>
+  <way id='11'><nd ref='1'/><nd ref='2'/><tag k='highway' v='residential'/></way>
+</osm>"""
+    calls: list[int] = []
+
+    class _Resp:
+        status_code = 200
+        content = xml.encode("utf-8")
+
+    def flaky_get(url: str, params=None, headers=None, timeout=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise requests.exceptions.SSLError("UNEXPECTED_EOF_WHILE_READING")
+        return _Resp()
+
+    monkeypatch.setattr(requests, "get", flaky_get)
+    monkeypatch.setattr("app.providers.osm.client.time.sleep", lambda _: None)
+    settings = make_settings(osm_pbf_path="nonexistent-test.pbf", osm_online_fallback_enabled=True, osm_online_max_attempts=3)
+    provider = OsmProvider(settings)
+    bundle = provider._fetch_online_bundle((113.89, 35.29, 113.92, 35.32))  # noqa: SLF001
+    assert bundle["roads"].feature_count == 1
+    assert len(calls) == 2

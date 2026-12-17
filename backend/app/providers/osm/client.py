@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,7 @@ class OsmProvider:
         self.online_enabled = bool(getattr(settings, "osm_online_fallback_enabled", False))
         self.online_api_url = str(getattr(settings, "osm_online_api_url", "https://api.openstreetmap.org/api/0.6/map"))
         self.online_timeout = float(getattr(settings, "osm_online_timeout_seconds", 30.0))
+        self.online_max_attempts = max(1, int(getattr(settings, "osm_online_max_attempts", 3)))
         self.online_max_bbox_area = float(getattr(settings, "osm_online_max_bbox_area_degrees", 0.2))
         self._online_cache: dict[tuple[float, float, float, float], dict[str, UnifiedDataset]] = {}
         self._lock = threading.Lock()
@@ -214,15 +216,48 @@ class OsmProvider:
             cached = self._online_cache.get(cache_key)
         if cached is not None:
             return cached
-        response = requests.get(
-            self.online_api_url,
-            params={"bbox": f"{min_lon},{min_lat},{max_lon},{max_lat}"},
-            headers={
-                "User-Agent": "CityDomainBrain/3.0 (+local demo; real OSM API fallback for areas outside local PBF)",
-                "Accept": "application/xml,text/xml,*/*",
-            },
-            timeout=self.online_timeout,
-        )
+        response = None
+        last_error: Exception | None = None
+        for attempt in range(1, self.online_max_attempts + 1):
+            try:
+                response = requests.get(
+                    self.online_api_url,
+                    params={"bbox": f"{min_lon},{min_lat},{max_lon},{max_lat}"},
+                    headers={
+                        "User-Agent": "CityDomainBrain/3.0 (+local demo; real OSM API fallback for areas outside local PBF)",
+                        "Accept": "application/xml,text/xml,*/*",
+                    },
+                    timeout=self.online_timeout,
+                )
+                # 公共 OSM API 偶发 429/5xx：有限重试；客户端错误（如 bbox 过大 400）不重试
+                if response.status_code in (429, 500, 502, 503, 504) and attempt < self.online_max_attempts:
+                    last_error = AppError(
+                        "DATA_PROVIDER_ERROR",
+                        f"在线 OSM API 暂时不可用（HTTP {response.status_code}）",
+                        {"provider": "OSM_API", "status": response.status_code, "attempt": attempt},
+                        status_code=502,
+                    )
+                    time.sleep(float(attempt))
+                    continue
+                break
+            except requests.RequestException as exc:
+                last_error = exc
+                if attempt >= self.online_max_attempts:
+                    raise AppError(
+                        "DATA_PROVIDER_ERROR",
+                        f"在线 OSM API 网络请求失败（已重试 {self.online_max_attempts} 次）：{type(exc).__name__}: {exc}",
+                        {"provider": "OSM_API", "attempts": attempt},
+                        status_code=502,
+                    ) from exc
+                logger.warning("在线 OSM API 网络错误，重试 %s/%s：%s", attempt, self.online_max_attempts, type(exc).__name__)
+                time.sleep(float(attempt))
+        if response is None:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"在线 OSM API 未返回响应：{type(last_error).__name__ if last_error else 'unknown'}",
+                {"provider": "OSM_API", "attempts": self.online_max_attempts},
+                status_code=502,
+            )
         if response.status_code != 200:
             raise AppError(
                 "DATA_PROVIDER_ERROR",

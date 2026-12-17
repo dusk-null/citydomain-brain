@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     osm_online_fallback_enabled: bool = True
     osm_online_api_url: str = "https://api.openstreetmap.org/api/0.6/map"
     osm_online_timeout_seconds: float = 30.0
+    osm_online_max_attempts: int = 3
     # OSM API map 单次 bbox 面积上限（平方度）；2km 半径缓冲区约 0.0016，远小于该值
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True

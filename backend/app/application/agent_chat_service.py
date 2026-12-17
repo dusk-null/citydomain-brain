@@ -29,6 +29,7 @@ from typing import Any
 
 from app.agent.conversation.budget import AgentBudgetExceeded
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
+from app.agent.conversational_llm import ConversationalGate
 from app.domain.events import utc_now_iso
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
 
@@ -68,10 +69,10 @@ _GREETINGS = {
 }
 _GREETING_REPLY = (
     "你好！我是城域智脑 CityDomain Brain，可以帮你做药店选址与覆盖分析。"
-    "请告诉我：分析哪个区域（例如“深圳市南山区”“深圳大学附近 3 公里”，或先在地图绘制区域）、"
-    "是否推荐新增药店（0–12 家，0 表示只分析现状）以及服务半径（默认 800 米）。"
+    "直接告诉我：分析哪个区域（例如“深圳市南山区”“深圳大学附近 3 公里”，或先在地图绘制区域）、"
+    "想看覆盖现状还是推荐选址、服务半径多少（默认 800 米）；新增数量可以不说，系统会按区域面积自动评估。"
     "例如：“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”。"
-    "我只会先解析并在地图上定位、回显参数；你点击「开始分析」或回复“开始分析”确认后，才会创建分析任务。"
+    "涉及空间分析时，我会解析区域并调用分析工具；未指定新增数量时会自动评估并直接开始分析。"
 )
 
 
@@ -85,12 +86,57 @@ def _is_small_talk(text: str) -> bool:
     return False
 
 
+_META_QUESTIONS = {
+    "你是谁", "你是什么", "你叫什么", "你叫什么名字", "介绍一下你", "介绍下你自己", "介绍一下你自己",
+    "自我介绍", "你能做什么", "你会什么", "你可以干什么", "你能帮我什么", "你能干什么", "你可以做什么",
+    "你有什么功能", "你有哪些功能", "那你能做什么", "那你能干什么", "你能帮我做什么", "你可以帮我做什么",
+    "你是做什么的", "你是干什么的", "你会做什么", "你能做啥", "who are you", "what are you", "what can you do",
+}
+_META_REPLY = (
+    "我是城域智脑 CityDomain Brain，一个面向药店选址与覆盖分析的 AI 工作台助手。"
+    "你可以直接和我聊需求，例如“分析河南师范大学附近 2 公里的药店”；"
+    "我会先理解你的意思：如果涉及某个区域的空间分析，就解析区域/参数并定位到地图上，"
+    "再用真实数据做覆盖、候选评分和 MCLP 选址优化。也可以先在地图绘制区域，或问我怎么用、数据来源与限制。"
+)
+_LLM_UNAVAILABLE_CHAT_REPLY = (
+    "我暂时没能连接到对话模型，所以这句闲聊没有正常回复，也不会把它当成区域解析。"
+    "你可以稍后再说一次；如果要分析区域，直接告诉我“分析哪个区域、多远的药店”，例如“分析河南师范大学附近2km的药店”。"
+)
+_ANALYSIS_HINTS = (
+    "分析", "评估", "覆盖", "选址", "推荐", "药店", "服务半径", "半径", "地图", "区域", "附近",
+    "公里", "km", "新增", "候选", "坐标", "空间", "数据", "任务",
+    "区", "县", "市", "省", "镇", "街道", "大学", "学院", "校区",
+)
+
+
+def _is_meta_question(text: str) -> bool:
+    compact = re.sub(r"[\s,，。.!！?？~～、]+", "", (text or "").strip().lower())
+    return compact in _META_QUESTIONS
+
+
+def _message_has_analysis_hint(text: str) -> bool:
+    lowered = (text or "").strip().lower()
+    return any(hint in lowered for hint in _ANALYSIS_HINTS)
+
+
+def _looks_like_draft_followup(text: str) -> bool:
+    """有草稿时，短回答/参数修改（“三家”“2”“改成1000米”“只分析现状”）应进入分析流程，不当作闲聊。"""
+    lowered = (text or "").strip().lower()
+    if not lowered:
+        return False
+    if re.search(r"\d", lowered):
+        return True
+    followup_words = ("家", "米", "半径", "数量", "服务", "现状", "只分析", "改成", "换成", "改为", "设为", "调成", "开始", "确认")
+    return any(word in lowered for word in followup_words)
+
+
 class AgentChatService:
     def __init__(self, container: Any) -> None:
         self.container = container
         self._sessions: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
         self.graph, self.nodes = build_conversation_workflow(container)
+        self.chat_gate = ConversationalGate(container.settings)
 
     # ---------------------------------------------------------------- session
     def _get_session(self, session_id: str) -> dict[str, Any]:
@@ -123,7 +169,20 @@ class AgentChatService:
                 "clarificationRounds": max(0, int(clarification_rounds)),
                 # 阶段 7：会话内存对话回合审计（保留最近 50 轮；重启丢失；含 LLM 元数据/预算/任务结果）
                 "turnAuditLog": audit_log,
+                # 阶段 18：最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
+                "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
             }
+
+    def _append_chat_history(self, session_id: str, user_message: str, assistant_message: str) -> None:
+        """记录最近 12 条闲聊/元问题消息；仅用于对话理解，不改变区域/参数/任务状态。"""
+        with self._lock:
+            session = self._sessions.setdefault(session_id, {})
+            history = list(session.get("chatHistory") or [])
+            if (user_message or "").strip():
+                history.append({"role": "user", "content": user_message.strip()[:4000]})
+            if (assistant_message or "").strip():
+                history.append({"role": "assistant", "content": assistant_message.strip()[:4000]})
+            session["chatHistory"] = history[-12:]
 
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         """会话回合审计（内存 MVP）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
@@ -387,25 +446,29 @@ class AgentChatService:
         }
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
 
-    def _small_talk_response(self, prepared: dict[str, Any]) -> dict[str, Any]:
-        """寒暄/问候：直接友好回应，不调用 LLM/高德、不进入对话图、不修改既有会话草稿、不创建任务。"""
+    def _small_talk_response(
+        self,
+        prepared: dict[str, Any],
+        *,
+        reply: str | None = None,
+        parse_source: str = "SMALL_TALK",
+        llm_audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """寒暄/元问题/LLM 闲聊回复：不进入分析图、不修改既有会话草稿、不创建任务。"""
         settings = self.container.settings
+        text = (reply or "").strip() or _GREETING_REPLY
         elapsed_ms = round(max(0.0, time.monotonic() - float(prepared.get("started_monotonic") or time.monotonic())) * 1000.0, 1)
         budget = {
             "elapsedMs": elapsed_ms,
             "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
-            "tokenUsage": {},
+            "tokenUsage": dict((llm_audit or {}).get("tokenUsage") or {}),
             "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
             "toolCallsUsed": 0,
             "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
             "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0),
             "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
         }
-        turn_audit = {
-            "turnId": prepared["turn_id"],
-            "at": prepared["updated_at"],
-            "parseSource": "SMALL_TALK",
-            "llm": {
+        default_llm_audit = {
                 "source": "SMALL_TALK",
                 "skipped": True,
                 "model": None,
@@ -417,7 +480,12 @@ class AgentChatService:
                 "attempts": 0,
                 "fallbackReason": None,
                 "validation": {"status": "SKIPPED", "errors": []},
-            },
+            }
+        turn_audit = {
+            "turnId": prepared["turn_id"],
+            "at": prepared["updated_at"],
+            "parseSource": parse_source,
+            "llm": dict(llm_audit or default_llm_audit),
             "budget": budget,
             "needsClarification": False,
             "needsRegion": False,
@@ -426,9 +494,9 @@ class AgentChatService:
         data: dict[str, Any] = {
             "sessionId": prepared["session_id"],
             "turnId": prepared["turn_id"],
-            "reply": _GREETING_REPLY,
+            "reply": text,
             "supported": True,
-            "parseSource": "SMALL_TALK",
+            "parseSource": parse_source,
             "warning": None,
             "warnings": [],
             "regionIntent": {},
@@ -441,7 +509,7 @@ class AgentChatService:
             "needsClarification": False,
             "canConfirm": False,
             "draft": None,
-            "uiEvents": [{"type": "agent_text", "data": {"text": _GREETING_REPLY}}],
+            "uiEvents": [{"type": "agent_text", "data": {"text": text}}],
             "skillCalls": [],
             "taskCreated": None,
             "plannedSkills": [],
@@ -449,7 +517,7 @@ class AgentChatService:
             "workflow": {
                 "graph": "agent_conversation",
                 "nodes": list(CONVERSATION_NODE_NAMES),
-                "parseSource": "SMALL_TALK",
+                "parseSource": parse_source,
                 "warnings": [],
             },
             "updatedAt": prepared["updated_at"],
@@ -458,11 +526,67 @@ class AgentChatService:
         }
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
 
+    def _try_conversational_reply(self, prepared: dict[str, Any]) -> dict[str, Any] | None:
+        """阶段 18：让 LLM 先理解“这句话是不是闲聊/在问什么”；分析类仍交给确定性工作流。
+
+        返回 None 表示继续走既有 parse→region→validate→(auto/confirm)→skill 分析流程。
+        """
+        if prepared.get("confirmation_requested"):
+            return None
+        prompt = str(prepared.get("prompt") or "").strip()
+        if not prompt:
+            return None
+
+        if _is_small_talk(prompt):
+            response = self._small_talk_response(prepared)
+            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            return response
+
+        meta_question = _is_meta_question(prompt)
+        session = self._get_session(prepared["session_id"])
+        has_draft = bool(session.get("draft"))
+        # 带明确空间分析线索的消息不经过闲聊判断：避免拖慢分析请求或把“分析…”误判为聊天。
+        # 元问题（你是谁/能做什么）单独识别并一定给自然回答，不落入区域解析。
+        if not meta_question and (_message_has_analysis_hint(prompt) or (has_draft and _looks_like_draft_followup(prompt))):
+            return None
+
+        history = list(session.get("chatHistory") or [])
+        if self.chat_gate.llm_available:
+            decision, audit = self.chat_gate.decide(prompt, history)
+            reply_text = (decision.reply or "").strip()
+            if decision.kind in ("CHIT_CHAT", "UNCLEAR") and reply_text:
+                response = self._small_talk_response(prepared, reply=reply_text, parse_source="LLM_CHAT", llm_audit=audit)
+                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                return response
+            if meta_question:
+                # 已知元问题不允许因 LLM 分类失误掉进区域解析：回退内置能力说明
+                response = self._small_talk_response(prepared, reply=_META_REPLY, parse_source="SMALL_TALK")
+                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                return response
+            if decision.kind != "ANALYSIS":
+                # 无分析线索的普通闲聊：即使模型调用失败/没有文本回复，也不能落进区域解析；友好说明未连上模型
+                response = self._small_talk_response(
+                    prepared, reply=_LLM_UNAVAILABLE_CHAT_REPLY, parse_source="SMALL_TALK", llm_audit=audit
+                )
+                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                return response
+        elif meta_question:
+            response = self._small_talk_response(prepared, reply=_META_REPLY, parse_source="SMALL_TALK")
+            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            return response
+        elif not meta_question:
+            # 没有分析线索、也没有可用 LLM：不把闲聊/疑问当区域解析失败
+            response = self._small_talk_response(prepared, reply=_LLM_UNAVAILABLE_CHAT_REPLY, parse_source="SMALL_TALK")
+            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            return response
+        return None
+
     # ------------------------------------------------------------------ chat
     def chat(self, req: AgentChatRequest) -> dict[str, Any]:
         prepared = self._prepare_turn(req)
-        if not prepared["confirmation_requested"] and _is_small_talk(prepared["prompt"]):
-            return self._small_talk_response(prepared)
+        conversational = self._try_conversational_reply(prepared)
+        if conversational is not None:
+            return conversational
         blocked = self._precheck_budget(prepared)
         if blocked:
             return self._error_response(prepared, blocked[0], blocked[1])
@@ -511,9 +635,10 @@ class AgentChatService:
             return
         session_id = prepared["session_id"]
         turn_id = prepared["turn_id"]
-        if not prepared["confirmation_requested"] and _is_small_talk(prepared["prompt"]):
+        conversational = self._try_conversational_reply(prepared)
+        if conversational is not None:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
-            yield self._sse("agent_result", self._small_talk_response(prepared))
+            yield self._sse("agent_result", conversational)
             return
         blocked = self._precheck_budget(prepared)
         if blocked:

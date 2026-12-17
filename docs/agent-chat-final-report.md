@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **267 passed, 1 skipped, 1448 warnings**（含后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 2 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **278 passed, 1 skipped, 1491 warnings**（含后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> 阶段 18（LLM 对话入口，见 [agent-chat-phase18-llm-conversation.md](agent-chat-phase18-llm-conversation.md)）：修复“你是谁”被当作区域解析失败——新增 `ConversationalGate`，对元问题/闲聊使用 DeepSeek 自然语言回复（带最近会话历史），实测 `你是谁/那你能做什么/谢谢，今天天气不错/你刚才说什么` 均 `parseSource=LLM_CHAT`、无区域解析/澄清/任务/草稿改动；无 LLM/失败亦有友好兜底。**必须明确：目前仍是确定性 LangGraph + SkillRegistry 编排分析（LLM 负责对话与参数解析），尚未实现严格的 LLM 自主多工具 ReAct 循环。** 新增 `e2e-chat-dialog.mjs` ALL GOOD（截图 25），OSM 在线 SSL 增加最多 3 次重试后用户原句 REAL `task_ea1c368bb571477f` 再次 COMPLETED；后端 278 passed,1 skipped,1491 warnings。
+>
 > 阶段 17 用户反馈修复（见 [agent-chat-phase17-auto-k-real-data.md](agent-chat-phase17-auto-k-real-data.md)）：未指定新增数量时按确定性 AREA_QUOTA_V1（面积×45%÷πr²，1–12）自动评估并标 `AUTO_ESTIMATED`；“分析…”指令（未给数量）自动开始分析并由前端自动进入任务页；AMap 粗粒度 geocode 改 POI 文本搜索纠正（河南师范大学→新乡市牧野区）；本地 OSM PBF 外走真实 OSM API 0.6 map 在线兜底（无 MOCK）。实测用户原句 REAL 任务 `task_a715061270184a5d` COMPLETED（AUTO_ESTIMATED 3；40 药店/79 锚点/316 道路/9 水系/10 桥隧；MCLP OPTIMAL；约 25s），新回归 `e2e-henan-auto.mjs` ALL GOOD，新截图 21–24；后端 267 passed,1 skipped,1448 warnings。
 >
 > 后续用户反馈修复（见 [agent-chat-greeting-enter-fix.md](agent-chat-greeting-enter-fix.md)）：输入 `hello` 后 Enter 原本不会发送（仅点击发送/Ctrl+Enter）；已改为 Enter 发送、Shift+Enter 换行，并为整句寒暄（hello/你好 等）增加不调用 LLM/不建任务/不改草稿的友好回复 `parseSource=SMALL_TALK`。新增后端 3 项测试 → 总数 **260 passed, 1 skipped, 1238 warnings**；前端 build JS 1,453.77 kB / gzip 495.01 kB；新增 `frontend/scripts/e2e-hello.mjs` ALL GOOD、截图 20-hello-response.png；`e2e-mock` 重跑 task_c4c2197c9386408b / task_f543c0ff567f4f36 ALL GOOD。阶段 1–16 的其他验证见上表（最终 REAL 任务 task_f3c66c9aeed14074 等）。
