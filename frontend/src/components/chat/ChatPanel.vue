@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
 
+import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
 
+import AgentClarificationCard from './AgentClarificationCard.vue'
+import RegionConfirmCard from './RegionConfirmCard.vue'
+
 const chat = useChatStore()
+const agent = useAgentStore()
 const listRef = ref<HTMLElement | null>(null)
 
 watch(
-  () => chat.messages.length,
+  () => [chat.messages.length, agent.draftVersion, agent.parsing],
   async () => {
     await nextTick()
     if (listRef.value) listRef.value.scrollTop = listRef.value.scrollHeight
@@ -28,6 +33,14 @@ watch(
       </div>
       <div v-else class="system-pill" :class="`system-${message.kind}`">{{ message.content }}</div>
     </article>
+
+    <article v-if="agent.parsing" class="message role-assistant typing-row">
+      <div class="avatar avatar-ai" aria-hidden="true">智</div>
+      <div class="bubble typing-bubble"><span class="spinner"></span> 正在理解你的需求、解析区域并定位地图…（未确认前不会创建任务）</div>
+    </article>
+
+    <RegionConfirmCard v-if="agent.draft?.regionResolved" />
+    <AgentClarificationCard v-if="agent.clarifications.length" />
   </section>
 </template>
 
@@ -115,6 +128,24 @@ watch(
   background: var(--danger-soft);
   border-color: #fecaca;
   color: #991b1b;
+}
+.kind-region .bubble {
+  background: #f5f9ff;
+  border-color: #bfdbfe;
+}
+.kind-clarification .bubble {
+  background: #fffdf5;
+  border-color: #fde68a;
+}
+.typing-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #64748b;
+  font-size: 11.5px;
+}
+.typing-row {
+  margin-bottom: 2px;
 }
 .system-pill {
   margin: 0 auto;

@@ -155,6 +155,8 @@ export interface CreateAnalysisPayload {
   applicationType: string
   userPrompt: string
   analysisConfig?: Record<string, { value: any; source?: string; userConfirmed?: boolean }>
+  /** 对话解析并已确认的 LLM_PARSED 参数（纯值）；与 analysisConfig（USER_EXPLICIT）分开保留来源 */
+  parsedParameters?: Record<string, any>
   dataMode?: DataMode
 }
 

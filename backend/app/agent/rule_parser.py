@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from app.agent.region_parser import rule_parse_region
 from app.agent.schemas import ParsedRequest
 
 SUPPORTED_KEYWORDS = ("药店", "药房", "医药零售", "药店选址")
@@ -53,16 +54,43 @@ _COUNT_PATTERNS = [
     re.compile(rf"(?:新增|新设|新开|增加|增补|建设|规划|推荐|给出|选出|选择|安排|布局)\s*(?:约|不超过|最多|至少|大约|新增)?\s*{_NUM}\s*(?:家|个|处|座|所)?\s*(?:{_TARGET}|候选)"),
     re.compile(rf"{_NUM}\s*(?:家|个|处|座|所)\s*{_TARGET}"),
     re.compile(rf"(?:新增|新设|新开|增加|推荐|给出|安排)\s*(?:约|不超过|最多|至少)?\s*{_NUM}\s*(?:家|个|处|座|所)?\s*(?=的?(?:药店|药房|候选))"),
+    # 对话口语：“推荐 3 家，服务半径 800 米” / “新增 2 个”等省略名词的表达；必须有量词避免把半径数字误当数量
+    re.compile(
+        rf"(?:新增|新设|新开|增加|增补|推荐|给出|安排|选择)\s*(?:约|不超过|最多|至少|大约)?\s*{_NUM}\s*(?:家|个|处|座|所)"
+        r"(?!(?:医院|学校|便利店|充电桩|充电站|消防站|养老院|公交站|地铁站|公共厕所|公厕|诊所|幼儿园|小学|中学|大学|超市|加油站|卫生院|社区服务中心))"
+    ),
 ]
+_COUNT_CORRECTION_PATTERNS = [
+    re.compile(rf"(?:数量|个数)\s*(?:改成|改为|调整为|调整成|设为|设置为|变成|变为|换成)\s*(?:只|仅)?\s*{_NUM}\s*(?:家|个|处|座|所)?"),
+    re.compile(rf"(?:改成|改为|调整为|调整成|换成|调成|调为|变成|变为)\s*(?:只|仅)?\s*{_NUM}\s*(?:家|个|处|座|所)"),
+]
+_COVERAGE_ONLY_PHRASES = (
+    "只分析现状",
+    "只看现状",
+    "只分析覆盖",
+    "只分析现状覆盖",
+    "仅分析现状",
+    "只看覆盖",
+    "只做覆盖",
+    "只做现状分析",
+    "不需要新增",
+    "不推荐新增",
+    "不用推荐",
+    "不要推荐",
+    "无需推荐",
+    "不需要推荐",
+    "只看服务质量",
+    "只评估现状",
+)
 _THRESHOLD_PATTERNS = [
-    re.compile(r"(?:服务半径|覆盖半径|服务阈值|覆盖阈值|服务范围|服务距离|半径|阈值)\s*(?:约|大约|为|是|设为|设定为|设置为|取|定为|：|:)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)?"),
+    re.compile(r"(?:服务半径|覆盖半径|服务阈值|覆盖阈值|服务范围|服务距离|半径|阈值)\s*(?:约|大约|为|是|设为|设定为|设置为|取|定为|改成|改为|调整为|调整成|换成|调成|调为|变成|变为|：|:)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)?"),
     re.compile(r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:的)?\s*(?:服务半径|覆盖半径|半径|服务阈值|覆盖阈值|阈值|服务范围)"),
     re.compile(r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:半径|阈值)"),
 ]
 
 
 def _extract_count(text: str) -> int | None:
-    for pattern in _COUNT_PATTERNS:
+    for pattern in (*_COUNT_CORRECTION_PATTERNS, *_COUNT_PATTERNS):
         match = pattern.search(text)
         if match:
             value = _to_int(match.group(1))
@@ -97,9 +125,16 @@ def _detect_industry(text: str) -> tuple[str, str | None]:
     return "UNKNOWN", None
 
 
+def _is_coverage_only_phrase(text: str) -> bool:
+    compact = re.sub(r"\s+", "", text)
+    return any(phrase in compact for phrase in _COVERAGE_ONLY_PHRASES)
+
+
 def _detect_goal(text: str, count: int | None) -> str:
     if any(k in text for k in ("what-if", "whatif", "情景", "假设", "如果新增", "比较方案", "方案比较", "对比新增", "对比不同")):
         return "WHAT_IF"
+    if _is_coverage_only_phrase(text):
+        return "COVERAGE_ONLY"
     if count is not None or any(k in text for k in ("选址", "推荐", "候选", "新增", "布局")):
         return "COVERAGE_AND_SITING"
     if any(k in text for k in ("覆盖", "分析", "现状")):
@@ -113,6 +148,9 @@ def rule_parse(prompt: str) -> ParsedRequest:
         return ParsedRequest(applicationType="UNKNOWN", goal="UNKNOWN", confidence=0.0)
     application_type, unsupported_reason = _detect_industry(text)
     count = _extract_count(text)
+    coverage_only = _is_coverage_only_phrase(text)
+    if coverage_only and count is None:
+        count = 0
     threshold = _extract_threshold(text)
     goal = _detect_goal(text, count)
     confidence = 0.55 if application_type == "UNKNOWN" else 0.7
@@ -121,6 +159,7 @@ def rule_parse(prompt: str) -> ParsedRequest:
         goal=goal,
         newFacilityCount=count,
         serviceThresholdMeters=threshold,
+        regionIntent=rule_parse_region(text),
         unsupportedReason=unsupported_reason,
         confidence=confidence,
     )

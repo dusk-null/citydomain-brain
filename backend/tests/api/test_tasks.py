@@ -203,7 +203,7 @@ def test_default_threshold_used_when_prompt_has_no_threshold(client):
     "config",
     [
         {"newFacilityCount": {"value": 99}},
-        {"newFacilityCount": {"value": 0}},
+        {"newFacilityCount": {"value": -1}},
         {"serviceThresholdMeters": {"value": 10}},
         {"unknownParameter": {"value": 1}},
         {"newFacilityCount": {"value": "three"}},
@@ -250,7 +250,7 @@ def test_clarification_flow_resumes_same_task(client):
     assert waiting["clarification"]["required"] is True
     fields = waiting["clarification"]["fields"]
     assert [f["parameterName"] for f in fields] == ["newFacilityCount"]
-    assert fields[0]["unit"] == "个" and fields[0]["minimum"] == 1 and fields[0]["maximum"] == 12
+    assert fields[0]["unit"] == "家" and fields[0]["minimum"] == 0 and fields[0]["maximum"] == 12
     assert fields[0]["question"] and fields[0]["reason"]
     assert waiting["parameters"]["serviceThresholdMeters"]["source"] == "APPLICATION_DEFAULT"
     assert "newFacilityCount" not in waiting["parameters"]
@@ -269,7 +269,7 @@ def test_clarification_flow_resumes_same_task(client):
     assert clar["data"]["taskStatus"] == "WAITING_CLARIFICATION"
 
     # 非法澄清答案：仍保持等待澄清
-    bad = client.post(f"/api/v1/tasks/{tid}/clarifications", json={"answers": {"newFacilityCount": 0}})
+    bad = client.post(f"/api/v1/tasks/{tid}/clarifications", json={"answers": {"newFacilityCount": -1}})
     assert bad.status_code == 422
     assert bad.json()["code"] == "ANALYSIS_CONFIG_INVALID"
     assert client.get(f"/api/v1/tasks/{tid}").json()["data"]["status"] == "WAITING_CLARIFICATION"

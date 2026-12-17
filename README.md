@@ -24,26 +24,30 @@
 | 任务状态机、后台线程执行器、协作式取消、澄清与同 taskId 恢复 | 已实现并测试 |
 | SSE：17 个注册事件、回放/Last-Event-ID、断线不影响后台、前端重连恢复、未知事件诊断、eventId 去重 | 已实现并测试（含浏览器 E2E 断线与刷新恢复） |
 | 证据化报告（确定性模板 + DeepSeek 润色数字证据校验）、数据质量/算法版本/限制披露 | 已实现并实测 |
-| Vue 3 + TypeScript 三栏工作台、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（AMap 与内置矢量引擎均已验证） |
+| Vue 3 + TypeScript 三栏工作台、**Agent 对话主入口**（自然语言解析区域/参数 → 地图定位 → 区域确认卡/澄清卡 → 确认后才创建任务）、上下文状态条、可折叠精确设置抽屉、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（对话解析 + 确认流程、AMap 与内置矢量引擎均已验证） |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现（真实 OSM 实测）；**网络距离覆盖未启用**（仅欧氏覆盖） |
 
-**验证结果**：后端 `200 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图**下 MOCK 全流程 E2E 通过（含 MouseTool 矩形/多边形绘制、候选标记点击、澄清恢复、刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎下实测通过（约 30.7 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
+**验证结果**：后端 `209 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（约 13.1 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
 
 > 详细阶段对照见 [开发完成报告](docs/development-report.md)，测试与验收记录见 [测试报告](docs/test-report.md)，性能数据见 [性能报告](docs/performance-report.md)，接口补充与实现语义见 [实现说明](docs/implementation-notes.md)。
 
 ## 2. 截图
 
-| 初始工作台 | 矩形绘制区域 | MOCK 摘要与选中候选 |
+| 对话主入口（初始） | 一句话解析区域/参数并定位 | 精确设置抽屉（修改即回显） |
 |---|---|---|
-| ![初始](docs/screenshots/01-workspace-initial.png) | ![绘制](docs/screenshots/02-region-drawn.png) | ![摘要](docs/screenshots/03-result-summary.png) |
+| ![初始](docs/screenshots/01-workspace-initial.png) | ![解析](docs/screenshots/02-conversation-region-confirmed.png) | ![精确设置](docs/screenshots/03-precise-settings-drawer.png) |
 
-| 候选评分详情 | What-if 方案对比 | 数据质量与口径 |
+| 确认后 MOCK 摘要 | 候选评分详情 | What-if 方案对比 |
 |---|---|---|
-| ![候选点](docs/screenshots/04-candidates.png) | ![方案对比](docs/screenshots/05-whatif.png) | ![质量](docs/screenshots/06-data-quality.png) |
+| ![摘要](docs/screenshots/04-result-summary.png) | ![候选点](docs/screenshots/05-candidates.png) | ![方案对比](docs/screenshots/06-whatif.png) |
 
-| 澄清表单 | 澄清恢复完成 | REAL 候选点 |
+| 数据质量与口径 | 改成“只分析现状”后待确认 | 仅现状覆盖结果（不启用选址优化） |
 |---|---|---|
-| ![澄清](docs/screenshots/07-clarification.png) | ![恢复](docs/screenshots/08-clarification-completed.png) | ![真实候选](docs/screenshots/10-real-candidates.png) |
+| ![质量](docs/screenshots/07-data-quality.png) | ![仅现状追问](docs/screenshots/08-followup-coverage-only.png) | ![仅现状结果](docs/screenshots/09-coverage-only-result.png) |
+
+| 地址+半径：缺少新增数量 → 对话内澄清卡 | 地图绘制自动同步进对话 | REAL 真实任务（新对话 UI） |
+|---|---|---|
+| ![地址澄清](docs/screenshots/11-address-clarify.png) | ![绘制同步](docs/screenshots/14-drawing-auto-sync.png) | ![真实任务](docs/screenshots/09-real-analysis.png) |
 
 ## 3. 目录结构
 
@@ -54,7 +58,7 @@ citydomain-brain/
 ├─ docs/
 │  ├─ development-report.md / test-report.md / performance-report.md / demo-script.md
 │  ├─ implementation-notes.md（接口补充、实现语义、已知偏离）
-│  ├─ screenshots/01…10-*.png
+│  ├─ screenshots/*.png（对话主入口、澄清卡、仅现状覆盖、REAL 等 20 张）
 │  └─ samples/{real-analysis-snapshot.json, agent-live-eval.json, benchmark-results.json}
 ├─ CityDomain-Brain-V3.0-完整开发文档/   # 需求与设计基线（未改动）
 ├─ backend/
@@ -64,18 +68,18 @@ citydomain-brain/
 │  │  ├─ spatial/       # coordinate / geometry / coverage / demand / candidates / optimization / environment / network
 │  │  ├─ applications/  # pharmacy/config.json + strategy（药店规则仅在行业层）
 │  │  ├─ providers/     # amap / osm / mock
-│  │  ├─ application/   # region、map_data、spatial_normalizer、task_service、layer/report builder
-│  │  ├─ agent/         # llm、rule_parser、schemas、graph（16 节点）、registry/capabilities
+│  │  ├─ application/   # region、agent_parse_service、map_data、spatial_normalizer、task_service、layer/report builder
+│  │  ├─ agent/         # llm、rule_parser、region_parser、schemas、graph（16 节点）、registry/capabilities
 │  │  └─ infrastructure/# store、events、executor、container
-│  ├─ tests/            # 200 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步）
+│  ├─ tests/            # 209 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步/对话解析与仅现状）
 │  ├─ scripts/          # stage0/00–10、benchmark.py、eval_agent_live.py
 │  ├─ docs/stage0-report.md
 │  ├─ data/osm/guangdong-261207.osm.pbf   # 本地 PBF 快照（体积大，不提交 Git；按需放置）
 │  ├─ requirements.txt / requirements-lock.txt / pyproject.toml / .env.example
 └─ frontend/
-   ├─ src/{api,stores,utils,components/{chat,map,analysis},views,router,assets}
-   ├─ tests/sse.test.mjs
-   ├─ scripts/e2e-mock.mjs / e2e-real-view.mjs
+   ├─ src/{api,stores,utils,composables,components/{chat,map,analysis},views,router,assets}
+   ├─ tests/sse.test.mjs / amapCoords.test.mjs
+   ├─ scripts/e2e-mock.mjs / e2e-chat-regions.mjs / e2e-real-chat.mjs / e2e-real-view.mjs
    └─ package.json / package-lock.json / vite.config.ts / eslint.config.js / .env.example
 ```
 
@@ -131,13 +135,15 @@ npm run dev
   - 这两个值留空、网络不可用或 AMap 初始化失败时，地图自动回退到内置 WGS84 SVG 矢量画布，并在顶部显示回退提示（悬停可看原因）。`frontend/.env` 已被 Git 忽略，不提交密钥；修改后需重启 `npm run dev`。
 - 生产构建：`npm run build` → `frontend/dist`（需由 Nginx/网关把 `/api`、`/health` 同源代理到后端；SSE 代理必须关闭缓冲，见 §7）。
 
-### 4.4 最短演示路径
+### 4.4 最短演示路径（对话主入口）
 
-1. 左侧「1 分析区域」→ 选「地图绘制」→ 点「矩形绘制」→ 在地图上拖拽（地图右下角 `+ / −` 可缩放；区域建议约 20 km²，过小且被完全覆盖时不会产生候选缺口）。
-2. 左下「数据模式」选 **MOCK**（离线演示）或 **REAL**（本机已配置高德/DeepSeek/PBF）。提示词默认“分析当前药店覆盖情况，并推荐 3 家药店，服务半径 800 米”。
-3. 点「开始分析」→ 左侧观察阶段/事件；中间看覆盖/未覆盖/候选点（绿色带数字为 MCLP 选中，橙色为未入选）；右侧看摘要、候选点评分详情、方案对比、数据与口径。
-4. 返回工作台点快捷「只分析现状（触发澄清）」→ 在左侧澄清表单输入数量（如 2）→ 提交后同一 taskId 恢复完成。
-5. 完整讲解见 [演示脚本](docs/demo-script.md)。
+1. 打开工作台：左栏顶部是**上下文状态条**（已选区域 / 半径 / 新增数量 / 数据模式），主区域是 **Agent 对话区**（历史消息、欢迎说明），底部是**对话输入框 + 快捷提示词**；**精确设置抽屉默认收起**（点底部“精确设置”展开）。
+2. 在输入框直接输入：`分析南山区药店覆盖，推荐 3 家，服务半径 800 米`（或 `在深圳大学附近 3 公里内分析药店覆盖`、`分析我刚才画的区域，推荐 2 家药店`），点 **发送**。前端调用 `POST /api/v1/agent/parse`：Agent 解析区域意图与参数、后端解析/定位区域并返回 `regionResolved`，**不会直接创建任务**；地图自动定位并绘制区域，对话出现**区域确认卡**，上下文状态条变为 `已选区域：深圳市南山区 · 行政区 | 半径 800m | 新增 3 家 | REAL`。
+3. 可点上下文 chip 打开精确设置对应字段微调（例如半径 1000m → 来源 `USER_EXPLICIT`），也可点确认卡「修改参数 / 重新选区域」；行政区/地址+半径/地图绘制三种精确方式仍保留在抽屉里。地图左上工具栏随时可绘制矩形/多边形。
+4. 如果自然语言缺少 `newFacilityCount`（例如只说覆盖未说推荐几家），区域仍会在地图上定位，但确认卡禁用并出现 **Agent 澄清卡**（对话内）；可填数量或点「只分析现状（0 家）」。此时不创建任务、不进入长耗时执行。
+5. 确认区域与参数后，点确认卡/输入框的 **开始分析** 或直接回复“开始分析”→ 创建任务（`POST /analyses`，携带 `regionId`、`analysisConfig`（用户显式修改）/ `parsedParameters`（对话解析）以及 `dataMode`）→ 自动进入 `/tasks/:taskId`；左侧显示任务过程，中间看覆盖/未覆盖/候选点（绿色带数字为 MCLP 选中，橙色为未入选），右侧看摘要、候选点详情、What-if、数据与口径。`REAL` 模式需本机高德/DeepSeek/PBF，MOCK 可离线演示。
+6. 返回工作台继续补充，如输入 **“改成只分析现状”** → Agent 保留当前区域与已确认半径，更新 `newFacilityCount=0`（来源 `LLM_PARSED`）；确认卡可再次确认，任务以 **仅现状覆盖** 完成：不生成候选点、不运行单点评分与 MCLP、不产生 What-if，但覆盖与需求代理基线完整输出。之后再输入“推荐 2 家”可改回选址推荐。
+7. 完整讲解与更多例子见 [演示脚本](docs/demo-script.md)。
 
 ## 5. 功能与关键口径
 
@@ -177,7 +183,9 @@ npm run dev
 - Capability Registry 登记名称/版本/输入输出/前置条件/数据依赖/超时/重试/风险/权限/启用状态；规划后每个执行节点再次检查真实前置条件。
 - DeepSeek 使用 `with_structured_output(ParsedRequest)` 做意图与参数抽取；未配置/失败自动回退确定性中文规则解析并披露；LLM 输出一律经 ParameterSpec 二次校验。越权提示词只作数据，不执行任何工具/SQL/Shell/文件操作。
 - 解释：确定性证据模板生成 summary/report；可选 DeepSeek 仅润色 `narration`，所有数字必须在结构化证据数字集合中（`PASSED_NUMBER_GROUNDING`），否则自动回退模板。真实任务实测润色通过。
-- 参数治理：`USER_EXPLICIT > LLM_PARSED > APPLICATION_DEFAULT`；每项保留 `value/source/userConfirmed/validationStatus/effectiveValue`；非法显式值直接 422 `ANALYSIS_CONFIG_INVALID`，非法 LLM 值 `NEEDS_CONFIRMATION` 并进入澄清，不被低优先级默认值覆盖。缺少必填 `newFacilityCount`（没有安全默认值）→ `WAITING_CLARIFICATION`。
+- 参数治理：`USER_EXPLICIT > LLM_PARSED > APPLICATION_DEFAULT`；每项保留 `value/source/userConfirmed/validationStatus/effectiveValue`；非法显式值直接 422 `ANALYSIS_CONFIG_INVALID`，非法 LLM 值 `NEEDS_CONFIRMATION` 并进入澄清，不被低优先级默认值覆盖。缺少必填 `newFacilityCount`（没有安全默认值）→ `WAITING_CLARIFICATION`（旧接口路径）/ 对话阶段 `needsClarification=true`（`/agent/parse` 路径，不创建任务）。
+- **对话式区域解析（`/agent/parse`）**：在真正的任务解析之前，用一个“只解析不建任务”的接口从自然语言识别三类 `regionIntent`：`ADMINISTRATIVE`（南山区 / 深圳市南山区 / 广东省）、`ADDRESS_BUFFER`（深圳大学附近 3 公里 / 南山医院周边 1.5km）、`DRAWING_REFERENCE`（刚才画的 / 当前区域 / 我框的区域）。LLM 输出的 `regionIntent` 与规则回退 `region_parser.py` 合并；后端立即调用 `RegionService` 解析并返回 `regionResolved`（含 geometry、源坐标、内部 CRS），前端渲染区域并 `fit` 到地图；**返回 `canConfirm` 不代表创建任务**，用户点击「开始分析」/回复“开始分析”后前端才 `POST /analyses`。`needsRegion=true`（找不到/重名未消歧/指代无区域）时对话式问询；深圳示范场景下未给上级城市的区名（如“南山区”）会先按“深圳市”再解析一次，仍失败则要求补充城市。
+- **会话草稿与参数来源保留**：`/agent/parse` 返回 `parameters`（`ParameterValue`）、`parameterCatalog`、`clarifications`、`draft{regionId,regionIntent,parameters}`；会话草稿保存在内存（按 `sessionId`），前端也携带上下文以支持追问（如“改成只分析现状”“把半径改成1000米”“推荐 2 家”）。用户确认后 `POST /analyses` 分开携带 `analysisConfig`（用户在抽屉/确认卡显式修改，`USER_EXPLICIT`）与 `parsedParameters`（对话解析并确认的纯值，`LLM_PARSED`）；后端 `extract_parameters` 优先采用 `parsedParameters`，再按固定优先级解析，来源不丢失也不伪装成用户显式输入。`newFacilityCount=0` 表示仅分析现状：后端不生成候选点、不运行单点评分/MCLP/What-if；优化状态 `SKIPPED_COVERAGE_ONLY`、选择方法 `NONE_COVERAGE_ONLY`，但面积覆盖与需求代理基线完整输出。
 
 ### 5.6 任务、取消、澄清与 SSE
 
@@ -191,8 +199,9 @@ npm run dev
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /health` | 状态、版本、非敏感能力布尔值、MVP 运行限制 |
-| `POST /regions/geocode` / `administrative` / `address-buffer` / `drawing` | 区域解析（统一 envelope） |
-| `POST /analyses` | 创建任务（202，返回 taskId/status=QUEUED/createdAt） |
+| `POST /regions/geocode` / `administrative` / `address-buffer` / `drawing` | 区域解析（统一 envelope；精确设置抽屉与地图绘制仍使用这些接口） |
+| `POST /agent/parse` | **对话式预解析（不创建任务）**：输入 `sessionId/userPrompt/currentRegionId/context{regionId,parameters,clarificationFields}`；返回 `regionIntent/regionResolved/regionError/needsRegion/parameters/parameterCatalog/clarifications/needsClarification/canConfirm/reply/draft/sessionId`；LLM 解析失败自动回退规则 `region_parser.py` |
+| `POST /analyses` | 创建任务（202，返回 taskId/status=QUEUED/createdAt）；支持可选 `parsedParameters`（已确认的 LLM_PARSED 纯值，与 `analysisConfig` 的 USER_EXPLICIT 分开） |
 | `GET /tasks/{id}` | 任务详情（状态权威来源） |
 | `GET /tasks/{id}/events` | SSE 事件流 |
 | `POST /tasks/{id}/clarifications` | 提交澄清答案 |
@@ -223,14 +232,16 @@ npm test
 npm run build
 
 # 浏览器 E2E（先启动后端单 Worker 与前端 dev；需要本机 Chrome）
-node scripts/e2e-mock.mjs
+node scripts/e2e-mock.mjs             # 对话主流程：行政区 → 抽屉改半径 → 确认 → MOCK → 道路 → 改成只分析现状
+node scripts/e2e-chat-regions.mjs     # 地址+半径澄清卡 → “开始分析”确认；地图绘制自动同步；精确设置手动选区域
+node scripts/e2e-real-chat.mjs        # 可选：真实 DeepSeek + 高德 + OSM PBF + REAL 数据模式（约 13–30s）
 # 可选：打开已有 REAL 任务截图
 $env:E2E_TASK_ID='task_xxx'; node scripts/e2e-real-view.mjs
 ```
 
-- 后端 **200 passed, 1 skipped**（3.6s）；覆盖坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、终态取消、SSE 契约/回放/断线、REAL/MOCK/AUTO 语义、澄清恢复、图层、Agent 55 条固定请求等。
-- 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（高德 JS API 2.0 引擎：MouseTool 矩形/多边形绘制 + MOCK 全流程 + 澄清恢复 + 刷新恢复 + 道路图层懒加载 + 候选标记点击联动）；内置矢量地图空 Key 兜底独立验证通过。
-- 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（55 条全部调用成功；类型 54/55、数量 47/55、阈值 53/55、三字段全对 44/55=80%，差异逐条复核见测试报告）。
+- 后端 **209 passed, 1 skipped**（含 `tests/api/test_agent_parse.py` 9 项：行政区/地址+半径/绘制指代、缺参→澄清、会话追问、裸数字回答、非法 LLM 值不静默回退默认、找不到区域/不支持行业对话式回复、`newFacilityCount=0` 仅现状覆盖与来源保留）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
+- 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（AMap 底图 + Agent 对话主入口：行政区/地址+半径/绘制解析并自动定位、区域确认卡/澄清卡、`开始分析` 文本确认、抽屉改参回显、来源保留、仅现状覆盖、道路懒加载、候选标记点击、刷新恢复）；内置矢量地图空 Key 兜底独立验证通过。
+- 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（复跑：55 条全部调用成功；类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55=83.6%，差异逐条复核见测试报告）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)。
 
 ## 7. 部署要点（MVP）
@@ -257,13 +268,13 @@ location /api/ {
 ## 8. 已知限制与已披露偏离（务必阅读）
 
 1. **高德地图 JS API 2.0 已接入（依赖 Key/白名单/网络）**：地图引擎 `AMapMapCanvas.vue` 使用 `frontend/.env` 的 `VITE_AMAP_JS_KEY` + `VITE_AMAP_SECURITY_CODE` 加载高德 JS API 2.0 底图（本机已用用户提供的 Key 验证底图瓦片与 MouseTool 矩形/多边形绘制）；所有 WGS84 业务图层逐点纠偏为 GCJ-02 后叠加显示，绘制结果以 `coordinateSystem:"GCJ02"` 提交后端执行专用纠偏（不误标、不重复偏移）。未配置 Key、脚本加载失败或地图初始化失败时自动回退**内置 WGS84 SVG 矢量地图**（无在线底图、离线可演示、全部业务图层/绘制仍可用），并在顶部显示回退原因提示。部署到其他域名时需在高德控制台配置域名白名单；`VITE_*` 变量会进入浏览器构建产物（仅放公开的 JS API Key/安全密钥，绝不放服务端 Key）。详见 [实现说明 §10](docs/implementation-notes.md)。
-2. **MVP 内存状态**：单 Worker、内存 `InMemoryStore`/线程池；重启丢任务/区域/结果/事件；无任务历史 `/history` 持久化、无多租户/RBAC。
+2. **MVP 内存状态**：单 Worker、内存 `InMemoryStore`/线程池；重启丢任务/区域/结果/事件/**对话会话草稿**；`/agent/parse` 会话草稿按 `sessionId` 仅存进程内，多实例不共享；无任务历史 `/history` 持久化、无多租户/RBAC。
 3. **网络距离覆盖未启用**：只提供欧氏距离覆盖；步行路网仅做连通性诊断供环境摘要与披露，不能宣称真实步行时间/可达性。p-median/p-center 未实现。
 4. **需求代理非人口**：均匀网格或住宅小区等 POI 密度代理，不是人口/真实需求；UI/结果/图层处处标注；不使用“真实人口覆盖率”表述。
 5. **数据不完整披露**：高德分页上限可能截断（真实实测需求锚点 100/599，DEGRADED 警告）；OSM PBF 为本地快照（桥梁/隧道标签按 way 计数，缺失不等于现实无桥）；时效性未验证；少数环境 POI 可能因分页上限缺失。
 6. **MOCK 非现实**：仅用于演示流程与可复现测试；不能用于任何现实决策。
-7. **LLM 解析歧义**：在线评估 80% 三字段精确一致（相对规则期望）；差异多为自然语言歧义；所有 LLM 值均被参数 Spec 与业务约束二次校验，且 LLM 从不生成覆盖率/距离/评分/优化解数字；解释润色仅接受证据中存在的数字。
-8. **澄清恢复方式**：同一 taskId 重新入队重跑，不是 LangGraph interrupt/checkpoint 就地恢复（MVP 允许边界，已披露）。
+7. **LLM 解析歧义**：最新在线评估 46/55（83.6%）三字段精确一致（相对规则期望；较上轮 44/55 改善，A07/A19 已对齐）；剩余差异多为不支持行业句中也抽出数字/行业归类歧义；所有 LLM 值均被参数 Spec 与业务约束二次校验，且 LLM 从不生成覆盖率/距离/评分/优化解数字；解释润色仅接受证据中存在的数字。新 `regionIntent` 不在旧 55 条统计范围内，另由 `test_agent_parse.py` 与浏览器对话 E2E 验证。
+8. **澄清恢复方式**：任务级澄清仍是同一 taskId 重新入队重跑，不是 LangGraph interrupt/checkpoint 就地恢复（MVP 允许边界，已披露）。对话主入口的缺参澄清在 `/agent/parse` 阶段以 `needsClarification=true` + 对话内澄清卡完成，此时**尚未创建任务**；只有参数完整且用户确认后才调用 `/analyses`。`newFacilityCount=0` 仅现状覆盖是显式合法值（`min=0`），任务完成但优化状态为 `SKIPPED_COVERAGE_ONLY`，不提供候选推荐；旧的任务级 `WAITING_CLARIFICATION` 仍由 API/旧路径及执行器节点支持。
 9. **未实现/后续**：人口栅格、建筑/用地/规划/产权数据、多行业策略（仅 PHARMACY，新增需新策略与配置）、生产级持久化/认证/多实例、前端组件级单测与移动真机 E2E、Nginx 生产反代实测。
 10. **测试依赖告警**：pytest 的 539 条 warnings 来自第三方库 DeprecationWarning；非失败。默认跳过的 1 项本地 PBF 集成测试需 `RUN_OSM_INTEGRATION=1` 单独运行（本次已单独通过并在 REAL 任务中使用）。
 

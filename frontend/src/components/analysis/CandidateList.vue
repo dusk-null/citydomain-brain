@@ -10,6 +10,12 @@ const mapStore = useMapStore()
 const payload = computed(() => taskStore.candidates)
 const items = computed(() => payload.value?.items ?? [])
 const isOptimized = computed(() => payload.value?.optimizationStatus === 'OPTIMAL' || payload.value?.optimizationStatus === 'FEASIBLE')
+const isCoverageOnly = computed(
+  () =>
+    payload.value?.selectionMethod === 'NONE_COVERAGE_ONLY' ||
+    payload.value?.optimizationStatus === 'SKIPPED_COVERAGE_ONLY' ||
+    (payload.value as { coverageOnly?: boolean } | null)?.coverageOnly === true,
+)
 
 function select(candidateId: string) {
   mapStore.selectCandidate(candidateId)
@@ -19,13 +25,19 @@ function select(candidateId: string) {
 
 <template>
   <div v-if="payload" class="candidate-list-wrap">
-    <div class="sel-banner" :class="isOptimized ? 'sel-ok' : 'sel-warn'">
-      <template v-if="isOptimized">
+    <div class="sel-banner" :class="isCoverageOnly ? 'sel-neutral' : isOptimized ? 'sel-ok' : 'sel-warn'">
+      <template v-if="isCoverageOnly">
+        <b>仅分析现状覆盖（未启用选址优化）</b>
+        <div>
+          本次 newFacilityCount=0：不生成候选点、不启用单点评分与 MCLP 组合优化，因此没有推荐候选。若要推荐新增药店，请把新增数量改为 1–12 家并重新确认分析。
+        </div>
+      </template>
+      <template v-else-if="isOptimized">
         <b>选择方法：MCLP 组合优化（{{ payload.selectionMethod }}）</b>
         <div>
           状态 <span class="mono">{{ payload.optimizationStatus }}</span> · 请求新增 {{ payload.requestedFacilityCount }} 家，实际选中
-          {{ payload.selectedCandidateIds.length }} 个；目标值 {{ payload.optimizationSummary.objectiveValue }}（新增覆盖代理需求权重）。
-          {{ payload.optimizationSummary.message }}
+          {{ payload.selectedCandidateIds.length }} 个；目标值 {{ payload.optimizationSummary?.objectiveValue }}（新增覆盖代理需求权重）。
+          {{ payload.optimizationSummary?.message }}
         </div>
       </template>
       <template v-else>
@@ -35,8 +47,14 @@ function select(candidateId: string) {
     </div>
 
     <div v-if="!items.length" class="empty-state">
-      <strong>没有满足硬约束的候选点</strong>
-      <span>区域可能已被现有服务完全覆盖，或未覆盖区被水体/最小间距等约束排除。组合优化状态：{{ payload.optimizationStatus }}。</span>
+      <template v-if="isCoverageOnly">
+        <strong>仅分析现状，未生成候选点</strong>
+        <span>本次只评估现有药店的面积覆盖与需求代理基线；不提供候选点或选址建议。修改新增数量后重新分析即可获得推荐。</span>
+      </template>
+      <template v-else>
+        <strong>没有满足硬约束的候选点</strong>
+        <span>区域可能已被现有服务完全覆盖，或未覆盖区被水体/最小间距等约束排除。组合优化状态：{{ payload.optimizationStatus }}。</span>
+      </template>
     </div>
 
     <div v-else class="candidate-list scroll-thin">
@@ -64,7 +82,7 @@ function select(candidateId: string) {
         </span>
       </button>
     </div>
-    <p class="list-note">
+    <p v-if="!isCoverageOnly" class="list-note">
       单点评分与组合优化是两套口径：左上角序号为单点评分名次；绿色「MCLP 选中」才来自 CP-SAT 组合优化。<b>未入选不代表位置差，入选也不代表可建设。</b>
     </p>
   </div>
@@ -98,6 +116,11 @@ function select(candidateId: string) {
   background: var(--warning-soft);
   border-color: #fde68a;
   color: #78350f;
+}
+.sel-neutral {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
 }
 .candidate-list {
   display: flex;

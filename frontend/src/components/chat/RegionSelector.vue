@@ -5,6 +5,7 @@ import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { formatAreaSquareMeters, formatCoordinate, regionTypeText } from '@/utils/format'
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const emit = defineEmits<{ (e: 'focus-map'): void }>()
 
 const regionStore = useRegionStore()
@@ -29,7 +30,7 @@ const error = computed(() => regionStore.error)
 watch(
   () => regionStore.current?.regionId,
   (id) => {
-    if (id) expanded.value = false
+    if (id && !props.embedded) expanded.value = false
   },
 )
 
@@ -65,15 +66,16 @@ function startDrawing(mode: 'rectangle' | 'polygon') {
 </script>
 
 <template>
-  <section class="card region-selector">
-    <header class="region-header">
+  <section class="card region-selector" :class="{ embedded: props.embedded }">
+    <header v-if="!props.embedded" class="region-header">
       <div class="section-title"><span class="step">1</span> 分析区域</div>
       <button class="link-btn small" type="button" @click="expanded = !expanded">
         {{ expanded ? '收起' : current ? '更换区域' : '展开' }}
       </button>
     </header>
+    <div v-if="props.embedded" class="embedded-label">区域来源（行政区 / 地址+半径 / 地图绘制）</div>
 
-    <div v-if="!expanded && current" class="region-summary">
+    <div v-if="!props.embedded && !expanded && current" class="region-summary">
       <div class="region-name-row">
         <span class="region-name">{{ current.name || current.formattedAddress || '当前分析区域' }}</span>
         <span class="badge badge-blue">{{ regionTypeText(current.regionType) }}</span>
@@ -161,8 +163,9 @@ function startDrawing(mode: 'rectangle' | 'polygon') {
         </div>
         <button v-if="mapStore.drawMode !== 'browse'" class="btn btn-sm btn-block" type="button" @click="mapStore.setDrawMode('browse')">取消绘制</button>
         <p class="field-hint">
-          在中间地图上绘制：<b>矩形</b>按住拖拽释放即可；<b>多边形</b>逐点单击，至少 3 个点后点击地图工具栏的「完成绘制」（或按 Enter），Esc 取消。
-          内置矢量地图使用 WGS84 坐标；提交时显式传 <span class="mono">coordinateSystem: "WGS84"</span>，矩形由后端标准化为闭合 Polygon。
+          在中间地图上绘制：<b>矩形</b>按住拖拽释放；<b>多边形</b>逐点单击、双击结束（至少 3 个点）；Esc / 取消绘制可中止。
+          高德底图下 MouseTool 输出 GCJ-02，前端以 <span class="mono">coordinateSystem: "GCJ02"</span> 提交后端专用纠偏；
+          内置矢量地图下以 <span class="mono">coordinateSystem: "WGS84"</span> 提交；矩形由后端标准化为闭合 Polygon。绘制完成后区域会自动同步到对话并等待确认。
         </p>
       </div>
 
@@ -187,6 +190,19 @@ function startDrawing(mode: 'rectangle' | 'polygon') {
 .region-selector {
   padding: 12px;
   flex: none;
+}
+.region-selector.embedded {
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  border-radius: 0;
+}
+.embedded-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #64748b;
+  margin-bottom: 6px;
 }
 .region-header {
   display: flex;

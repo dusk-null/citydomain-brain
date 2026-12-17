@@ -53,7 +53,7 @@ function statusText(status: string): string {
 
     <div v-if="!hasAny" class="empty-state">
       <strong>没有可用的 What-if 方案结果</strong>
-      <span>本次任务未生成候选点，无法对不同新增数量方案做组合优化比较。</span>
+      <span>本次任务未生成候选点或未启用组合优化（例如仅分析现状 newFacilityCount=0），无法对不同新增数量方案做组合优化比较。</span>
     </div>
 
     <div v-else class="scenario-list">

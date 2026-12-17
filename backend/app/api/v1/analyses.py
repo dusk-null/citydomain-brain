@@ -21,6 +21,7 @@ def create_analysis(req: AnalysisCreateRequest, request: Request) -> dict:
         application_type=req.application_type,
         user_prompt=req.user_prompt,
         analysis_config=analysis_config,
+        parsed_parameters=req.parsed_parameters,
         data_mode=req.data_mode,
     )
     return ok(

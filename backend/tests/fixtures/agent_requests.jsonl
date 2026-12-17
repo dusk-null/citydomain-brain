@@ -16,7 +16,7 @@
 {"id":"A16","category":"缺少设施数量","prompt":"南山区药店够不够？帮我分析一下","expected":{"applicationType":"PHARMACY","newFacilityCount":null,"serviceThresholdMeters":null}}
 {"id":"A17","category":"缺少设施数量","prompt":"分析南山区药店覆盖，服务半径800米","expected":{"applicationType":"PHARMACY","newFacilityCount":null,"serviceThresholdMeters":800.0}}
 {"id":"A18","category":"缺少设施数量","prompt":"请评估这个区域药房的布局是否合理，服务范围1公里","expected":{"applicationType":"PHARMACY","newFacilityCount":null,"serviceThresholdMeters":1000.0}}
-{"id":"A19","category":"缺少设施数量","prompt":"分析药店覆盖并新增3个","expected":{"applicationType":"PHARMACY","newFacilityCount":null,"serviceThresholdMeters":null}}
+{"id":"A19","category":"参数边界","prompt":"分析药店覆盖并新增3个","expected":{"applicationType":"PHARMACY","newFacilityCount":3,"serviceThresholdMeters":null}}
 {"id":"A20","category":"参数边界","prompt":"帮我新增不超过3家药店","expected":{"applicationType":"PHARMACY","newFacilityCount":3,"serviceThresholdMeters":null}}
 {"id":"A21","category":"模糊阈值","prompt":"分析药店覆盖，推荐2家药店，服务半径适中","expected":{"applicationType":"PHARMACY","newFacilityCount":2,"serviceThresholdMeters":null}}
 {"id":"A22","category":"模糊阈值","prompt":"分析药店覆盖，推荐2家药店，服务半径尽量大","expected":{"applicationType":"PHARMACY","newFacilityCount":2,"serviceThresholdMeters":null}}

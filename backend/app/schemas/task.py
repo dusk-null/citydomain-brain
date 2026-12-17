@@ -28,6 +28,8 @@ class AnalysisCreateRequest(BaseModel):
     application_type: str = Field("PHARMACY", alias="applicationType", max_length=64)
     user_prompt: str = Field("", alias="userPrompt", max_length=4000)
     analysis_config: dict[str, ParameterInput] = Field(default_factory=dict, alias="analysisConfig")
+    # /agent/parse 已解析、用户确认后携带的 LLM_PARSED 参数（纯值）；与 analysisConfig（USER_EXPLICIT）分开保留来源
+    parsed_parameters: dict[str, Any] = Field(default_factory=dict, alias="parsedParameters")
     data_mode: Literal["REAL", "MOCK", "AUTO"] | None = Field(None, alias="dataMode")
 
 

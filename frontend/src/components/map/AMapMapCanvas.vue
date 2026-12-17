@@ -808,7 +808,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 9.5 12 5l8 3.5L28 5v17.5L20 27l-8-3.5L4 27V9.5ZM12 5v18.5M20 8.5V27" /></svg>
         </div>
         <strong>选择或绘制一个分析区域</strong>
-        <p>在左侧输入行政区、地址 + 半径，或使用左上角矩形 / 多边形工具在高德底图上绘制。</p>
+        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具绘制，或打开「精确设置」选择行政区 / 地址 + 半径。</p>
         <ul>
           <li>高德 JS API 2.0 底图使用 GCJ-02；业务图层从内部 WGS84 专用纠偏后叠加显示</li>
           <li>绘制区域以 GCJ-02 提交，由后端再次执行专用偏移转换，不做 to_crs 代替</li>
@@ -1056,7 +1056,7 @@ onBeforeUnmount(() => {
 /* 底栏：左侧留出高德 Logo 区域 */
 .map-status {
   position: absolute;
-  left: 128px;
+  left: 168px;
   right: 0;
   bottom: 0;
   height: 28px;

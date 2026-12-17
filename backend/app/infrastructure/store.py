@@ -26,6 +26,7 @@ class InMemoryStore:
         self._candidates: dict[str, dict[str, Any]] = {}
         self._layers: dict[str, dict[str, dict[str, Any]]] = {}
         self._input_configs: dict[str, dict[str, Any]] = {}
+        self._parsed_configs: dict[str, dict[str, Any]] = {}
         self.cancel_flags: set[str] = set()
 
     # ---------------------------------------------------------------- regions
@@ -39,13 +40,19 @@ class InMemoryStore:
             return region.model_copy(deep=True) if region is not None else None
 
     # ------------------------------------------------------------------ tasks
-    def create_task(self, task: TaskRecord, explicit_config: dict[str, Any]) -> None:
+    def create_task(
+        self,
+        task: TaskRecord,
+        explicit_config: dict[str, Any],
+        parsed_config: dict[str, Any] | None = None,
+    ) -> None:
         with self.lock:
             if task.taskId in self._tasks:
                 raise ValueError(f"task already exists: {task.taskId}")
             self._tasks[task.taskId] = task.model_copy(deep=True)
             self._events[task.taskId] = []
             self._input_configs[task.taskId] = copy.deepcopy(explicit_config)
+            self._parsed_configs[task.taskId] = copy.deepcopy(parsed_config or {})
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         with self.lock:
@@ -59,6 +66,10 @@ class InMemoryStore:
     def set_explicit_config(self, task_id: str, config: dict[str, Any]) -> None:
         with self.lock:
             self._input_configs[task_id] = copy.deepcopy(config)
+
+    def get_parsed_config(self, task_id: str) -> dict[str, Any]:
+        with self.lock:
+            return copy.deepcopy(self._parsed_configs.get(task_id, {}))
 
     def update_task(self, task_id: str, mutator: Callable[[TaskRecord], None]) -> TaskRecord:
         with self.lock:

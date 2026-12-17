@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 export type ChatRole = 'user' | 'assistant' | 'system'
-export type ChatKind = 'normal' | 'info' | 'error' | 'result'
+export type ChatKind = 'normal' | 'info' | 'error' | 'result' | 'region' | 'clarification'
 
 export interface ChatMessage {
   id: string
@@ -13,7 +13,7 @@ export interface ChatMessage {
 }
 
 const WELCOME =
-  '你好，我是城域智脑 CityDomain Brain。\n我会先解析分析区域，再理解你的需求并抽取参数；覆盖面积、候选点评分和组合优化全部由后端确定性 GIS 与 CP-SAT 计算，我只负责理解和解释。\n\n请先在左侧选择或绘制一个区域，然后用自然语言告诉我：要分析什么、希望新增几家药店、服务半径是多少。'
+  '你好，我是城域智脑 CityDomain Brain。\n直接告诉我：分析哪个区域、想看药店覆盖还是推荐选址、推荐几家、服务半径是多少。例如：“分析南山区药店覆盖，推荐 3 家，服务半径 800 米”或“在深圳大学附近 3 公里内分析药店覆盖”。\n\n我会先从对话中解析区域并在地图上定位、回显参数；你可以补充或修改，点击「开始分析」或回复“开始分析”确认后才会创建任务。覆盖、候选评分与优化全部由后端确定性 GIS / CP-SAT 计算，我只负责理解与解释。'
 
 function nowIso(): string {
   return new Date().toISOString()

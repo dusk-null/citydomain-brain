@@ -41,6 +41,7 @@ class TaskService:
         user_prompt: str,
         analysis_config: dict[str, Any],
         data_mode: str | None,
+        parsed_parameters: dict[str, Any] | None = None,
     ) -> TaskRecord:
         region = self.store.get_region(region_id)
         if region is None:
@@ -58,6 +59,18 @@ class TaskService:
                 "ANALYSIS_CONFIG_INVALID",
                 "analysisConfig 存在非法参数：" + "；".join(f"{k}: {v}" for k, v in errors.items()),
                 {"errors": errors},
+                status_code=422,
+            )
+        # 由 /agent/parse 解析并在对话中确认过的 LLM_PARSED 参数（纯值）。
+        # 只接受已知参数名；值的合法性交给 resolve_parameters（非法解析值 → NEEDS_CONFIRMATION 澄清，不会被静默覆盖）。
+        parsed: dict[str, Any] = {name: value for name, value in (parsed_parameters or {}).items() if value is not None}
+        known_names = {spec.name for spec in strategy.parameter_specs()}
+        unknown = sorted(set(parsed) - known_names)
+        if unknown:
+            raise AppError(
+                "ANALYSIS_CONFIG_INVALID",
+                "parsedParameters 含未知参数：" + "、".join(unknown),
+                {"errors": {name: "未知参数" for name in unknown}},
                 status_code=422,
             )
         mode_raw = (data_mode or self.settings.data_mode or "REAL").strip().upper()
@@ -78,7 +91,7 @@ class TaskService:
             requestedDataMode=mode,
             currentStage="QUEUED",
         )
-        self.store.create_task(task, explicit)
+        self.store.create_task(task, explicit, parsed)
         if self.executor is not None:
             self.executor.submit(task_id)
         # 返回创建时的 QUEUED 快照（后台线程可能已迅速进入 RUNNING，但 POST 契约示例为 QUEUED）

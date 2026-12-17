@@ -11,10 +11,10 @@
       "valueType": "int",
       "required": true,
       "default": null,
-      "minimum": 1,
+      "minimum": 0,
       "maximum": 12,
-      "unit": "个",
-      "description": "建议新增的药店数量（无安全默认值，缺少时必须澄清）"
+      "unit": "家",
+      "description": "建议新增的药店数量；0 表示只分析现状覆盖、不推荐新增设施（无安全默认值，缺少时必须澄清）"
     },
     {
       "name": "serviceThresholdMeters",

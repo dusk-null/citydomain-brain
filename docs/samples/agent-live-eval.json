@@ -1,20 +1,20 @@
 {
-  "evaluatedAt": "2026-12-17T04:38:51Z",
+  "evaluatedAt": "2026-12-17T10:25:14Z",
   "model": "deepseek-chat",
-  "elapsedSeconds": 27.68,
+  "elapsedSeconds": 41.56,
   "counts": {
     "total": 55,
     "typeOk": 54,
-    "countOk": 47,
-    "thresholdOk": 53,
-    "allOk": 44,
+    "countOk": 48,
+    "thresholdOk": 54,
+    "allOk": 46,
     "errors": 0
   },
   "accuracy": {
     "applicationType": 0.9818,
-    "newFacilityCount": 0.8545,
-    "serviceThresholdMeters": 0.9636,
-    "allFields": 0.8
+    "newFacilityCount": 0.8727,
+    "serviceThresholdMeters": 0.9818,
+    "allFields": 0.8364
   },
   "note": "在线评估仅用于模型解析回归；离线自动化测试使用确定性规则解析，不依赖网络。LLM 解析值一律经后端 ParameterSpec 二次校验。",
   "rows": [
@@ -150,12 +150,12 @@
       "got": {
         "applicationType": "PHARMACY",
         "newFacilityCount": 2,
-        "serviceThresholdMeters": 2000.0
+        "serviceThresholdMeters": null
       },
       "typeOk": true,
       "countOk": true,
-      "thresholdOk": false,
-      "allOk": false,
+      "thresholdOk": true,
+      "allOk": true,
       "warning": null
     },
     {
@@ -380,11 +380,11 @@
     },
     {
       "id": "A19",
-      "category": "缺少设施数量",
+      "category": "参数边界",
       "source": "LLM",
       "expected": {
         "applicationType": "PHARMACY",
-        "newFacilityCount": null,
+        "newFacilityCount": 3,
         "serviceThresholdMeters": null
       },
       "got": {
@@ -393,9 +393,9 @@
         "serviceThresholdMeters": null
       },
       "typeOk": true,
-      "countOk": false,
+      "countOk": true,
       "thresholdOk": true,
-      "allOk": false,
+      "allOk": true,
       "warning": null
     },
     {

@@ -9,6 +9,12 @@ const props = defineProps<{ result: AnalysisResult }>()
 const coverage = computed(() => props.result.metrics.coverage)
 const demand = computed(() => props.result.metrics.demandProxy)
 const optimization = computed(() => props.result.optimization)
+const isCoverageOnly = computed(
+  () =>
+    props.result.optimization?.status === 'SKIPPED_COVERAGE_ONLY' ||
+    props.result.optimization?.selectionMethod === 'NONE_COVERAGE_ONLY' ||
+    props.result.parameters.newFacilityCount?.effectiveValue === 0,
+)
 const selectedCount = computed(() => props.result.selectedCandidateIds?.length ?? 0)
 const k = computed(() => Number(props.result.parameters.newFacilityCount?.effectiveValue ?? optimization.value.k ?? 0))
 const afterRatio = computed(() => {
@@ -42,7 +48,9 @@ const modeBanner = computed(() => {
     text: `请求与生效数据模式均为 REAL；真实数据获取失败时任务会明确失败，不会静默改用模拟数据。`,
   }
 })
-const scoreLabel = computed(() => (optimization.value.hasSolution ? '选中候选点' : '未得到可行解'))
+const scoreLabel = computed(() =>
+  isCoverageOnly.value ? '仅分析现状，未启用选址优化' : optimization.value.hasSolution ? '选中候选点' : '未得到可行解',
+)
 </script>
 
 <template>
@@ -75,18 +83,25 @@ const scoreLabel = computed(() => (optimization.value.hasSolution ? '选中候�
         <div class="metric-value">{{ formatPercent(demand.baselineCoverageRatio) }}</div>
         <div class="metric-sub">代理估计，非真实人口口径</div>
       </div>
-      <div class="metric-card" :class="optimization.hasSolution ? 'metric-green' : 'metric-red'">
-        <div class="metric-label">MCLP 组合优化推荐</div>
-        <div class="metric-value">
-          {{ selectedCount }} <small>/ {{ k }} 家</small>
-        </div>
-        <div class="metric-sub">{{ scoreLabel }} · 状态 {{ optimization.status }}</div>
+      <div class="metric-card" :class="isCoverageOnly ? 'metric-blue' : optimization.hasSolution ? 'metric-green' : 'metric-red'">
+        <div class="metric-label">{{ isCoverageOnly ? '选址优化' : 'MCLP 组合优化推荐' }}</div>
+        <template v-if="isCoverageOnly">
+          <div class="metric-value"><small>未启用</small></div>
+          <div class="metric-sub">仅分析现状（newFacilityCount=0），未生成候选点、未运行组合优化</div>
+        </template>
+        <template v-else>
+          <div class="metric-value">
+            {{ selectedCount }} <small>/ {{ k }} 家</small>
+          </div>
+          <div class="metric-sub">{{ scoreLabel }} · 状态 {{ optimization.status }}</div>
+        </template>
       </div>
       <div class="metric-card metric-green">
         <div class="metric-label">新增后需求代理覆盖率（模型）</div>
         <div class="metric-value">{{ afterRatio === null ? '—' : formatPercent(afterRatio) }}</div>
         <div class="metric-sub">
-          <template v-if="improvementPoints !== null">较基线 {{ improvementPoints >= 0 ? '+' : '' }}{{ improvementPoints.toFixed(1) }} 个百分点（假设情景）</template>
+          <template v-if="isCoverageOnly">仅分析现状，未生成新增设施情景</template>
+          <template v-else-if="improvementPoints !== null">较基线 {{ improvementPoints >= 0 ? '+' : '' }}{{ improvementPoints.toFixed(1) }} 个百分点（假设情景）</template>
           <template v-else>组合优化未得到可行解，不能推算提升</template>
         </div>
       </div>
@@ -165,6 +180,10 @@ const scoreLabel = computed(() => (optimization.value.hasSolution ? '选中候�
 .metric-purple {
   border-left-color: #a78bfa;
   background: #fbfaff;
+}
+.metric-blue {
+  border-left-color: #60a5fa;
+  background: #f8fbff;
 }
 .metric-green {
   border-left-color: #34d399;

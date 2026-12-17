@@ -849,7 +849,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 9.5 12 5l8 3.5L28 5v17.5L20 27l-8-3.5L4 27V9.5ZM12 5v18.5M20 8.5V27" /></svg>
         </div>
         <strong>选择或绘制一个分析区域</strong>
-        <p>在左侧输入行政区、地址 + 半径，或使用左上角矩形 / 多边形工具在地图上绘制。</p>
+        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具绘制，或打开「精确设置」选择行政区 / 地址 + 半径。</p>
         <ul>
           <li>区域统一标准化为 WGS84 的 Polygon / MultiPolygon</li>
           <li>高德 GCJ-02 数据经专用偏移纠偏，不使用 to_crs 代替</li>

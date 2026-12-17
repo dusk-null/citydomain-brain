@@ -45,6 +45,7 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     uncovered_km2 = coverage.get("uncoveredAreaSquareMeters", 0.0) / 1_000_000.0
     facility_count = coverage.get("facilityCount", 0)
     k = params.get("newFacilityCount", {}).get("effectiveValue")
+    coverage_only = bool(evidence.get("coverageOnly")) or k == 0
     baseline_ratio = demand.get("baselineCoverageRatio", 0.0)
     total_weight = demand.get("totalDemandWeight", 0.0)
     opt_status = optimization.get("status", "UNKNOWN")
@@ -74,7 +75,9 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
         f"（覆盖 {covered_km2:.2f} km²，未覆盖 {uncovered_km2:.2f} km²）。"
     )
     summary_parts.append(f"需求代理覆盖基线为 {_pct(baseline_ratio)}（{demand.get('basisLabel', '代理需求网格')}，非真实人口口径）。")
-    if has_solution:
+    if coverage_only:
+        summary_parts.append("本次仅分析现状覆盖（newFacilityCount=0），未启用候选点生成、单点评分与 MCLP 组合优化，不提供选址推荐。")
+    elif has_solution:
         summary_parts.append(
             f"在新增不超过 {k} 家药店的预算下，MCLP 组合优化状态 {opt_status}，从候选点中选出 {selected_count} 个："
             f"{'、'.join(selected_ids) if selected_ids else '无'}；预计新增覆盖代理需求权重 {objective:.2f}，"
@@ -131,30 +134,42 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
         "需求为代理估计，不是真实人口数据。"
     )
     scoring = evidence.get("scoring", {})
-    if scoring:
-        candidate_section.append(
-            f"单点评分：权重版本 {scoring.get('version', '')}；原始权重 {scoring.get('weightsOriginal', {})}；"
-            f"实际应用权重 {scoring.get('weightsApplied', {})}；不可用维度 {scoring.get('unavailableDimensions', []) or '无'}。"
-            "单点评分只评价候选点自身，不等于组合最优。"
-        )
     top_candidates = evidence.get("topCandidates", []) or []
-    if top_candidates:
-        candidate_section.append("单点评分前几名：" + "；".join(f"第{c.get('rank')}名 {c.get('candidateId')}（评分 {c.get('score')}）" for c in top_candidates) + "。")
-    if has_solution:
+    if coverage_only:
         candidate_section.append(
-            f"MCLP 组合优化（设施预算 k={k}）：状态 {opt_status}，目标值 {optimization.get('objectiveValue')} （新增覆盖的代理需求权重），选中候选点：{'、'.join(selected_ids) or '无'}。"
+            "仅分析现状（newFacilityCount=0）：本次未生成候选点，未启用单点评分与 MCLP 组合优化，不提供候选点或选址建议。"
+            "如需选址推荐，请将新增设施数量调整为 1–12 家后重新分析。"
         )
-        candidate_section.append("组合优化目标：最大化尚未被既有药店覆盖的代理需求权重；约束：最多选择 k 个候选点，需求点仅在被至少一个选中候选点覆盖时计入。")
     else:
-        candidate_section.append(
-            f"组合优化状态：{opt_status}（未获得可行解）。候选列表仅为单点评分排序：{'、'.join(c.get('candidateId') for c in top_candidates[:5])}，不得称为组合最优或直接作为推荐方案。"
-        )
-    for c in top_candidates[:5]:
-        candidate_section.append(f"{c.get('candidateId')}：评分 {c.get('score')}；若单独新增可新增覆盖代理需求权重 {c.get('estimatedNewDemandWeight')}。理由：{'；'.join(c.get('reasons', [])[:3])}。")
+        if scoring:
+            candidate_section.append(
+                f"单点评分：权重版本 {scoring.get('version', '')}；原始权重 {scoring.get('weightsOriginal', {})}；"
+                f"实际应用权重 {scoring.get('weightsApplied', {})}；不可用维度 {scoring.get('unavailableDimensions', []) or '无'}。"
+                "单点评分只评价候选点自身，不等于组合最优。"
+            )
+        if top_candidates:
+            candidate_section.append("单点评分前几名：" + "；".join(f"第{c.get('rank')}名 {c.get('candidateId')}（评分 {c.get('score')}）" for c in top_candidates) + "。")
+        if has_solution:
+            candidate_section.append(
+                f"MCLP 组合优化（设施预算 k={k}）：状态 {opt_status}，目标值 {optimization.get('objectiveValue')} （新增覆盖的代理需求权重），选中候选点：{'、'.join(selected_ids) or '无'}。"
+            )
+            candidate_section.append("组合优化目标：最大化尚未被既有药店覆盖的代理需求权重；约束：最多选择 k 个候选点，需求点仅在被至少一个选中候选点覆盖时计入。")
+        else:
+            candidate_section.append(
+                f"组合优化状态：{opt_status}（未获得可行解）。候选列表仅为单点评分排序：{'、'.join(c.get('candidateId') for c in top_candidates[:5])}，不得称为组合最优或直接作为推荐方案。"
+            )
+        for c in top_candidates[:5]:
+            reasons = "；".join(c.get("reasons", [])[:3])
+            candidate_section.append(
+                f"{c.get('candidateId')}：评分 {c.get('score')}；"
+                f"若单独新增可新增覆盖代理需求权重 {c.get('estimatedNewDemandWeight')}。理由：{reasons}。"
+            )
     sections.append({"heading": "三、候选点与选址建议（单点评分 vs 组合优化）", "paragraphs": candidate_section})
 
     whatif_section: list[str] = []
-    if what_if:
+    if coverage_only:
+        whatif_section.append("本次仅分析现状（newFacilityCount=0），未启用候选点、单点评分与组合优化，因此不生成 What-if 方案比较。")
+    elif what_if:
         whatif_section.append("同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数口径下，不同新增设施数量的 MCLP 模拟结果如下（仅比较代理需求覆盖权重，不代表真实人口或未来收益）：")
         for s in what_if:
             if s.get("hasSolution"):

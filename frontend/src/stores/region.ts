@@ -4,7 +4,6 @@ import { computed, ref } from 'vue'
 import { apiErrorMessage } from '@/api/http'
 import { createAddressBuffer, createAdministrative, createDrawing } from '@/api/regions'
 import type { CoordinateSystem, GeoJSONGeometry, RegionRecord } from '@/api/types'
-import { formatAreaSquareMeters, regionTypeText } from '@/utils/format'
 
 import { useChatStore } from './chat'
 
@@ -16,27 +15,13 @@ export const useRegionStore = defineStore('region', () => {
 
   const hasRegion = computed(() => current.value !== null)
 
-  function describeRegion(region: RegionRecord): string {
-    const name = region.name || region.formattedAddress || '当前分析区域'
-    const lines = [
-      `区域已解析：${name}`,
-      `类型：${regionTypeText(region.regionType)} · ${region.geometryType} · 面积约 ${formatAreaSquareMeters(region.areaSquareMeters)}`,
-      `来源：${region.sourceProvider}（源坐标 ${region.sourceCoordinateSystem}）→ 内部统一 ${region.coordinateSystem} / ${region.metricCrs}`,
-      `几何转换：${region.transformationApplied.join('；')}`,
-    ]
-    if (region.repairOperations?.length) lines.push(`几何修复：${region.repairOperations.join('；')}`)
-    if (region.warnings?.length) lines.push(`提示：${region.warnings.join('；')}`)
-    lines.push('接下来请在输入框描述你的分析目标，例如：分析当前药店覆盖情况，并推荐 3 家药店，服务半径 800 米。')
-    return lines.join('\n')
-  }
-
   async function run(action: () => Promise<RegionRecord>): Promise<RegionRecord | null> {
     loading.value = true
     error.value = null
     try {
       const region = await action()
+      // 成功消息由 agentStore / /agent/parse 统一回执并带出区域确认卡；这里只写入区域权威结果
       current.value = region
-      chat.addAssistant(describeRegion(region), 'info')
       return region
     } catch (err) {
       error.value = apiErrorMessage(err)

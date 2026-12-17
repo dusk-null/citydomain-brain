@@ -3,11 +3,13 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ResultPanel from '@/components/analysis/ResultPanel.vue'
+import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
-import PromptInput from '@/components/chat/PromptInput.vue'
-import RegionSelector from '@/components/chat/RegionSelector.vue'
+import ContextStatusBar from '@/components/chat/ContextStatusBar.vue'
+import PreciseSettingsDrawer from '@/components/chat/PreciseSettingsDrawer.vue'
 import TaskProgress from '@/components/chat/TaskProgress.vue'
 import MapCanvas from '@/components/map/MapCanvas.vue'
+import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
@@ -18,6 +20,7 @@ type MobileTab = 'chat' | 'map' | 'analysis'
 const route = useRoute()
 const router = useRouter()
 const chat = useChatStore()
+const agentStore = useAgentStore()
 const mapStore = useMapStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
@@ -104,6 +107,17 @@ watch(
   },
 )
 
+// 精确设置 / 地图绘制产生的手动区域：同步进 Agent 草稿并回执（由 /agent/parse 统一解析+地图定位）
+watch(
+  () => regionStore.current?.regionId,
+  (id) => {
+    const region = regionStore.current
+    if (!id || !region) return
+    if (agentStore.draft?.regionId === region.regionId) return
+    void agentStore.syncCurrentRegion(region)
+  },
+)
+
 onBeforeUnmount(() => {
   taskStore.stopStream()
 })
@@ -124,12 +138,13 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="workspace-grid">
-      <!-- 左栏：对话 / 区域 / 澄清 / 任务过程 -->
-      <aside class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="对话与参数">
-        <RegionSelector @focus-map="mobileTab = 'map'" />
+      <!-- 左栏：Agent 对话主入口（历史消息 / 确认卡 / 澄清卡 / 输入框 / 快捷提示词）+ 可折叠精确设置抽屉 -->
+      <aside class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="Agent 对话与参数">
+        <ContextStatusBar />
         <ChatPanel />
         <TaskProgress />
-        <PromptInput />
+        <ChatComposer />
+        <PreciseSettingsDrawer @focus-map="mobileTab = 'map'" />
       </aside>
 
       <!-- 中栏：地图画布 -->
@@ -167,7 +182,7 @@ onBeforeUnmount(() => {
 .left-pane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding: 10px;
   overflow: hidden;
   background: #f8fafc;

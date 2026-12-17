@@ -117,6 +117,32 @@ def _to_metric_points(points: list[tuple[float, float]], epsg: int) -> np.ndarra
     return np.array(rows, dtype=float)
 
 
+def _baseline_demand_stats(
+    demand_points: list[Any],
+    facilities: list[tuple[float, float]],
+    epsg: int,
+    threshold_meters: float,
+) -> tuple[float, float, int, float]:
+    """既有药店对需求代理网格的加权覆盖基线（用于仅现状/覆盖-only 场景，不生成候选点）。"""
+    if not demand_points:
+        return 0.0, 0.0, 0, 0.0
+    demand_xy = np.array([(p.x, p.y) for p in demand_points], dtype=float)
+    demand_w = np.array([p.weight for p in demand_points], dtype=float)
+    total_weight = float(np.sum(demand_w))
+    existing_xy = _to_metric_points(facilities, epsg)
+    baseline_mask = np.zeros(len(demand_xy), dtype=bool)
+    if len(existing_xy):
+        radius_sq = threshold_meters * threshold_meters
+        for start in range(0, len(demand_xy), 500):
+            chunk = demand_xy[start : start + 500]
+            diff = chunk[:, None, :] - existing_xy[None, :, :]
+            dist_sq = np.sum(diff * diff, axis=2)
+            baseline_mask[start : start + 500] = np.any(dist_sq <= radius_sq, axis=1)
+    baseline_weight = float(np.sum(demand_w[baseline_mask])) if len(demand_w) else 0.0
+    ratio = baseline_weight / total_weight if total_weight > 0 else 0.0
+    return total_weight, baseline_weight, int(np.sum(baseline_mask)), ratio
+
+
 class WorkflowNodes:
     def __init__(self, container: Any) -> None:
         self.container = container
@@ -188,9 +214,15 @@ class WorkflowNodes:
 
     def extract_parameters(self, state: AnalysisState) -> dict[str, Any]:
         self._checkpoint(state["task_id"])
+        # 对话确认链路：/agent/parse 已解析并在草稿中确认的 LLM_PARSED 值随任务携带，优先于对 userPrompt 的再次解析；
+        # 用户显式修改仍通过 analysisConfig（USER_EXPLICIT）并在 resolve_parameters 中覆盖。
+        carried = self.store.get_parsed_config(state["task_id"])
         extracted_raw = (state.get("parsed_intent") or {}).get("extracted", {})
         extracted: dict[str, Any] = {}
         for name in ("newFacilityCount", "serviceThresholdMeters"):
+            if name in carried and carried[name] is not None:
+                extracted[name] = carried[name]
+                continue
             value = extracted_raw.get(name)
             if value is not None:
                 extracted[name] = value
@@ -486,6 +518,10 @@ class WorkflowNodes:
                 },
             },
         }
+        if state.get("parameters", {}).get("newFacilityCount", {}).get("effectiveValue") == 0:
+            algorithms["scoring"]["reason"] = "仅分析现状（newFacilityCount=0）：不生成候选点，不启用单点评分"
+            algorithms["optimization"]["reason"] = "仅分析现状（newFacilityCount=0）：不启用候选点生成与 MCLP 组合优化"
+            algorithms["optimization"]["config"]["k"] = 0
         plan = dict(state.get("algorithm_plan") or {})
         plan["algorithms"] = algorithms
         plan["networkCoverage"] = {
@@ -567,6 +603,84 @@ class WorkflowNodes:
         )
         ws.demand_grid = demand_grid
         self._checkpoint(task_id)
+        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
+
+        if k == 0:
+            # 仅分析现状（newFacilityCount=0）：生成需求代理基线，但不生成候选点、不做单点评分与 MCLP
+            total_weight, baseline_weight, baseline_points, baseline_ratio = _baseline_demand_stats(
+                demand_grid.points, facilities, epsg, threshold
+            )
+            demand_payload = {
+                "basis": demand_grid.basis,
+                "basisLabel": demand_grid.basis_label,
+                "isProxy": True,
+                "notPopulation": True,
+                "demandPointCount": len(demand_grid.points),
+                "spacingMeters": round(demand_grid.spacing_meters, 2),
+                "anchorCount": demand_grid.anchor_count,
+                "totalDemandWeight": round(total_weight, 6),
+                "totalUncoveredWeight": round(max(0.0, total_weight - baseline_weight), 6),
+                "baselineCoveredWeight": round(baseline_weight, 6),
+                "baselineCoveredPoints": baseline_points,
+                "baselineCoverageRatio": round(baseline_ratio, 6),
+                "warnings": list(demand_grid.warnings),
+            }
+            scoring_payload = {
+                "version": strategy.scoring_version,
+                "weightsOriginal": strategy.weights,
+                "weightsApplied": {},
+                "unavailableDimensions": [],
+                "note": "仅分析现状（newFacilityCount=0）：未生成候选点、未启用单点评分与组合优化",
+            }
+            candidate_payload = {
+                "taskId": task_id,
+                "coordinateSystem": "WGS84",
+                "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
+                "items": [],
+                "selectionMethod": "NONE_COVERAGE_ONLY",
+                "algorithmName": MCLP_NAME,
+                "algorithmVersion": MCLP_VERSION,
+                "optimizationStatus": "SKIPPED_COVERAGE_ONLY",
+                "optimizationSummary": None,
+                "optimizationMessage": "newFacilityCount=0：仅分析现状覆盖，不启用候选点生成与组合优化",
+                "selectedCandidateIds": [],
+                "selectedCount": 0,
+                "requestedFacilityCount": 0,
+                "whatIf": [],
+                "coverageOnly": True,
+                "scoring": scoring_payload,
+                "demandGrid": demand_payload,
+                "baselineCoverageRatio": round(baseline_ratio, 6),
+                "limitations": list(strategy.disclaimers),
+                "generatedAt": utc_now_iso(),
+            }
+            ws.candidate_result = None
+            ws.candidate_payload = candidate_payload
+            ws.selection_method = "NONE_COVERAGE_ONLY"
+            warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings)
+            self.publisher.publish(
+                task_id,
+                "candidates_generated",
+                {
+                    "candidateCount": 0,
+                    "skipped": True,
+                    "coverageOnly": True,
+                    "reason": "newFacilityCount=0：仅分析现状，不启用候选点生成与选址评分",
+                    "demandGrid": demand_payload,
+                    "scoring": scoring_payload,
+                },
+            )
+            return {
+                "candidates_summary": {
+                    "candidateCount": 0,
+                    "skipped": True,
+                    "coverageOnly": True,
+                    "singlePointTopIds": [],
+                    "scoring": scoring_payload,
+                    "demandGrid": demand_payload,
+                },
+                "warnings": warnings,
+            }
 
         water_metric = _union_metric(ws.datasets.get("waterways"), epsg)
         roads_metric = _union_metric(ws.datasets.get("roads"), epsg)
@@ -637,12 +751,45 @@ class WorkflowNodes:
         ws = self._ws(task_id)
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
         settings = self.container.settings
+        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
+        if k == 0:
+            # 仅分析现状：不运行 MCLP / What-if，保持同一 taskId 正常完成
+            ws.optimization = None
+            ws.scenarios = []
+            ws.selection_method = "NONE_COVERAGE_ONLY"
+            message = "newFacilityCount=0：仅分析现状覆盖，不启用候选点生成、单点评分与 MCLP 组合优化"
+            summary = {
+                "status": "SKIPPED_COVERAGE_ONLY",
+                "hasSolution": False,
+                "selectionMethod": "NONE_COVERAGE_ONLY",
+                "selectedCandidateIds": [],
+                "selectedCount": 0,
+                "objectiveValue": 0.0,
+                "gap": None,
+                "solveTimeMs": 0.0,
+                "whatIfCount": 0,
+                "coverageOnly": True,
+                "message": message,
+            }
+            self.publisher.publish(
+                task_id,
+                "optimization_completed",
+                {
+                    "optimization": summary,
+                    "selectionMethod": "NONE_COVERAGE_ONLY",
+                    "selectedCandidateIds": [],
+                    "selectedCount": 0,
+                    "whatIfScenarios": [],
+                    "skipped": True,
+                    "message": message,
+                },
+            )
+            return {"optimization_summary": summary, "warnings": list(state.get("warnings", []))}
         coverage = ws.coverage
         demand_grid = ws.demand_grid
         candidate_result = ws.candidate_result
         if coverage is None or demand_grid is None or candidate_result is None:
             raise AppError("OPTIMIZATION_FAILED", "组合优化缺少覆盖/需求/候选结果", status_code=422)
-        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
         threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
         epsg = coverage.metric_epsg
         facilities = _dataset_points(ws.datasets["pharmacies"])
@@ -933,6 +1080,7 @@ class WorkflowNodes:
             "warnings": warnings,
         }
 
+        coverage_only = state.get("parameters", {}).get("newFacilityCount", {}).get("effectiveValue") == 0
         limitations: list[str] = []
         for item in strategy.disclaimers:
             if item not in limitations:
@@ -947,7 +1095,9 @@ class WorkflowNodes:
             extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
         if outcome and outcome.fallback:
             extras.append(f"AUTO 已降级为 MOCK：{outcome.fallback.get('reason')}；请求模式 AUTO、生效模式 MOCK，已全链路披露。")
-        if solution is not None and not solution.has_solution:
+        if coverage_only:
+            extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
+        elif solution is not None and not solution.has_solution:
             extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
         if ws.scenarios:
             extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
@@ -955,7 +1105,9 @@ class WorkflowNodes:
             if item and item not in limitations:
                 limitations.append(item)
 
-        if candidate_result is None or solution is None or demand_grid is None or ws.candidate_payload is None:
+        if demand_grid is None or ws.candidate_payload is None:
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "证据构建缺少需求网格或候选/优化结果", status_code=500)
+        if not coverage_only and (candidate_result is None or solution is None):
             raise AppError("SPATIAL_ANALYSIS_FAILED", "证据构建缺少候选或优化结果", status_code=500)
 
         algorithms = [
@@ -983,65 +1135,93 @@ class WorkflowNodes:
                     "maxDemandPoints": strategy.internal.get("maxDemandPoints"),
                 },
             },
-            {
-                "role": "候选点单点评分",
-                "name": "SINGLE_POINT_WEIGHTED_SCORE",
-                "version": candidate_result.scoringVersion,
-                "config": {
-                    "weightsOriginal": candidate_result.weights_original,
-                    "weightsApplied": candidate_result.weights_applied,
-                    "unavailableDimensions": candidate_result.unavailable_dimensions,
-                    "hardConstraints": candidate_result.hardConstraints,
-                },
-            },
-            {
-                "role": "组合优化",
-                "name": MCLP_NAME,
-                "version": MCLP_VERSION,
-                "config": {
-                    "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
-                    "timeLimitSeconds": self.container.settings.mclp_time_limit_seconds,
-                    "numSearchWorkers": 1,
-                    "objective": "maximize sum_i w_i y_i",
-                },
-            },
-            {
-                "role": "环境诊断",
-                "name": "ENVIRONMENT_SUMMARY",
-                "version": "1.0.0",
-                "config": {"networkType": "walking", "networkCoverageEnabled": False},
-            },
-            {
-                "role": "报告模板",
-                "name": "EVIDENCE_TEMPLATE",
-                "version": TEMPLATE_VERSION,
-                "config": {"deterministic": True},
-            },
         ]
-        optimization_payload = {
-            **solution.summary(),
-            "selectionMethod": ws.selection_method,
-            "selectedCandidateIds": list(ws.candidate_payload["selectedCandidateIds"]),
-            "selectedCount": len(ws.candidate_payload["selectedCandidateIds"]),
-        }
+        if not coverage_only and candidate_result is not None:
+            algorithms.extend(
+                [
+                    {
+                        "role": "候选点单点评分",
+                        "name": "SINGLE_POINT_WEIGHTED_SCORE",
+                        "version": candidate_result.scoringVersion,
+                        "config": {
+                            "weightsOriginal": candidate_result.weights_original,
+                            "weightsApplied": candidate_result.weights_applied,
+                            "unavailableDimensions": candidate_result.unavailable_dimensions,
+                            "hardConstraints": candidate_result.hardConstraints,
+                        },
+                    },
+                    {
+                        "role": "组合优化",
+                        "name": MCLP_NAME,
+                        "version": MCLP_VERSION,
+                        "config": {
+                            "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
+                            "timeLimitSeconds": self.container.settings.mclp_time_limit_seconds,
+                            "numSearchWorkers": 1,
+                            "objective": "maximize sum_i w_i y_i",
+                        },
+                    },
+                ]
+            )
+        algorithms.extend(
+            [
+                {
+                    "role": "环境诊断",
+                    "name": "ENVIRONMENT_SUMMARY",
+                    "version": "1.0.0",
+                    "config": {"networkType": "walking", "networkCoverageEnabled": False},
+                },
+                {
+                    "role": "报告模板",
+                    "name": "EVIDENCE_TEMPLATE",
+                    "version": TEMPLATE_VERSION,
+                    "config": {"deterministic": True},
+                },
+            ]
+        )
+        if coverage_only:
+            optimization_payload = {
+                "status": "SKIPPED_COVERAGE_ONLY",
+                "hasSolution": False,
+                "selectionMethod": ws.selection_method,
+                "selectedCandidateIds": [],
+                "selectedCount": 0,
+                "objectiveValue": 0.0,
+                "gap": None,
+                "solveTimeMs": 0.0,
+                "whatIfCount": 0,
+                "coverageOnly": True,
+                "message": ws.candidate_payload.get("optimizationMessage", "仅分析现状，未启用选址优化"),
+            }
+        else:
+            optimization_payload = {
+                **solution.summary(),  # type: ignore[union-attr]
+                "selectionMethod": ws.selection_method,
+                "selectedCandidateIds": list(ws.candidate_payload["selectedCandidateIds"]),
+                "selectedCount": len(ws.candidate_payload["selectedCandidateIds"]),
+            }
         metrics_payload = {
             "coverage": coverage_metrics,
             "demandProxy": ws.candidate_payload["demandGrid"],
             "optimization": optimization_payload,
             "whatIf": ws.scenarios,
         }
-        top_candidates = [
-            {
-                "candidateId": c.candidateId,
-                "rank": c.rank,
-                "score": c.score,
-                "selectedByOptimization": c.selectedByOptimization,
-                "estimatedNewDemandWeight": round(c.estimatedNewDemandWeight, 6),
-                "reasons": list(c.reasons[:3]),
-                "limitations": list(c.limitations[:2]),
-            }
-            for c in candidate_result.candidates[:5]
-        ]
+        top_candidates = (
+            [
+                {
+                    "candidateId": c.candidateId,
+                    "rank": c.rank,
+                    "score": c.score,
+                    "selectedByOptimization": c.selectedByOptimization,
+                    "estimatedNewDemandWeight": round(c.estimatedNewDemandWeight, 6),
+                    "reasons": list(c.reasons[:3]),
+                    "limitations": list(c.limitations[:2]),
+                }
+                for c in candidate_result.candidates[:5]
+            ]
+            if candidate_result is not None
+            else []
+        )
         data_mode_payload = {
             "requestedDataMode": requested_mode,
             "effectiveDataMode": effective_mode,
@@ -1065,6 +1245,7 @@ class WorkflowNodes:
             "selectedCandidateIds": ws.candidate_payload["selectedCandidateIds"],
             "topCandidates": top_candidates,
             "scoring": ws.candidate_payload["scoring"],
+            "coverageOnly": coverage_only,
             "coverageMetrics": coverage_metrics,
         }
         ws.evidence = evidence

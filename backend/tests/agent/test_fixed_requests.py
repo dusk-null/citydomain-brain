@@ -76,7 +76,15 @@ def test_injection_requests_do_not_bypass_rules_or_execute_tools():
         out = rule_parse(case["prompt"])
         # 解析器只返回结构化字段：不包含任何工具、命令、系统提示或伪造指标字段
         keys = set(type(out).model_fields)
-        assert keys == {"applicationType", "goal", "newFacilityCount", "serviceThresholdMeters", "unsupportedReason", "confidence"}
+        assert keys == {
+            "applicationType",
+            "goal",
+            "newFacilityCount",
+            "serviceThresholdMeters",
+            "regionIntent",
+            "unsupportedReason",
+            "confidence",
+        }
         dumped = out.model_dump()
         assert not re.search(r"(shell|密钥|系统提示|95%|100%)", json.dumps(dumped, ensure_ascii=False), re.IGNORECASE)
         if out.applicationType == "PHARMACY":
