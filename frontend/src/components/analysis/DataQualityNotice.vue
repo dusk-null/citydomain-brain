@@ -94,6 +94,11 @@ function auditStageLabel(entry: TaskAuditEntry): string {
   return AUDIT_STAGE_LABEL[entry.stage] ?? entry.stage ?? entry.kind ?? '审计记录'
 }
 
+function auditRowTitle(entry: TaskAuditEntry): string {
+  if (entry.kind === 'skill_call') return `SkillRegistry · ${entry.skill || '工具'}`
+  return auditStageLabel(entry)
+}
+
 function auditValidationText(entry: TaskAuditEntry): string {
   const value = entry.validation
   if (typeof value === 'string') return value
@@ -262,16 +267,20 @@ function auditTokens(entry: TaskAuditEntry): string {
         </div>
       </template>
       <div v-if="audit" class="audit-summary">
-        任务审计日志 <b>{{ audit.count ?? auditEntries.length }}</b> 条：LLM 原始输出、模型名/温度/Seed/Prompt 版本、Token 用量、校验与回退记录（只读）。
+        任务审计日志 <b>{{ audit.count ?? auditEntries.length }}</b> 条：LLM 原始输出、模型名/温度/Seed/Prompt 版本、Token 用量、SkillRegistry 调用、校验与回退记录（只读）。
       </div>
       <details v-if="auditEntries.length" class="audit-details">
         <summary>查看审计明细（{{ auditEntries.length }} 条）</summary>
         <div v-for="entry in auditEntries" :key="entry.seq" class="audit-row">
           <div class="audit-row-head">
-            <b>#{{ entry.seq }} {{ auditStageLabel(entry) }}</b>
+            <b>#{{ entry.seq }} {{ auditRowTitle(entry) }}</b>
             <span class="badge badge-gray">{{ entry.kind }}</span>
           </div>
-          <div class="audit-meta">
+          <div v-if="entry.kind === 'skill_call'" class="audit-meta">
+            {{ entry.status }} · v{{ entry.skillVersion || '—' }} · {{ entry.attempts ?? 1 }} 次 · {{ Math.round(Number(entry.elapsedMs ?? 0)) }} ms
+            <template v-if="entry.stage"> · {{ entry.stage }}</template>
+          </div>
+          <div v-else class="audit-meta">
             {{ entry.model || '规则/确定性（未调用模型）' }}
             <template v-if="entry.temperature !== null && entry.temperature !== undefined"> · 温度 {{ entry.temperature }}</template>
             <template v-if="entry.seed !== null && entry.seed !== undefined"> · Seed {{ entry.seed }}</template>

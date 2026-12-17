@@ -211,7 +211,7 @@ npm run dev
 | `POST /tasks/{id}/clarifications` | 提交澄清答案 |
 | `POST /tasks/{id}/cancel` | 取消（终态 409 `TASK_NOT_CANCELLABLE`） |
 | `GET /tasks/{id}/result` | 摘要、指标、参数来源、数据模式、质量、算法、限制、报告、证据、**`postValidation`**、**`audit{entries,count}`**（阶段 4） |
-| `GET /tasks/{id}/audit`（阶段 4） | 任务审计日志（只追加）：LLM 原始输出/模型名/温度/seed/Prompt 版本/token 用量/尝试次数/校验与回退结果；含 `llm_parse`、`llm_explanation`、`deterministic_validation` 记录 |
+| `GET /tasks/{id}/audit`（阶段 4/15） | 任务审计日志（只追加）：LLM 原始输出/模型名/温度/seed/Prompt 版本/token 用量/尝试次数/校验与回退结果；含 `llm_parse`、`llm_explanation`、`deterministic_validation`，以及阶段 15 起实际经 Registry 执行的任务节点 `skill_call` 记录（skill/version/status/attempts/elapsedMs/error/stage） |
 | `GET /tasks/{id}/candidates` | 候选点（WGS84 坐标、评分分项、理由、限制、MCLP 选中） |
 | `GET /tasks/{id}/layers` / `layers/{layerId}` | 图层元数据 / 独立 GeoJSON（懒加载，声明坐标语义） |
 

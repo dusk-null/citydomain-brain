@@ -184,6 +184,30 @@ class WorkflowNodes:
                 status_code=422,
             )
 
+    def _audit_skill(self, task_id: str, stage: str, result: Any) -> None:
+        """阶段 15：为任务图中经 SkillRegistry 实际执行的工具追加 task audit `skill_call` 记录。"""
+        self.store.append_audit(
+            task_id,
+            {
+                "stage": stage,
+                "kind": "skill_call",
+                "skill": result.name,
+                "skillVersion": result.version,
+                "status": result.status,
+                "attempts": result.attempts,
+                "elapsedMs": round(float(result.elapsed_ms), 3),
+                "error": result.error,
+                "outputKeys": sorted(result.output.keys()) if isinstance(result.output, dict) else [],
+                "model": None,
+                "temperature": None,
+                "seed": None,
+                "promptVersion": None,
+                "rawOutput": None,
+                "tokenUsage": None,
+                "validation": {"status": result.status, "errors": []},
+            },
+        )
+
     # =========================================================== workflow nodes
     def parse_intent(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
@@ -423,6 +447,7 @@ class WorkflowNodes:
             container=self.container,
             preconditions={},
         )
+        self._audit_skill(task_id, "normalize_spatial_data", skill_result)
         if not skill_result.success or not isinstance(skill_result.output, dict):
             error = skill_result.error or {}
             raise AppError(
@@ -494,6 +519,7 @@ class WorkflowNodes:
             container=self.container,
             preconditions={},
         )
+        self._audit_skill(task_id, "detect_environment", skill_result)
         if not skill_result.success or not isinstance(skill_result.output, dict):
             error = skill_result.error or {}
             raise AppError(
@@ -625,6 +651,7 @@ class WorkflowNodes:
             container=self.container,
             preconditions={},
         )
+        self._audit_skill(task_id, "run_coverage_analysis", skill_result)
         if not skill_result.success or not isinstance(skill_result.output, dict):
             error = skill_result.error or {}
             raise AppError(
@@ -935,6 +962,7 @@ class WorkflowNodes:
                 container=self.container,
                 preconditions={},
             )
+            self._audit_skill(task_id, "run_optimization", skill_result)
             if not skill_result.success or not isinstance(skill_result.output, dict):
                 error = skill_result.error or {}
                 raise AppError(
@@ -1396,6 +1424,7 @@ class WorkflowNodes:
             container=self.container,
             preconditions={},
         )
+        self._audit_skill(task_id, "generate_explanation", skill_result)
         if skill_result.success and isinstance(skill_result.output, dict):
             polished = dict(skill_result.output)
         else:

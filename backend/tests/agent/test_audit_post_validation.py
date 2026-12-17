@@ -138,9 +138,13 @@ def test_task_result_has_audit_log_post_validation_and_audit_endpoint(client):
 
     audit = result["audit"]
     entries = audit["entries"]
-    assert audit["count"] == len(entries) >= 3
+    assert audit["count"] == len(entries) >= 5
     kinds = [entry["kind"] for entry in entries]
-    assert kinds == ["llm_parse", "llm_explanation", "deterministic_validation"]
+    # 阶段 15：任务图 Registry 调用在 LLM 审计之外追加 skill_call（spatial.normalize/environment.detect/
+    # coverage.euclidean/optimization.solve_mclp（主解+What-if 多次）/explanation.compose）
+    assert kinds[0] == "llm_parse"
+    assert kinds[-2:] == ["llm_explanation", "deterministic_validation"]
+    assert all(kind == "skill_call" for kind in kinds[1:-2])
     assert [entry["seq"] for entry in entries] == list(range(1, len(entries) + 1))
 
     parse_entry = entries[0]
@@ -151,12 +155,27 @@ def test_task_result_has_audit_log_post_validation_and_audit_endpoint(client):
     assert parse_entry["source"] == "RULE" and parse_entry["attempts"] == 0 and parse_entry["model"] is None
     assert parse_entry["validation"]["status"] == "NOT_CALLED"
 
-    explanation_entry = entries[1]
+    skill_calls = [entry for entry in entries if entry["kind"] == "skill_call"]
+    assert {entry["skill"] for entry in skill_calls} == {
+        "spatial.normalize",
+        "environment.detect",
+        "coverage.euclidean",
+        "optimization.solve_mclp",
+        "explanation.compose",
+    }
+    for entry in skill_calls:
+        assert entry["status"] == "SUCCESS" and entry["attempts"] >= 1 and entry["elapsedMs"] >= 0
+        assert entry["skillVersion"] == "1.0.0" and isinstance(entry["outputKeys"], list)
+        assert entry["validation"]["status"] == "SUCCESS" and entry["error"] is None
+    assert any(entry["skill"] == "optimization.solve_mclp" for entry in skill_calls)
+    assert next(entry for entry in skill_calls if entry["skill"] == "spatial.normalize")["stage"] == "normalize_spatial_data"
+
+    explanation_entry = next(entry for entry in entries if entry["kind"] == "llm_explanation")
     assert explanation_entry["stage"] == "generate_explanation"
     assert explanation_entry["promptVersion"] == EXPLANATION_PROMPT_VERSION
     assert explanation_entry["validation"] == "TEMPLATE_ONLY" and explanation_entry["attempts"] == 0
 
-    post_entry = entries[2]
+    post_entry = entries[-1]
     assert post_entry["stage"] == "post_validate" and post_entry["promptVersion"] == "post_validate_v1.0.0"
     assert post_entry["validation"]["passed"] is True
 
