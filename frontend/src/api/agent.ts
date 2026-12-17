@@ -149,6 +149,7 @@ export interface AgentChatResponse {
   taskCreated?: AgentTaskCreated | null
   plannedSkills?: string[]
   capabilityPlan?: Record<string, any>
+  budget?: Record<string, any>
   updatedAt?: string
 }
 

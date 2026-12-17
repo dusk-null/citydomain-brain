@@ -20,6 +20,12 @@ class AgentConversationState(TypedDict, total=False):
     base_region_id: str | None
     updated_at: str
 
+    # ---- 失败模式/预算（阶段 6）：全部可 JSON 序列化
+    turn_started_monotonic: float
+    deadline_monotonic: float | None
+    token_usage: dict[str, Any] | None
+    tool_calls_used: int
+
     # ---- 确认 / 任务创建（阶段 2）
     confirmation_requested: bool
     task_prompt: str

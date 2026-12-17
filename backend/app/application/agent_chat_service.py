@@ -21,10 +21,12 @@ import copy
 import json
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
+from app.agent.conversation.budget import AgentBudgetExceeded
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
 from app.domain.events import utc_now_iso
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
@@ -78,6 +80,7 @@ class AgentChatService:
         last_message: str,
         *,
         last_task_id: str | None = None,
+        clarification_rounds: int = 0,
     ) -> None:
         with self._lock:
             previous = self._sessions.get(session_id) or {}
@@ -88,6 +91,7 @@ class AgentChatService:
                 "lastTaskId": last_task_id or previous.get("lastTaskId"),
                 "updatedAt": draft.get("updatedAt") or utc_now_iso(),
                 "turnCount": int(previous.get("turnCount", 0)) + 1,
+                "clarificationRounds": max(0, int(clarification_rounds)),
             }
 
     # ---------------------------------------------------------- turn plumbing
@@ -127,6 +131,9 @@ class AgentChatService:
             else:
                 base_region_id = req.current_region_id or previous_draft.get("regionId")
 
+        started_monotonic = time.monotonic()
+        timeout_seconds = max(0.05, float(getattr(self.container.settings, "agent_turn_timeout_seconds", 60.0)))
+        deadline_monotonic = started_monotonic + timeout_seconds
         initial_state: dict[str, Any] = {
             "session_id": session_id,
             "turn_id": turn_id,
@@ -140,6 +147,11 @@ class AgentChatService:
             "confirmation_requested": confirmation_requested,
             "task_prompt": previous_last_message if confirmation_requested and previous_last_message else (prompt or previous_last_message or "分析当前区域药店覆盖情况"),
             "requested_data_mode": req.data_mode,
+            # 阶段 6：耗时 / Token / 工具调用预算与每轮会话澄清轮次计数
+            "turn_started_monotonic": started_monotonic,
+            "deadline_monotonic": deadline_monotonic,
+            "token_usage": {},
+            "tool_calls_used": 0,
         }
         if confirmation_requested:
             # 已解析草稿直接复用当前 region（不再调用高德/llm）；未解析时沿用上次草稿里的区域意图（可能仍失败并澄清）
@@ -154,6 +166,9 @@ class AgentChatService:
             "prompt": prompt,
             "previous_last_message": previous_last_message,
             "confirmation_requested": confirmation_requested,
+            "previous_clarification_rounds": int(previous.get("clarificationRounds", 0)),
+            "started_monotonic": started_monotonic,
+            "deadline_monotonic": deadline_monotonic,
             "initial_state": initial_state,
         }
 
@@ -175,17 +190,22 @@ class AgentChatService:
                 last_message = previous_last_message
             else:
                 last_message = prompt or previous_last_message or "分析当前区域药店覆盖情况"
+            previous_rounds = int(prepared.get("previous_clarification_rounds") or 0)
+            new_rounds = previous_rounds + 1 if bool(final.get("awaiting_clarification", False)) else 0
             self._save_session(
                 session_id,
                 draft,
                 [str(field.get("parameterName")) for field in clarifications if field.get("parameterName")],
                 last_message,
                 last_task_id=task_created.get("taskId") if task_created else None,
+                clarification_rounds=new_rounds,
             )
         else:
             # 不支持/错误回合不覆盖会话里已有的有效草稿
             final["draft"] = None
         warnings = list(final.get("warnings") or [])
+        settings = self.container.settings
+        started = float(prepared.get("started_monotonic") or time.monotonic())
         data: dict[str, Any] = {
             "sessionId": session_id,
             "turnId": turn_id,
@@ -216,15 +236,131 @@ class AgentChatService:
                 "warnings": warnings,
             },
             "updatedAt": updated_at,
+            "budget": {
+                "elapsedMs": round(max(0.0, time.monotonic() - started) * 1000.0, 1),
+                "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
+                "tokenUsage": dict(final.get("token_usage") or {}),
+                "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
+                "toolCallsUsed": int(final.get("tool_calls_used") or 0),
+                "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
+                "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0)
+                + (1 if bool(final.get("awaiting_clarification", False)) else 0),
+                "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
+            },
         }
         # 用公开 Pydantic schema 再校验一次返回结构（避免状态字段名/枚举序列化漂移）
+        return AgentChatResponse.model_validate(data).model_dump(mode="json")
+
+    # ------------------------------------------------------- failure helpers
+    def _precheck_budget(self, prepared: dict[str, Any]) -> tuple[str, str] | None:
+        """每轮澄清轮次上限：确认动作不受限（用户可手动补齐后确认）；超限显式失败而非无限追问。"""
+        if prepared.get("confirmation_requested"):
+            return None
+        limit = int(getattr(self.container.settings, "agent_max_clarification_rounds", 6))
+        previous_rounds = int(prepared.get("previous_clarification_rounds") or 0)
+        if limit > 0 and previous_rounds >= limit:
+            return (
+                "CLARIFICATION_LIMIT_EXCEEDED",
+                f"澄清轮次已达上限（{limit} 轮），已停止继续自动解析；请手动在确认卡/参数设置中补充后点击开始分析，或新建会话重新描述需求。",
+            )
+        return None
+
+    def _error_response(
+        self,
+        prepared: dict[str, Any],
+        code: str,
+        message: str,
+        *,
+        task_created: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """构造可被 AgentChatResponse 校验的显式失败响应；仅在 task_created 确实存在时接受该任务（不伪造）。"""
+        settings = self.container.settings
+        supported = bool(task_created)
+        events: list[dict[str, Any]] = []
+        if task_created:
+            events.append({"type": "task_created", "data": task_created})
+        events.extend(
+            [
+                {"type": "error_card", "data": {"code": code, "message": message}},
+                {"type": "agent_text", "data": {"text": message}},
+            ]
+        )
+        data: dict[str, Any] = {
+            "sessionId": prepared["session_id"],
+            "turnId": prepared["turn_id"],
+            "reply": message,
+            "supported": supported,
+            "parseSource": "ERROR",
+            "warning": message,
+            "warnings": [message],
+            "regionIntent": {},
+            "regionResolved": None,
+            "regionError": None,
+            "needsRegion": False,
+            "parameters": {},
+            "parameterCatalog": [],
+            "clarifications": [],
+            "needsClarification": False,
+            "canConfirm": False,
+            "draft": None,
+            "uiEvents": events,
+            "skillCalls": [],
+            "taskCreated": task_created,
+            "plannedSkills": [],
+            "capabilityPlan": {},
+            "workflow": {
+                "graph": "agent_conversation",
+                "nodes": list(CONVERSATION_NODE_NAMES),
+                "parseSource": "ERROR",
+                "warnings": [message],
+            },
+            "updatedAt": prepared["updated_at"],
+            "budget": {
+                "elapsedMs": round(max(0.0, time.monotonic() - float(prepared.get("started_monotonic") or time.monotonic())) * 1000.0, 1),
+                "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
+                "tokenUsage": {},
+                "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
+                "toolCallsUsed": 0,
+                "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
+                "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0),
+                "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
+                "errorCode": code,
+            },
+        }
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
 
     # ------------------------------------------------------------------ chat
     def chat(self, req: AgentChatRequest) -> dict[str, Any]:
         prepared = self._prepare_turn(req)
-        final = self.graph.invoke(prepared["initial_state"])
-        return self._finalize_turn(final, prepared)
+        blocked = self._precheck_budget(prepared)
+        if blocked:
+            return self._error_response(prepared, blocked[0], blocked[1])
+        final: dict[str, Any] | None = None
+        try:
+            final = self.graph.invoke(prepared["initial_state"])
+        except AgentBudgetExceeded as exc:
+            logger.warning("Agent chat budget exceeded session=%s code=%s", prepared["session_id"], exc.code)
+            return self._error_response(prepared, exc.code, exc.message)
+        except Exception:  # noqa: BLE001
+            logger.exception("Agent chat execution failed session=%s", prepared["session_id"])
+            return self._error_response(
+                prepared,
+                "AGENT_EXECUTION_FAILED",
+                "Agent 对话执行失败，未完成解析/确认；未确认前不会创建任务，请稍后重试。",
+            )
+        try:
+            # 非法 State（不可 JSON 序列化）/ 最终响应 schema 校验失败：不伪装成功，返回显式 error_card
+            json.dumps(final, ensure_ascii=False)
+            return self._finalize_turn(final, prepared)
+        except Exception:  # noqa: BLE001
+            logger.exception("Agent chat state invalid/unserializable session=%s", prepared["session_id"])
+            task_created = final.get("task_created") if isinstance(final, dict) and isinstance(final.get("task_created"), dict) else None
+            return self._error_response(
+                prepared,
+                "AGENT_STATE_INVALID",
+                "Agent 对话状态校验失败，未能返回完整结果；请重试。" + (f"任务 {task_created.get('taskId')} 已创建，请前往任务页查看。" if task_created else ""),
+                task_created=task_created,
+            )
 
     # ----------------------------------------------------------- chat streaming
     @staticmethod
@@ -232,7 +368,10 @@ class AgentChatService:
         return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     def chat_stream(self, req: AgentChatRequest) -> Iterator[str]:
-        """同步生成器交给 FastAPI StreamingResponse（在线程池迭代）：逐节点 agent_progress + 最终 agent_result。"""
+        """同步生成器交给 FastAPI StreamingResponse（在线程池迭代）：逐节点 agent_progress + 最终 agent_result。
+
+        预算超限/执行异常/状态校验失败 -> `agent_error` 失败事件（不发送 agent_result，不伪装成功）。
+        """
         try:
             prepared = self._prepare_turn(req)
         except Exception as exc:  # noqa: BLE001
@@ -241,6 +380,10 @@ class AgentChatService:
             return
         session_id = prepared["session_id"]
         turn_id = prepared["turn_id"]
+        blocked = self._precheck_budget(prepared)
+        if blocked:
+            yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": blocked[0], "message": blocked[1]})
+            return
         yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
         final_state = dict(prepared["initial_state"])
         try:
@@ -251,12 +394,22 @@ class AgentChatService:
                     if isinstance(update, dict):
                         final_state.update(update)
                     yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": node, "status": "completed"})
-            response = self._finalize_turn(final_state, prepared)
-            yield self._sse("agent_result", response)
+        except AgentBudgetExceeded as exc:
+            logger.warning("Agent chat stream budget exceeded session=%s code=%s", session_id, exc.code)
+            yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": exc.code, "message": exc.message})
+            return
         except Exception:  # noqa: BLE001
             logger.exception("Agent chat stream failed session=%s", session_id)
             yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": "AGENT_EXECUTION_FAILED", "message": "Agent 对话流执行失败，请重试或查看后端日志"})
             return
+        try:
+            json.dumps(final_state, ensure_ascii=False)
+            response = self._finalize_turn(final_state, prepared)
+        except Exception:  # noqa: BLE001
+            logger.exception("Agent chat stream state invalid/unserializable session=%s", session_id)
+            yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": "AGENT_STATE_INVALID", "message": "Agent 对话状态校验失败，未能返回最终结果；请重试。"})
+            return
+        yield self._sse("agent_result", response)
 
 
 __all__ = ["AGENT_CHAT_STREAM_EVENTS", "AgentChatService"]

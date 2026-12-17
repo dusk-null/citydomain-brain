@@ -114,4 +114,5 @@ class AgentChatResponse(BaseModel):
     taskCreated: dict[str, Any] | None = Field(default=None, description="创建成功的任务摘要 {taskId,status,createdAt,sessionId,requestedDataMode,progress}；未确认/失败时为 null")
     plannedSkills: list[str] = Field(default_factory=list, description="本轮 Planner 从白名单 Registry 选中的 Skill（未确认时为空）")
     capabilityPlan: dict[str, Any] = Field(default_factory=dict, description="Planner + Registry 前置条件检查记录（可审计）")
+    budget: dict[str, Any] = Field(default_factory=dict, description="阶段 6 本轮预算摘要：elapsedMs/tokenUsage/toolCallsUsed/clarificationRounds 及对应上限")
     updatedAt: str

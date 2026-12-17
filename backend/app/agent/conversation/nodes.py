@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.agent.conversation.budget import check_time_budget, check_token_budget
 from app.agent.conversation.state import AgentConversationState
 from app.agent.region_parser import normalize_admin_intent
 from app.agent.rule_parser import parse_bare_count
@@ -124,6 +125,7 @@ class ConversationNodes:
 
     # ------------------------------------------------------------ parse_intent
     def parse_intent(self, state: AgentConversationState) -> dict[str, Any]:
+        check_time_budget(state)
         # 阶段 2：确认回合（“开始分析”/“确认”/confirm=true）不调用 LLM 重新解析，直接沿用上轮草稿上下文
         if state.get("confirmation_requested"):
             return {
@@ -162,11 +164,16 @@ class ConversationNodes:
                 "can_confirm": False,
             }
         outcome = self.container.parser.parse(prompt, "PHARMACY")
+        # Token 预算：LLM 返回后立即校验；超限则不采用该结果（不进入区域/参数/任务创建）
+        usage = outcome.token_usage or {}
+        check_token_budget(usage, int(getattr(self.container.settings, "agent_max_tokens_per_turn", 0)))
+        check_time_budget(state)
         parsed = outcome.parsed
         parsed_dump = parsed.model_dump(mode="json")
         region_intent_dump = parsed.regionIntent.model_dump(mode="json")
         warnings = _merge_warnings([outcome.warning] if outcome.warning else [])
         base: dict[str, Any] = {
+            "token_usage": usage,
             "parse_source": outcome.source,
             "parse_warning": outcome.warning,
             "parsed_intent": parsed_dump,
@@ -199,6 +206,7 @@ class ConversationNodes:
 
     # ------------------------------------------------------ extract_parameters
     def extract_parameters(self, state: AgentConversationState) -> dict[str, Any]:
+        check_time_budget(state)
         if state.get("supported") is False:
             return {}
         parsed = state.get("parsed_intent") or {}
@@ -222,6 +230,7 @@ class ConversationNodes:
 
     # ---------------------------------------------------- resolve_region_intent
     def resolve_region_intent(self, state: AgentConversationState) -> dict[str, Any]:
+        check_time_budget(state)
         if state.get("supported") is False:
             return {}
         intent = RegionIntent.model_validate(state.get("region_intent") or {})
@@ -378,6 +387,7 @@ class ConversationNodes:
 
     # ------------------------------------------------------ resolve_parameters
     def resolve_parameters(self, state: AgentConversationState) -> dict[str, Any]:
+        check_time_budget(state)
         if state.get("supported") is False:
             return {}
         strategy = self.container.applications.get("PHARMACY")
@@ -428,6 +438,7 @@ class ConversationNodes:
 
     # ------------------------------------------------------- validate_parameters
     def validate_parameters(self, state: AgentConversationState) -> dict[str, Any]:
+        check_time_budget(state)
         if state.get("supported") is False:
             return {}
         parameters = state.get("parameter_values") or {}
@@ -534,6 +545,7 @@ class ConversationNodes:
     # -------------------------------------------------------- check_clarification
     def check_clarification(self, state: AgentConversationState) -> dict[str, Any]:
         """决定对话回合的出口：只回执/等待确认/进入已确认的任务创建。"""
+        check_time_budget(state)
         if state.get("supported") is False:
             return {"next_action": "unsupported"}
         if state.get("awaiting_clarification") or state.get("needs_region"):
@@ -547,6 +559,7 @@ class ConversationNodes:
     # ---------------------------------------------------------- plan_capabilities
     def plan_capabilities(self, state: AgentConversationState) -> dict[str, Any]:
         """Planner 只能从 SkillRegistry 选择已注册且前置条件满足的能力（本阶段：task.create_analysis）。"""
+        check_time_budget(state)
         if state.get("next_action") != "execute":
             return {}
         region = state.get("region_resolved")
@@ -569,6 +582,7 @@ class ConversationNodes:
     # ------------------------------------------------------------ execute_tools
     def execute_tools(self, state: AgentConversationState) -> dict[str, Any]:
         """执行 Planner 选择的白名单 Skill；本阶段仅 task.create_analysis（用户确认后）。"""
+        check_time_budget(state)
         if state.get("next_action") != "execute":
             return {}
         existing_events = list(state.get("ui_events") or [])
@@ -578,6 +592,22 @@ class ConversationNodes:
         skill_calls = list(state.get("skill_calls") or [])
         planned = list(state.get("planned_skills") or [])
         region = state.get("region_resolved") or {}
+        # 工具调用上限：固定无环对话图正常情况下每轮仅 1 次 task.create_analysis；此限制为未来多工具/循环扩展兜底
+        max_tool_calls = int(getattr(self.container.settings, "agent_max_tool_calls", 4))
+        used_tool_calls = int(state.get("tool_calls_used") or 0)
+        if used_tool_calls >= max_tool_calls:
+            reply = f"创建分析任务失败：本轮工具调用次数已达上限（{max_tool_calls} 次），未创建任务；请重试或新建会话。"
+            events = kept_events + [{"type": "error_card", "data": {"code": "TOOL_CALL_LIMIT_EXCEEDED", "message": reply}}, {"type": "agent_text", "data": {"text": reply}}]
+            return {
+                "task_created": None,
+                "skill_calls": skill_calls,
+                "warnings": _merge_warnings(warnings, [reply]),
+                "reply": reply,
+                "ui_events": events,
+                "can_confirm": False,
+                "next_action": "task_failed",
+                "tool_calls_used": used_tool_calls,
+            }
         if "task.create_analysis" not in planned:
             reply = "创建分析任务失败：任务创建工具未通过能力规划/前置条件检查"
             events = kept_events + [{"type": "error_card", "data": {"code": "CAPABILITY_PLAN_REJECTED", "message": reply}}, {"type": "agent_text", "data": {"text": reply}}]
@@ -603,6 +633,7 @@ class ConversationNodes:
             "analysisConfig": analysis_config,
             "parsedParameters": parsed_parameters,
         }
+        used_tool_calls += 1
         result = self.skills.execute(
             "task.create_analysis",
             skill_input,
@@ -625,6 +656,7 @@ class ConversationNodes:
                 "ui_events": events,
                 "can_confirm": False,
                 "next_action": "task_created",
+                "tool_calls_used": used_tool_calls,
             }
         error = (result.error if result is not None else None) or {}
         code = str(error.get("code") or "TASK_CREATE_FAILED")
@@ -642,6 +674,7 @@ class ConversationNodes:
             "ui_events": events,
             "can_confirm": False,
             "next_action": "task_failed",
+            "tool_calls_used": used_tool_calls,
         }
 
 
