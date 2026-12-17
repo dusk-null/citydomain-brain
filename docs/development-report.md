@@ -99,6 +99,8 @@
 
 - **阶段 13（标准化节点经 SkillRegistry 执行，最新）**：`normalize_spatial_data` 节点将数据获取后的 `SpatialNormalizer.normalize_all` 改为经 Registry 调 `spatial.normalize`（raw datasets JSON 输入 → 输出重建 `UnifiedDataset` 字典；失败显式 SPATIAL_ANALYSIS_FAILED；取消改为 Skill 完成后检查）；Planner 标记 spatial.normalize 为 `task_executor_registry`（现 4 个 TaskExecutor 节点经 Registry + task.create_analysis 对话执行；6 个 equivalent）。后端全量 **257 passed,1 skipped,1197 warnings**（测试数持平；spy/Planner 断言更新通过）；`e2e-mock` ALL GOOD（task_dd83592a13594eea / task_b0908af61f8e4574，16 设施/65 候选/3 picked，仅现状无候选），截图 01–10 刷新。详见 `docs/agent-chat-phase13-normalize-skill.md`。
 
+- **阶段 14（MCLP 节点经 SkillRegistry 执行，最新）**：`AnalysisToolbox.solve_mclp`/`SolveMclpInput` 增加可选 `candidateCount`；`run_optimization.solve_for` 改经 Registry 调 `optimization.solve_mclp`（主解+What-if 各场景），由 `solution.summary()` 重建 `McplpSolution`；失败显式 OPTIMIZATION_FAILED；取消不再在 CP-SAT 求解中实时响应（入口/每次 Skill 返回后检查）。Planner 标记 optimization 为 `task_executor_registry`（现 5 个 TaskExecutor 节点经 Registry + task.create_analysis 对话执行；5 个 equivalent）。后端全量 **257 passed,1 skipped,1197 warnings**；`e2e-mock` ALL GOOD（task_cee4256d0f4a4545 / task_3a5fc0925ed14c37，16 设施/65 候选/3 picked，What-if 3 场景，仅现状无候选），截图 01–10 刷新。详见 `docs/agent-chat-phase14-optimization-skill.md`。
+
 ## 4. 已披露偏离与限制（必须随交付说明）
 
 1. **地图引擎与 Key 配置（已接入高德 JS API 2.0）**：当前默认使用高德 JS API 2.0 底图（`frontend/.env` 的 `VITE_AMAP_JS_KEY`、`VITE_AMAP_SECURITY_CODE`，用户提供的 Key 已实测）。WGS84 图层逐点纠偏为 GCJ-02 叠加；高德 MouseTool 绘制结果显式以 `coordinateSystem:"GCJ02"` 提交后端纠偏；`VITE_*` 会进入浏览器产物，只允许放公开的 JS API Key/安全密钥。没有 Key、脚本加载失败或地图初始化异常时自动回退**内置 WGS84 SVG 矢量地图**并显示提示；部署到新域名需更新高德控制台域名白名单（本机 `127.0.0.1`/`localhost` 已验证）。详见 `implementation-notes.md §10`。

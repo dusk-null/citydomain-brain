@@ -361,6 +361,7 @@ class AnalysisToolbox:
         k: int,
         *,
         time_limit_seconds: float | None = None,
+        candidate_count: int | None = None,
     ) -> dict[str, Any]:
         """通用最大覆盖选址求解工具：输入需求权重与覆盖矩阵，调用既有 solve_mclp（不重算 GIS）。"""
         from app.spatial.optimization.mclp import solve_mclp as _solve
@@ -372,7 +373,7 @@ class AnalysisToolbox:
                 status_code=422,
             )
         limit = float(time_limit_seconds if time_limit_seconds is not None else self.settings.mclp_time_limit_seconds)
-        solution = _solve(weights, covering, int(k), time_limit_seconds=limit)
+        solution = _solve(weights, covering, int(k), time_limit_seconds=limit, candidate_count=candidate_count)
         return {"solution": solution.summary(), "timeLimitSeconds": limit}
 
     # ------------------------------------------------------------ environment.detect

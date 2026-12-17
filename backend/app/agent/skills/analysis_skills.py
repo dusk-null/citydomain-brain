@@ -125,6 +125,7 @@ class SolveMclpInput(SkillInput):
     covering: list[list[int]] = Field(min_length=1, max_length=5000)
     k: int = Field(ge=1, le=200)
     timeLimitSeconds: float | None = Field(default=None, gt=0, le=60)
+    candidateCount: int | None = Field(default=None, ge=0, le=5000)
 
 
 class SolveMclpOutput(SkillInput):
@@ -218,6 +219,7 @@ def _solve_mclp(payload: SolveMclpInput, container: Any) -> dict[str, Any]:
         payload.covering,
         payload.k,
         time_limit_seconds=payload.timeLimitSeconds,
+        candidate_count=payload.candidateCount,
     )
 
 

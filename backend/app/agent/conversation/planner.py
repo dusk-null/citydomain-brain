@@ -64,7 +64,7 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
     add("coverage.euclidean", "analysis", "task_executor_registry")
     skip_reason = "newFacilityCount=0：仅分析现状，不生成候选/不做 MCLP（TaskExecutor 同样跳过）" if coverage_only else None
     add("candidate.generate_and_score", "candidates", "task_executor_equivalent", skipped=coverage_only, skip_reason=skip_reason)
-    add("optimization.solve_mclp", "optimization", "task_executor_equivalent", skipped=coverage_only, skip_reason=skip_reason)
+    add("optimization.solve_mclp", "optimization", "task_executor_registry", skipped=coverage_only, skip_reason=skip_reason)
     add("explanation.compose", "explanation", "task_executor_registry")
 
     required = [item for item in steps if item["status"] == "planned" and item["phase"] != "task_creation"]
@@ -79,7 +79,8 @@ def build_analysis_tool_plan(state: dict[str, Any], skills: SkillRegistry) -> di
         "allRegisteredPreconditionsSatisfied": all_ok,
         "executionMode": "CONVERSATION_PLUS_TASK_EXECUTOR",
         "note": (
-            "工具计划由 Registry 生成：task.create_analysis 由对话图白名单实际执行；spatial.normalize、environment.detect、coverage.euclidean 与 explanation.compose 由 TaskExecutor 节点"
+            "工具计划由 Registry 生成：task.create_analysis 由对话图白名单实际执行；"
+            "spatial.normalize、environment.detect、coverage.euclidean、optimization.solve_mclp 与 explanation.compose 由 TaskExecutor 节点"
             "经 SkillRegistry 实际调用；其余能力由既有 TaskExecutor 17 节点确定性流水线等价执行，尚未逐节点通过 SkillRegistry 调用。"
             "候选/优化在 newFacilityCount=0 时跳过。"
         ),

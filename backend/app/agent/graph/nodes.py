@@ -45,7 +45,7 @@ from app.spatial.optimization.mclp import (
     ALGORITHM_VERSION as MCLP_VERSION,
 )
 from app.spatial.optimization.mclp import (
-    solve_mclp,
+    McplpSolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -921,13 +921,44 @@ class WorkflowNodes:
         time_limit = float(settings.mclp_time_limit_seconds)
 
         def solve_for(k_value: int):
-            return solve_mclp(
-                weights,
-                covering,
-                k_value,
-                time_limit_seconds=time_limit,
-                candidate_count=len(cands_by_index),
-                cancel_check=lambda: self._checkpoint(task_id),
+            # 阶段 14：MCLP 求解改由白名单 Skill `optimization.solve_mclp`（Registry）执行；
+            # toolbox 仍调用同一 OR-Tools solve_mclp；由 summary 重建 McplpSolution 供后续选中/What-if 使用。
+            skill_result = self.container.skills.execute(
+                "optimization.solve_mclp",
+                {
+                    "weights": weights,
+                    "covering": covering,
+                    "k": k_value,
+                    "timeLimitSeconds": time_limit,
+                    "candidateCount": len(cands_by_index),
+                },
+                container=self.container,
+                preconditions={},
+            )
+            if not skill_result.success or not isinstance(skill_result.output, dict):
+                error = skill_result.error or {}
+                raise AppError(
+                    "OPTIMIZATION_FAILED",
+                    f"MCLP 求解工具执行失败：{error.get('message', '未知错误')}",
+                    {"skill": "optimization.solve_mclp", "error": error},
+                    status_code=422,
+                )
+            summary = skill_result.output["solution"]
+            return McplpSolution(
+                status=str(summary["status"]),
+                objective_weight=float(summary["objectiveValue"]),
+                selected_indices=[int(v) for v in summary.get("selectedIndices", [])],
+                solve_time_ms=float(summary.get("solveTimeMs", 0.0)),
+                wall_time_seconds=float(summary.get("wallTimeSeconds", 0.0)),
+                gap=(float(summary["gap"]) if summary.get("gap") is not None else None),
+                solver_status_raw=str(summary.get("solverStatusRaw", "")),
+                message=str(summary.get("message", "")),
+                k=int(summary.get("k", k_value)),
+                candidate_count=int(summary.get("candidateCount", len(cands_by_index))),
+                demand_count=int(summary.get("demandCount", len(points))),
+                demand_covered_count=int(summary.get("demandCoveredCount", 0)),
+                model_scale=int(summary.get("modelScale", 1_000_000)),
+                constraints=dict(summary.get("constraints") or {}),
             )
 
         solution = solve_for(k)
