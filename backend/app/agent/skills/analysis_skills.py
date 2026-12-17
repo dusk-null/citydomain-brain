@@ -69,6 +69,7 @@ class CoverageEuclideanInput(SkillInput):
     pharmaciesDataset: dict[str, Any]
     thresholdMeters: float = Field(gt=0, le=5000)
     bufferResolution: int = Field(default=16, ge=4, le=64)
+    includeGeometry: bool = False
 
 
 class CoverageEuclideanOutput(SkillInput):
@@ -78,6 +79,13 @@ class CoverageEuclideanOutput(SkillInput):
     metricEpsg: int
     metrics: dict[str, Any]
     note: str = ""
+    # includeGeometry=true 时返回（米制 CRS GeoJSON），仅供任务图重建 CoverageResult；默认省略
+    coverageGeoJson: dict[str, Any] | None = None
+    uncoveredGeoJson: dict[str, Any] | None = None
+    regionGeoJson: dict[str, Any] | None = None
+    bufferResolution: int | None = None
+    facilityBufferCount: int | None = None
+    metricBounds: list[float] | None = None
 
 
 class CandidateGenerateInput(SkillInput):
@@ -188,6 +196,7 @@ def _coverage_euclidean(payload: CoverageEuclideanInput, container: Any) -> dict
         payload.pharmaciesDataset,
         payload.thresholdMeters,
         buffer_resolution=payload.bufferResolution,
+        include_geometry=payload.includeGeometry,
     )
 
 

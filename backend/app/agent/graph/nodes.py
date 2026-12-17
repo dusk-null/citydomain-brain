@@ -33,7 +33,7 @@ from app.spatial.coverage.euclidean import (
     ALGORITHM_VERSION as COVERAGE_VERSION,
 )
 from app.spatial.coverage.euclidean import (
-    analyze_euclidean_coverage,
+    CoverageResult,
 )
 from app.spatial.demand.proxy import generate_demand_grid
 from app.spatial.geometry.validator import shape_from_geojson
@@ -585,21 +585,55 @@ class WorkflowNodes:
         if region is None or not ws.datasets.get("pharmacies"):
             raise AppError("SPATIAL_ANALYSIS_FAILED", "覆盖分析缺少区域或药店数据", status_code=422)
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        facilities = _dataset_points(ws.datasets["pharmacies"])
         threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
-        try:
-            epsg = int(str(region.metricCrs).split(":")[1])
-        except Exception as exc:  # noqa: BLE001
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "区域米制 CRS 无法解析", status_code=500) from exc
-        region_geom = shape_from_geojson(region.geometry)
-        coverage = analyze_euclidean_coverage(
-            region_geom,
-            facilities,
-            threshold,
-            epsg=epsg,
-            buffer_resolution=int(strategy.internal.get("bufferResolution", 16)),
-            check_cancel=lambda: self._checkpoint(task_id),
+        # 阶段 12：覆盖分析改由白名单 Skill `coverage.euclidean`（Registry）执行；
+        # includeGeometry=true 返回米制 GeoJSON 以重建既有 CoverageResult，供后续候选/MCLP 使用（不改变算法）。
+        skill_result = self.container.skills.execute(
+            "coverage.euclidean",
+            {
+                "regionId": region.regionId,
+                "pharmaciesDataset": ws.datasets["pharmacies"].model_dump(mode="json"),
+                "thresholdMeters": threshold,
+                "bufferResolution": int(strategy.internal.get("bufferResolution", 16)),
+                "includeGeometry": True,
+            },
+            container=self.container,
+            preconditions={},
         )
+        if not skill_result.success or not isinstance(skill_result.output, dict):
+            error = skill_result.error or {}
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"覆盖分析工具执行失败：{error.get('message', '未知错误')}",
+                {"skill": "coverage.euclidean", "error": error},
+                status_code=422,
+            )
+        skill_out = skill_result.output
+        metrics = dict(skill_out["metrics"])
+        try:
+            coverage = CoverageResult(
+                metric_epsg=int(skill_out["metricEpsg"]),
+                threshold_meters=float(skill_out["thresholdMeters"]),
+                region_area_square_meters=float(metrics["regionAreaSquareMeters"]),
+                covered_area_square_meters=float(metrics["coveredAreaSquareMeters"]),
+                uncovered_area_square_meters=float(metrics["uncoveredAreaSquareMeters"]),
+                area_coverage_ratio=float(metrics["areaCoverageRatio"]),
+                facility_count=int(skill_out["facilityCount"]),
+                facility_buffer_count=int(skill_out["facilityBufferCount"]),
+                region_metric=shape(skill_out["regionGeoJson"]),
+                coverage_metric=shape(skill_out["coverageGeoJson"]),
+                uncovered_metric=shape(skill_out["uncoveredGeoJson"]),
+                buffer_resolution=int(skill_out["bufferResolution"]),
+                metric_bounds=tuple(float(v) for v in skill_out["metricBounds"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"覆盖分析工具输出无法重建 CoverageResult：{type(exc).__name__}",
+                {"skill": "coverage.euclidean"},
+                status_code=500,
+            ) from exc
+        self._checkpoint(task_id)
         ws.coverage = coverage
         metrics = coverage.metrics()
         self.publisher.publish(task_id, "coverage_analysis_completed", {"metrics": metrics})

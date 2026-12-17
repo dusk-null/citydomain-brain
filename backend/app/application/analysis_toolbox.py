@@ -187,6 +187,7 @@ class AnalysisToolbox:
         threshold_meters: float,
         *,
         buffer_resolution: int = 16,
+        include_geometry: bool = False,
     ) -> dict[str, Any]:
         """既有设施 + 服务半径的欧氏面积覆盖（只调用 analyze_euclidean_coverage，不偷换为 MCLP/网络覆盖）。"""
         from app.spatial.coverage.euclidean import CoverageError
@@ -213,7 +214,7 @@ class AnalysisToolbox:
             )
         except CoverageError as exc:
             raise AppError("COVERAGE_FAILED", str(exc), {"regionId": region_id}, status_code=422) from exc
-        return {
+        result = {
             "regionId": region.regionId,
             "thresholdMeters": float(threshold_meters),
             "facilityCount": len(facilities),
@@ -221,6 +222,21 @@ class AnalysisToolbox:
             "metrics": coverage.metrics(),
             "note": "欧氏距离缓冲口径（非路网可达性/步行时间；非真实人口覆盖率）；仅现状设施覆盖，不包含候选点/MCLP/What-if。",
         }
+        if include_geometry:
+            # 供任务图 CoverageResult 重建（米制 CRS 的 Shapely geometry → GeoJSON）；独立工具默认不返回几何以保持轻量
+            from shapely.geometry import mapping
+
+            result.update(
+                {
+                    "coverageGeoJson": mapping(coverage.coverage_metric),
+                    "uncoveredGeoJson": mapping(coverage.uncovered_metric),
+                    "regionGeoJson": mapping(coverage.region_metric),
+                    "bufferResolution": int(buffer_resolution),
+                    "facilityBufferCount": int(coverage.facility_buffer_count),
+                    "metricBounds": [float(v) for v in coverage.metric_bounds],
+                }
+            )
+        return result
 
     # ------------------------------------------------------------ candidate.generate_and_score
     def generate_candidates(
