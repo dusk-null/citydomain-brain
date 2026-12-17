@@ -15,7 +15,7 @@ def test_skill_registry_http_description_exposes_stage8_tools(client):
     data = resp.json()["data"]
     assert data["registryVersion"] == "1.0.0"
     by_name = {item["name"]: item for item in data["skills"]}
-    assert len(by_name) == 12
+    assert len(by_name) == 14
     for name in (
         "map.locate_region",
         "data.fetch_pharmacy_poi",
@@ -24,6 +24,8 @@ def test_skill_registry_http_description_exposes_stage8_tools(client):
         "spatial.normalize",
         "coverage.euclidean",
         "environment.detect",
+        "candidate.generate_and_score",
+        "optimization.solve_mclp",
         "explanation.compose",
         "task.create_analysis",
     ):
@@ -132,6 +134,74 @@ def test_coverage_euclidean_skill_uses_existing_facilities_and_threshold(client)
     assert "不包含候选点/MCLP/What-if" in out["note"]
     invalid = _exec(container, "coverage.euclidean", {"regionId": rid, "pharmaciesDataset": fetched.output["dataset"], "thresholdMeters": 0})
     assert invalid.status == "FAILED" and invalid.error["code"] == "SKILL_INPUT_INVALID"
+
+
+def test_candidate_generate_and_score_skill_from_mock_datasets(client):
+    container = client.app.state.container
+    rid = draw_region(client)
+    layers: dict[str, dict] = {}
+    for layer, name in (
+        ("pharmacies", "data.fetch_pharmacy_poi"),
+        ("roads", "data.fetch_roads"),
+        ("waterways", "data.fetch_waterways"),
+    ):
+        res = _exec(container, name, {"regionId": rid, "requestedDataMode": "MOCK"})
+        assert res.success, res.error
+        layers[layer] = res.output["dataset"]
+    res = _exec(
+        container,
+        "candidate.generate_and_score",
+        {
+            "regionId": rid,
+            "pharmaciesDataset": layers["pharmacies"],
+            "roadsDataset": layers["roads"],
+            "waterwaysDataset": layers["waterways"],
+            "thresholdMeters": 800,
+            "newFacilityCount": 2,
+        },
+    )
+    assert res.success, res.error
+    out = res.output
+    assert out["requestedFacilityCount"] == 2 and out["coverageOnly"] is False and out["skipped"] is False
+    assert out["candidateCount"] == len(out["candidates"])
+    assert out["demandPointCount"] > 0 and out["demandGridIsProxy"] is True and out["demandGridNotPopulation"] is True
+    assert out["selectedCandidateIds"] == [] and "未运行 MCLP" in out["note"]
+    assert isinstance(out["scoring"], dict) and "version" in out["scoring"]
+    if out["candidateCount"] > 0:
+        assert len(out["singlePointTopIds"]) == min(5, out["candidateCount"])
+        first = out["candidates"][0]
+        assert first["candidateId"].startswith("cand_") and "score" in first and "scoreBreakdown" in first
+
+    zero = _exec(
+        container,
+        "candidate.generate_and_score",
+        {
+            "regionId": rid,
+            "pharmaciesDataset": layers["pharmacies"],
+            "thresholdMeters": 800,
+            "newFacilityCount": 0,
+        },
+    )
+    assert zero.success, zero.error
+    assert zero.output["candidateCount"] == 0 and zero.output["skipped"] is True and zero.output["coverageOnly"] is True
+    assert zero.output["selectedCandidateIds"] == []
+
+
+def test_solve_mclp_skill_calls_existing_solver_on_small_problem(client):
+    container = client.app.state.container
+    res = _exec(
+        container,
+        "optimization.solve_mclp",
+        {"weights": [1.0, 2.0, 3.0], "covering": [[0], [0, 1], [1]], "k": 1, "timeLimitSeconds": 2.0},
+    )
+    assert res.success, res.error
+    solution = res.output["solution"]
+    assert solution["status"] in ("OPTIMAL", "FEASIBLE")
+    assert solution["hasSolution"] is True and solution["selectedIndices"] == [1]
+    assert abs(solution["objectiveValue"] - 5.0) <= 1e-6
+    assert res.output["timeLimitSeconds"] == 2.0
+    bad = _exec(container, "optimization.solve_mclp", {"weights": [1.0], "covering": [[0], [1]], "k": 1})
+    assert bad.status == "FAILED" and bad.error["code"] == "MCLP_INPUT_INVALID"
 
 
 def test_explanation_compose_skill_uses_template_when_llm_disabled(client):

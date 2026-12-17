@@ -20,11 +20,56 @@ from app.application.map_data_service import AcquisitionOutcome
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode
+from app.spatial.candidates.generator import generate_candidates as _generate_candidates
 from app.spatial.coverage.euclidean import analyze_euclidean_coverage
+from app.spatial.demand.proxy import generate_demand_grid
 from app.spatial.environment.analyzer import analyze_environment
 from app.spatial.geometry.validator import shape_from_geojson
 
 VALID_DATA_LAYERS = ("pharmacies", "roads", "waterways")
+
+
+def _dataset_points(dataset: UnifiedDataset | None) -> list[tuple[float, float]]:
+    if dataset is None:
+        return []
+    points: list[tuple[float, float]] = []
+    for feature in (dataset.geojson or {}).get("features", []):
+        geom = feature.get("geometry") or {}
+        coords = geom.get("coordinates") or []
+        if geom.get("type") == "Point" and len(coords) >= 2:
+            points.append((float(coords[0]), float(coords[1])))
+    return points
+
+
+def _union_metric(dataset: UnifiedDataset | None, epsg: int) -> Any:
+    """与任务图同口径：将线/面数据投影到区域米制 CRS 后取并集（用于候选硬约束/道路评分）。"""
+    if dataset is None or not dataset.geojson:
+        return None
+    from shapely.geometry import shape
+    from shapely.ops import unary_union
+
+    from app.spatial.coordinate.projection import project_to_metric
+
+    geoms = []
+    for feature in dataset.geojson.get("features", []):
+        geom_dict = feature.get("geometry")
+        if not geom_dict:
+            continue
+        try:
+            g = shape(geom_dict)
+            if g.is_empty:
+                continue
+            g_metric, _ = project_to_metric(g, epsg)
+            if not g_metric.is_empty and g_metric.is_valid:
+                geoms.append(g_metric)
+        except Exception:  # noqa: BLE001
+            continue
+    if not geoms:
+        return None
+    try:
+        return unary_union(geoms)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 class AnalysisToolbox:
@@ -176,6 +221,143 @@ class AnalysisToolbox:
             "metrics": coverage.metrics(),
             "note": "欧氏距离缓冲口径（非路网可达性/步行时间；非真实人口覆盖率）；仅现状设施覆盖，不包含候选点/MCLP/What-if。",
         }
+
+    # ------------------------------------------------------------ candidate.generate_and_score
+    def generate_candidates(
+        self,
+        region_id: str,
+        pharmacies_dataset: dict[str, Any],
+        threshold_meters: float,
+        new_facility_count: int,
+        *,
+        roads_dataset: dict[str, Any] | None = None,
+        waterways_dataset: dict[str, Any] | None = None,
+        demand_anchors_dataset: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """单点评分候选生成（不运行 MCLP；k=0 仅分析现状时不生成候选）。调用既有 generate_demand_grid + generate_candidates。"""
+        region = self.region_service.get_region(region_id)
+        strategy = self.applications.get("PHARMACY")
+        internal = strategy.internal
+        try:
+            parsed_pharmacies = UnifiedDataset.model_validate(pharmacies_dataset)
+            parsed_roads = UnifiedDataset.model_validate(roads_dataset) if roads_dataset is not None else None
+            parsed_water = UnifiedDataset.model_validate(waterways_dataset) if waterways_dataset is not None else None
+            parsed_anchors = UnifiedDataset.model_validate(demand_anchors_dataset) if demand_anchors_dataset is not None else None
+        except Exception as exc:  # noqa: BLE001
+            raise AppError("CANDIDATE_INPUT_INVALID", f"数据集无法解析为 UnifiedDataset：{type(exc).__name__}", status_code=422) from exc
+        try:
+            epsg = int(str(region.metricCrs).split(":")[1])
+        except Exception as exc:  # noqa: BLE001
+            raise AppError("SPATIAL_ANALYSIS_FAILED", "区域米制 CRS 无法解析", status_code=500) from exc
+        region_geom = shape_from_geojson(region.geometry)
+        facilities = _dataset_points(parsed_pharmacies)
+        try:
+            coverage = analyze_euclidean_coverage(
+                region_geom,
+                facilities,
+                float(threshold_meters),
+                epsg=epsg,
+                buffer_resolution=int(strategy.internal.get("bufferResolution", 16)),
+            )
+            anchors = _dataset_points(parsed_anchors)
+            demand_grid = generate_demand_grid(
+                region_geom,
+                spacing_meters=float(internal.get("demandGridMeters", 250.0)),
+                max_points=int(internal.get("maxDemandPoints", 1800)),
+                anchors_lnglat=anchors if anchors else None,
+                anchor_influence_radius_meters=float(internal.get("demandAnchorInfluenceRadiusMeters", 800.0)),
+                weight_floor=float(internal.get("demandWeightFloor", 0.25)),
+                epsg=epsg,
+            )
+        except Exception as exc:  # noqa: BLE001
+            from app.spatial.coverage.euclidean import CoverageError
+
+            if isinstance(exc, CoverageError):
+                raise AppError("COVERAGE_FAILED", str(exc), {"regionId": region_id}, status_code=422) from exc
+            raise
+        k = int(new_facility_count)
+        base: dict[str, Any] = {
+            "regionId": region.regionId,
+            "thresholdMeters": float(threshold_meters),
+            "requestedFacilityCount": k,
+            "demandPointCount": len(demand_grid.points),
+            "demandGridBasis": demand_grid.basis,
+            "demandGridIsProxy": True,
+            "demandGridNotPopulation": True,
+            "warnings": list(demand_grid.warnings),
+        }
+        if k == 0:
+            return {
+                **base,
+                "candidateCount": 0,
+                "skipped": True,
+                "coverageOnly": True,
+                "selectedCandidateIds": [],
+                "singlePointTopIds": [],
+                "candidates": [],
+                "message": "newFacilityCount=0：仅分析现状，不生成候选点/不评分、不运行 MCLP",
+            }
+        water_metric = _union_metric(parsed_water, epsg)
+        roads_metric = _union_metric(parsed_roads, epsg)
+        result = _generate_candidates(
+            uncovered_metric=coverage.uncovered_metric,
+            epsg=epsg,
+            existing_lnglat=facilities,
+            demand_points=demand_grid.points,
+            threshold_meters=float(threshold_meters),
+            grid_spacing_meters=float(internal.get("candidateGridMeters", 500.0)),
+            max_candidates=int(internal.get("maxCandidates", 80)),
+            min_distance_to_existing_meters=float(internal.get("minDistanceToExistingMeters", 80.0)),
+            water_exclusion_buffer_meters=float(internal.get("waterExclusionBufferMeters", 30.0)),
+            water_metric=water_metric,
+            roads_metric=roads_metric,
+            scoring_weights=strategy.weights,
+            scoring_version=strategy.scoring_version,
+            road_score_decay_meters=float(internal.get("roadScoreDecayMeters", 300.0)),
+            facility_label=strategy.facilityLabel,
+            limitations_common=strategy.disclaimers,
+        )
+        return {
+            **base,
+            "candidateCount": len(result.candidates),
+            "skipped": False,
+            "coverageOnly": False,
+            "selectedCandidateIds": [],
+            "singlePointTopIds": [c.candidateId for c in result.candidates[:5]],
+            "candidates": [c.api_item() for c in result.candidates],
+            "scoring": {
+                "version": result.scoringVersion,
+                "weightsOriginal": result.weights_original,
+                "weightsApplied": result.weights_applied,
+                "unavailableDimensions": result.unavailable_dimensions,
+            },
+            "hardConstraints": result.hardConstraints,
+            "baselineCoverageRatio": result.baselineCoverageRatio,
+            "warnings": [*demand_grid.warnings, *result.warnings],
+            "note": "仅为单点评分候选（候选点不是可建设地块/审批结论）；未运行 MCLP 组合优化与 What-if。",
+        }
+
+    # ------------------------------------------------------------ optimization.solve_mclp
+    def solve_mclp(
+        self,
+        weights: list[float],
+        covering: list[list[int]],
+        k: int,
+        *,
+        time_limit_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """通用最大覆盖选址求解工具：输入需求权重与覆盖矩阵，调用既有 solve_mclp（不重算 GIS）。"""
+        from app.spatial.optimization.mclp import solve_mclp as _solve
+
+        if len(weights) != len(covering):
+            raise AppError(
+                "MCLP_INPUT_INVALID",
+                f"weights（{len(weights)}）与 covering（{len(covering)}）长度必须一致",
+                status_code=422,
+            )
+        limit = float(time_limit_seconds if time_limit_seconds is not None else self.settings.mclp_time_limit_seconds)
+        solution = _solve(weights, covering, int(k), time_limit_seconds=limit)
+        return {"solution": solution.summary(), "timeLimitSeconds": limit}
 
     # ------------------------------------------------------------ environment.detect
     def detect_environment(

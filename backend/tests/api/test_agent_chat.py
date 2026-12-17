@@ -163,6 +163,8 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
         "spatial.normalize",
         "coverage.euclidean",
         "environment.detect",
+        "candidate.generate_and_score",
+        "optimization.solve_mclp",
         "explanation.compose",
     ]
     described = registry.describe_all()

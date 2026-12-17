@@ -80,6 +80,50 @@ class CoverageEuclideanOutput(SkillInput):
     note: str = ""
 
 
+class CandidateGenerateInput(SkillInput):
+    regionId: str = Field(min_length=1, max_length=160)
+    pharmaciesDataset: dict[str, Any]
+    thresholdMeters: float = Field(gt=0, le=5000)
+    newFacilityCount: int = Field(ge=0, le=12)
+    roadsDataset: dict[str, Any] | None = None
+    waterwaysDataset: dict[str, Any] | None = None
+    demandAnchorsDataset: dict[str, Any] | None = None
+
+
+class CandidateGenerateOutput(SkillInput):
+    regionId: str
+    thresholdMeters: float
+    requestedFacilityCount: int
+    demandPointCount: int
+    demandGridBasis: str | None = None
+    demandGridIsProxy: bool = True
+    demandGridNotPopulation: bool = True
+    candidateCount: int
+    skipped: bool = False
+    coverageOnly: bool = False
+    selectedCandidateIds: list[str] = Field(default_factory=list)
+    singlePointTopIds: list[str] = Field(default_factory=list)
+    candidates: list[dict[str, Any]] = Field(default_factory=list)
+    scoring: dict[str, Any] | None = None
+    hardConstraints: dict[str, Any] | None = None
+    baselineCoverageRatio: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+    message: str | None = None
+    note: str | None = None
+
+
+class SolveMclpInput(SkillInput):
+    weights: list[float] = Field(min_length=1, max_length=5000)
+    covering: list[list[int]] = Field(min_length=1, max_length=5000)
+    k: int = Field(ge=1, le=200)
+    timeLimitSeconds: float | None = Field(default=None, gt=0, le=60)
+
+
+class SolveMclpOutput(SkillInput):
+    solution: dict[str, Any]
+    timeLimitSeconds: float
+
+
 class DetectEnvironmentInput(SkillInput):
     regionId: str = Field(min_length=1, max_length=160)
     datasets: dict[str, Any]
@@ -144,6 +188,27 @@ def _coverage_euclidean(payload: CoverageEuclideanInput, container: Any) -> dict
         payload.pharmaciesDataset,
         payload.thresholdMeters,
         buffer_resolution=payload.bufferResolution,
+    )
+
+
+def _generate_candidates(payload: CandidateGenerateInput, container: Any) -> dict[str, Any]:
+    return container.toolbox.generate_candidates(
+        payload.regionId,
+        payload.pharmaciesDataset,
+        payload.thresholdMeters,
+        payload.newFacilityCount,
+        roads_dataset=payload.roadsDataset,
+        waterways_dataset=payload.waterwaysDataset,
+        demand_anchors_dataset=payload.demandAnchorsDataset,
+    )
+
+
+def _solve_mclp(payload: SolveMclpInput, container: Any) -> dict[str, Any]:
+    return container.toolbox.solve_mclp(
+        payload.weights,
+        payload.covering,
+        payload.k,
+        time_limit_seconds=payload.timeLimitSeconds,
     )
 
 
@@ -265,6 +330,36 @@ def register_analysis_skills(registry: SkillRegistry) -> None:
     )
     registry.register(
         SkillDefinition(
+            name="candidate.generate_and_score",
+            version="1.0.0",
+            title="生成并单点评分候选",
+            description="基于区域/药店/阈值/期望新增数量，经需求代理网格 + 既有 generate_candidates 生成候选点并做单点评分；k=0 时不生成。不做 MCLP/What-if，候选点不等于可建设地块。",
+            input_model=CandidateGenerateInput,
+            output_model=CandidateGenerateOutput,
+            handler=_generate_candidates,
+            data_dependencies=("region_store", "UnifiedDataset pharmacies", "optional roads/waterways/demand anchors"),
+            timeout_seconds=120.0,
+            risk_level="MEDIUM",
+            permissions=("read:region_store", "read:datasets"),
+        )
+    )
+    registry.register(
+        SkillDefinition(
+            name="optimization.solve_mclp",
+            version="1.0.0",
+            title="MCLP 最大覆盖选址求解",
+            description="通用最大覆盖选址工具：输入需求权重 weights 与覆盖矩阵 covering（covering[i] 为覆盖需求 i 的候选索引）及 k，调用既有 OR-Tools solve_mclp；不计算 GIS 覆盖矩阵。",
+            input_model=SolveMclpInput,
+            output_model=SolveMclpOutput,
+            handler=_solve_mclp,
+            data_dependencies=("weights/covering（上游单点评分/空间分析提供）",),
+            timeout_seconds=60.0,
+            risk_level="LOW",
+            permissions=("read:weights", "read:covering"),
+        )
+    )
+    registry.register(
+        SkillDefinition(
             name="explanation.compose",
             version="1.0.0",
             title="组织解释文本",
@@ -289,6 +384,10 @@ __all__ = [
     "NormalizeDatasetsOutput",
     "CoverageEuclideanInput",
     "CoverageEuclideanOutput",
+    "CandidateGenerateInput",
+    "CandidateGenerateOutput",
+    "SolveMclpInput",
+    "SolveMclpOutput",
     "DetectEnvironmentInput",
     "DetectEnvironmentOutput",
     "ComposeExplanationInput",
