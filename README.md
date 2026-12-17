@@ -24,10 +24,10 @@
 | 任务状态机、后台线程执行器、协作式取消、澄清与同 taskId 恢复 | 已实现并测试 |
 | SSE：17 个注册事件、回放/Last-Event-ID、断线不影响后台、前端重连恢复、未知事件诊断、eventId 去重 | 已实现并测试（含浏览器 E2E 断线与刷新恢复） |
 | 证据化报告（确定性模板 + DeepSeek 润色数字证据校验）、数据质量/算法版本/限制披露 | 已实现并实测 |
-| Vue 3 + TypeScript 三栏工作台、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建 |
+| Vue 3 + TypeScript 三栏工作台、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（AMap 与内置矢量引擎均已验证） |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现（真实 OSM 实测）；**网络距离覆盖未启用**（仅欧氏覆盖） |
 
-**验证结果**：后端 `200 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 5 项 / 生产构建全部通过；真实 Chrome 的 MOCK 全流程 E2E 通过；REAL 高德+OSM+DeepSeek 任务实测通过（约 30.7 s，见下）。
+**验证结果**：后端 `200 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图**下 MOCK 全流程 E2E 通过（含 MouseTool 矩形/多边形绘制、候选标记点击、澄清恢复、刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎下实测通过（约 30.7 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
 
 > 详细阶段对照见 [开发完成报告](docs/development-report.md)，测试与验收记录见 [测试报告](docs/test-report.md)，性能数据见 [性能报告](docs/performance-report.md)，接口补充与实现语义见 [实现说明](docs/implementation-notes.md)。
 
@@ -124,7 +124,11 @@ npm run dev
 ```
 
 - Vite 代理 `/api` 与 `/health` 到 `http://127.0.0.1:8000`；可通过 `frontend/.env` 的 `VITE_API_PROXY_TARGET`、`VITE_DEFAULT_DATA_MODE` 调整。
-- 前端不保存任何服务端 Key。`.env.example` 中 `VITE_AMAP_JS_KEY` 仅为未来 JS 适配占位，当前未接入（见 §8 已披露偏离）。
+- 前端不保存任何服务端 Key（DeepSeek / 高德 Web 服务 Key 只在后端 `.env`）。浏览器端地图使用 `frontend/.env` 的公开变量：
+  - `VITE_AMAP_JS_KEY`：高德 **Web端(JS API)** Key；
+  - `VITE_AMAP_SECURITY_CODE`：对应的安全密钥 `securityJsCode`；
+  - 并在高德控制台该 Key 的「域名白名单」加入本机开发源（`127.0.0.1`、`localhost`，按控制台要求可带端口）与线上域名。
+  - 这两个值留空、网络不可用或 AMap 初始化失败时，地图自动回退到内置 WGS84 SVG 矢量画布，并在顶部显示回退提示（悬停可看原因）。`frontend/.env` 已被 Git 忽略，不提交密钥；修改后需重启 `npm run dev`。
 - 生产构建：`npm run build` → `frontend/dist`（需由 Nginx/网关把 `/api`、`/health` 同源代理到后端；SSE 代理必须关闭缓冲，见 §7）。
 
 ### 4.4 最短演示路径
@@ -225,7 +229,7 @@ $env:E2E_TASK_ID='task_xxx'; node scripts/e2e-real-view.mjs
 ```
 
 - 后端 **200 passed, 1 skipped**（3.6s）；覆盖坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、终态取消、SSE 契约/回放/断线、REAL/MOCK/AUTO 语义、澄清恢复、图层、Agent 55 条固定请求等。
-- 前端：**typecheck / ESLint(0 warnings) / Node SSE 测试 5 项 / 生产构建**全部通过；Chrome E2E 通过（MOCK 全流程 + 澄清恢复 + 刷新恢复 + 道路图层懒加载）。
+- 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（高德 JS API 2.0 引擎：MouseTool 矩形/多边形绘制 + MOCK 全流程 + 澄清恢复 + 刷新恢复 + 道路图层懒加载 + 候选标记点击联动）；内置矢量地图空 Key 兜底独立验证通过。
 - 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（55 条全部调用成功；类型 54/55、数量 47/55、阈值 53/55、三字段全对 44/55=80%，差异逐条复核见测试报告）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)。
 
@@ -252,7 +256,7 @@ location /api/ {
 
 ## 8. 已知限制与已披露偏离（务必阅读）
 
-1. **前端地图技术栈偏离（重要）**：03 号前端规范列出的“高德地图 JS API 2.0”**未接入**——本机只有高德 Web 服务 Key，没有浏览器端 JS Key/安全密钥（`VITE_AMAP_JS_KEY` 为空）。本实现提供**内置 WGS84 SVG 矢量地图画布**（Web Mercator 投影、无在线底图、可平移缩放、矩形/多边形绘制、图层/图例/tooltip/比例尺），在无 Key/离线环境也能完整演示；高德真实数据由后端 Web 服务接入并纠偏后叠加显示。若验收强制要求 AMap JS API 2.0，需要提供 JS Key 与安全码后另行适配验收；本交付不宣称该项完成。详见 [实现说明 §10](docs/implementation-notes.md)。
+1. **高德地图 JS API 2.0 已接入（依赖 Key/白名单/网络）**：地图引擎 `AMapMapCanvas.vue` 使用 `frontend/.env` 的 `VITE_AMAP_JS_KEY` + `VITE_AMAP_SECURITY_CODE` 加载高德 JS API 2.0 底图（本机已用用户提供的 Key 验证底图瓦片与 MouseTool 矩形/多边形绘制）；所有 WGS84 业务图层逐点纠偏为 GCJ-02 后叠加显示，绘制结果以 `coordinateSystem:"GCJ02"` 提交后端执行专用纠偏（不误标、不重复偏移）。未配置 Key、脚本加载失败或地图初始化失败时自动回退**内置 WGS84 SVG 矢量地图**（无在线底图、离线可演示、全部业务图层/绘制仍可用），并在顶部显示回退原因提示。部署到其他域名时需在高德控制台配置域名白名单；`VITE_*` 变量会进入浏览器构建产物（仅放公开的 JS API Key/安全密钥，绝不放服务端 Key）。详见 [实现说明 §10](docs/implementation-notes.md)。
 2. **MVP 内存状态**：单 Worker、内存 `InMemoryStore`/线程池；重启丢任务/区域/结果/事件；无任务历史 `/history` 持久化、无多租户/RBAC。
 3. **网络距离覆盖未启用**：只提供欧氏距离覆盖；步行路网仅做连通性诊断供环境摘要与披露，不能宣称真实步行时间/可达性。p-median/p-center 未实现。
 4. **需求代理非人口**：均匀网格或住宅小区等 POI 密度代理，不是人口/真实需求；UI/结果/图层处处标注；不使用“真实人口覆盖率”表述。
@@ -260,9 +264,9 @@ location /api/ {
 6. **MOCK 非现实**：仅用于演示流程与可复现测试；不能用于任何现实决策。
 7. **LLM 解析歧义**：在线评估 80% 三字段精确一致（相对规则期望）；差异多为自然语言歧义；所有 LLM 值均被参数 Spec 与业务约束二次校验，且 LLM 从不生成覆盖率/距离/评分/优化解数字；解释润色仅接受证据中存在的数字。
 8. **澄清恢复方式**：同一 taskId 重新入队重跑，不是 LangGraph interrupt/checkpoint 就地恢复（MVP 允许边界，已披露）。
-9. **未实现/后续**：人口栅格、建筑/用地/规划/产权数据、多行业策略（仅 PHARMACY，新增需新策略与配置）、生产级持久化/认证/多实例、AMap JS 适配、前端组件级单测与移动真机 E2E、Nginx 生产反代实测。
+9. **未实现/后续**：人口栅格、建筑/用地/规划/产权数据、多行业策略（仅 PHARMACY，新增需新策略与配置）、生产级持久化/认证/多实例、前端组件级单测与移动真机 E2E、Nginx 生产反代实测。
 10. **测试依赖告警**：pytest 的 539 条 warnings 来自第三方库 DeprecationWarning；非失败。默认跳过的 1 项本地 PBF 集成测试需 `RUN_OSM_INTEGRATION=1` 单独运行（本次已单独通过并在 REAL 任务中使用）。
 
 ## 9. 原始设计文档
 
-原始 14 个 Markdown 照原样保留在 [CityDomain-Brain-V3.0-完整开发文档](CityDomain-Brain-V3.0-完整开发文档/README.md)（另有同名 zip 备份）；建议阅读顺序见其 README。相对原规范的补充/明确化（字段、错误码扩展、SSE 关闭语义、澄清恢复方式、地图技术栈偏离等）统一记录在 [docs/implementation-notes.md](docs/implementation-notes.md)。
+原始 14 个 Markdown 照原样保留在 [CityDomain-Brain-V3.0-完整开发文档](CityDomain-Brain-V3.0-完整开发文档/README.md)（另有同名 zip 备份）；建议阅读顺序见其 README。相对原规范的补充/明确化（字段、错误码扩展、SSE 关闭语义、澄清恢复方式、地图引擎双实现与回退策略等）统一记录在 [docs/implementation-notes.md](docs/implementation-notes.md)。

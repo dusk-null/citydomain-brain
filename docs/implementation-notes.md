@@ -120,19 +120,23 @@
 - `GET /layers` 返回 `{taskId,status,items,count}`，每个 meta 含 `layerId/layerType/title/source/featureCount/coordinateSystem/coordinateSemantic/qualityStatus/warnings/dataMode/updatedAt/url` 以及若干类型特有字段（`isProxy/basis/basisLabel/spacingMeters/totalWeight/anchorCount/thresholdMeters/selectionMethod/singlePointRankingOnly/provider/attribution`）。`GET /layers/{layerId}` 返回同 meta + `geojson` FeatureCollection（WGS84）。
 - 图层 ID：`region`, `facilities`, `roads`, `waterways`, `bridges`, `coverage`, `uncovered_areas`, `demand_proxy`, `candidates`, 以及条件图层 `candidate_service_areas`（仅当 MCLP 有解时存在）。图层几何数据独立懒加载；`layer_ready` 事件只含 `layerId/layerType/title/featureCount/coordinateSystem/dataMode/url`，不推 GeoJSON。所有图层 meta 带 MOCK 标识当任务生效模式为 MOCK。
 
-## 10. 前端实现与已披露偏离
+## 10. 前端地图双引擎实现（高德 JS API 2.0 + 内置 SVG 兜底）
 
-- 三栏工作台：左侧区域输入/AI 对话/任务过程/澄清表单/参数显隐；中间地图/绘制工具/图层控制/图例/坐标与比例尺；右侧摘要/候选点/方案对比/数据与口径；窄屏（≤1100px）切换标签页布局，地图保留可操作高度。
+- 三栏工作台：左侧区域输入/AI 对话/任务过程/澄清表单/参数显隐；中间地图/绘制工具/图层控制/图例/坐标读数；右侧摘要/候选点/方案对比/数据与口径；窄屏（≤1100px）切换标签页布局，地图保留可操作高度。
 - Pinia stores：`chat`、`region`、`map`、`task`；SSE 用 fetch 流（而非 EventSource）以支持任意事件名与未知事件诊断；Axios 统一封装超时/错误/requestId。
-- **已披露偏离**：03 号前端规范列出“高德地图 JS API 2.0”作为技术栈，但本环境只配置了高德 Web 服务 Key，没有浏览器端 JS API Key 与安全密钥（`AMAP_JS_KEY` 为空）。为在没有 JS Key 时仍可运行、离线可演示，本实现使用**内置 WGS84 矢量地图画布（SVG，Web Mercator 投影，无在线底图）**完成图层叠加、缩放平移、矩形/多边形绘制；`frontend/.env.example` 预留 `VITE_AMAP_JS_KEY` 等占位但当前未接入 AMap JS 适配器。真实高德数据已由后端 Web 服务接入并经 GCJ-02→WGS84 纠偏后叠加显示。若验收强制要求 AMap JS API 2.0，需要提供浏览器端 JS Key/安全码后另行接入并验收，本报告不宣称该项已完成。
-- 未实现 E2E 浏览器自动化全部历史任务；提供 `frontend/scripts/e2e-mock.mjs`（MOCK 全链路浏览器测试，需本机 Chrome + 已启动前后端）与可选的 `e2e-real-view.mjs`（打开已完成 REAL 任务截图核验）。这些脚本不随 `npm test` 自动跑（依赖实时服务/Chrome）。`npm test` 运行 Node 原生 SSE 解析器测试 5 项。
+- **引擎选择（`src/components/map/MapCanvas.vue`）**：`frontend/.env` 配置 `VITE_AMAP_JS_KEY` 与 `VITE_AMAP_SECURITY_CODE` 时先动态加载高德 JS API 2.0（`src/utils/amapLoader.ts`，加载脚本前设置 `window._AMapSecurityConfig.securityJsCode`）；加载成功使用 `AMapMapCanvas.vue`。Key 为空、脚本加载失败、Key/白名单无效或地图初始化异常时自动回退 `VectorMapCanvas.vue`（内置 WGS84 SVG 矢量地图，Web Mercator 投影、无在线底图，业务图层/绘制/图层控制/图例/tooltip/比例尺完整可用），地图顶部显示回退提示，悬停可查看原因。两种引擎均已实测（AMap：真实底图瓦片、矩形/多边形 MouseTool 绘制、图层叠加、候选点 marker 点击联动；Vector：留空 Key 的独立模式验证 `.map-svg` 渲染）。
+- **AMap 坐标职责（`src/utils/amapCoords.ts`）**：内部区域/图层/候选点/需求网格均为 WGS84；渲染到高德底图前逐点 WGS84→GCJ-02 专用偏移转换，不调用 `to_crs`、不误标；`AMap.MouseTool` 返回 GCJ-02，绘制区域以 `coordinateSystem:"GCJ02"` 显式提交后端，由后端再次专用纠偏为内部 WGS84；光标读数将高德 GCJ-02 转回 WGS84 展示；`fitBounds` 将区域 WGS84 bbox 转 GCJ-02 后调用 `map.setBounds`。边界端点等控件不会重复施加偏移。
+- **AMap 图层/交互实现**：`AMap.Polygon/Polyline` 渲染 region/coverage/uncovered_areas/waterways/roads/bridges/candidate_service_areas；`AMap.Marker` 渲染 facilities 与 candidates（绿色带数字为 MCLP 选中，橙色为未入选，用户点击加蓝环）；`AMap.CircleMarker` 渲染 demand_proxy；按 layerId 维护 overlay 组，支持显示/隐藏、懒加载、数据更新重建；候选 marker 支持悬停 tooltip、点击选中并联动右侧候选详情。真实任务实测 AMap 引擎渲染 152 个设施 marker、80 个候选、3 个 MCLP 选中、5665 条道路 overlay（按需加载）。
+- **AMap 绘制**：`AMap.MouseTool` 矩形（按住拖拽释放）与多边形（单击加点、双击结束，至少 3 点）由高德原生交互完成；绘制后取 `getPath()` 的 GCJ-02 坐标闭合为 Polygon 提交后端。已实测：矩形（浏览器 E2E，约 37.30 km²，后端标准化为 WGS84 Polygon）与多边形（约 2.50 km²，sourceCoordinateSystem=GCJ02，转换链含 GCJ02→WGS84 专用偏移）均成功；`Esc`/取消按钮可关闭 MouseTool。
+- **Key 配置与安全**：浏览器端使用 `frontend/.env`（已 Git 忽略）的 `VITE_AMAP_JS_KEY`、`VITE_AMAP_SECURITY_CODE`，并在高德控制台为 Web端(JS API) Key 配置域名白名单（本机 `127.0.0.1`/`localhost`，线上实际域名）；`VITE_*` 变量会进入前端构建产物，只允许放公开的 JS API Key 与安全密钥，绝不能放 DeepSeek/高德 Web 服务密钥。服务端 `.env` 的 `AMAP_WEB_SERVICE_KEY` 继续只用于后端数据接入；后端 Settings 中的 `amap_js_key/amap_security_code` 字段保留用于配置兼容，但当前浏览器地图配置来自 `frontend/.env`（未启用后端下发）。
+- **测试**：`npm test` 运行 Node 原生 10 项测试（SSE 解析器 5 项 + 前端 GCJ/WGS 坐标转换 5 项）；`frontend/scripts/e2e-mock.mjs` 与可选的 `e2e-real-view.mjs` 自动识别当前引擎并完成 MOCK/REAL 浏览器验证（依赖实时服务/Chrome，不随 `npm test` 自动跑）。
 
 ## 11. MVP 运行限制与未完成/后续项
 
 - 单进程内存 `InMemoryStore`、内存任务执行器（`ThreadPoolExecutor`，默认 2 线程）、无 Redis/数据库：**只能单 Worker 运行**，进程重启丢失任务/区域/图层/事件；多实例不共享；无任务历史持久化（不提供 `/history`）。生产化需持久化 TaskStore、事件存储、结果存储与独立队列。
 - 无用户认证/RBAC/多租户；CORS 允许本地开发源；部署时需置于受信网络/网关后。
 - 未实现 p-median/p-center、人口栅格、建筑/用地/规划数据、网络距离覆盖（仅诊断）、实时交通、多行业策略（仅 PHARMACY）。`applications/pharmacy/config.json` 已把药店阈值/权重/标签外置，新增行业需新增策略与配置。
-- 前端静态资源 ECharts 打包体积约 1.4 MB（gzip ~478 KB），未做路由级代码分割/地图大数据优化；真实图层 5665 条道路在浏览器端渲染约 5724 条 path 可用但后续可换 Canvas/WebGL 瓦片。
-- 高德 JS API 2.0 适配器未接入（见上）。
+- 前端静态资源（含 ECharts 与地图双引擎）打包体积约 1.42 MB（gzip ~484 KB），未做路由级代码分割；真实图层 5665 条道路在 AMap 引擎以 Polyline overlay 懒加载可用（Vector 回退引擎以约 5724 条 SVG path 渲染），超大数据量后续可进一步换矢量瓦片/WebGL。
+- 高德 JS API 2.0 依赖浏览器端 Key/安全密钥/域名白名单与公网脚本/瓦片服务；本机已验证，但部署域名变化时必须同步更新白名单；离线/无 Key 时自动回退内置矢量地图（已披露的设计行为，不是失败）。
 - 真实数据受外部配额、许可与时效影响：高德 POI 分页上限可能截断，需求锚点可能不完整，OSM PBF 为本地快照；所有限制均在结果 warnings/limitations 中显式可见。
 - `/docs`（FastAPI OpenAPI）可直接查看接口 schema；生产部署不启用 `--reload`，Nginx 反代 SSE 必须 `proxy_buffering off`、`proxy_read_timeout` 足够长。

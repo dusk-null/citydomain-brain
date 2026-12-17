@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
-      chunkSizeWarningLimit: 1400,
+      chunkSizeWarningLimit: 1600,
     },
   }
 })

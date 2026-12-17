@@ -39,21 +39,30 @@ page.on('pageerror', (err) => {
 
 try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('text=选择或绘制一个分析区域', { timeout: 15000 })
+  await page.waitForSelector('text=选择或绘制一个分析区域', { timeout: 30000 })
+  await page.waitForSelector('.amap-root, svg.map-svg', { timeout: 30000 })
+  const isAmap = (await page.locator('.amap-root').count()) > 0
+  const SEL = isAmap
+    ? { facility: '.cdb-amap-facility', candidate: '.cdb-amap-candidate', picked: '.cdb-amap-candidate.picked' }
+    : { facility: '.pt-facility', candidate: '.pt-candidate', picked: '.pt-candidate.picked' }
+  log('map engine:', isAmap ? 'AMap JS API 2.0' : 'built-in vector (fallback)')
+  if (isAmap) {
+    await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 20000 })
+  }
   log('workspace loaded')
   await shot(page, '01-workspace-initial.png')
 
-  // 1) 用地图矩形工具绘制区域（WGS84），验证鼠标交互与几何标准化
+  // 1) 用地图矩形工具绘制区域，验证鼠标交互与几何标准化
+  //    高德底图由 MouseTool 绘制并提交 GCJ-02；内置矢量引擎提交 WGS84；均由后端标准化为内部 WGS84 Polygon
   await page.locator('.region-tabs .tab').filter({ hasText: '地图绘制' }).click()
   await page.getByRole('button', { name: '矩形绘制' }).click()
-  await page.waitForTimeout(250)
+  await page.waitForTimeout(isAmap ? 900 : 250)
   // 先缩小到更大范围再绘制，确保模拟药店不会把区域完全覆盖（全被覆盖时没有可利用的候选缺口）
   await page.locator('.zoom-controls button[title="缩小"]').click()
   await page.locator('.zoom-controls button[title="缩小"]').click()
-  await page.waitForTimeout(200)
-  const svg = page.locator('svg.map-svg')
-  const box = await svg.boundingBox()
-  if (!box) throw new Error('map svg has no bounding box')
+  await page.waitForTimeout(isAmap ? 700 : 200)
+  const box = await page.locator(isAmap ? '.amap-container' : 'svg.map-svg').boundingBox()
+  if (!box) throw new Error('map surface has no bounding box')
   const x1 = box.x + box.width * 0.16
   const y1 = box.y + box.height * 0.17
   const x2 = box.x + box.width * 0.84
@@ -75,22 +84,33 @@ try {
   log('task route:', page.url())
   await page.waitForSelector('.rp-title', { timeout: 120000 })
   await page.waitForSelector('.metric-card', { timeout: 15000 })
-  await page.waitForFunction(() => document.querySelectorAll('.pt-facility').length > 0, null, { timeout: 20000 })
-  await page.waitForFunction(() => document.querySelectorAll('.pt-candidate').length > 0, null, { timeout: 20000 })
-  await page.waitForFunction(() => document.querySelectorAll('.pt-candidate.picked').length > 0, null, { timeout: 20000 })
-  await page.waitForFunction(() => document.querySelectorAll('.poly-coverage').length > 0, null, { timeout: 20000 })
+  const waitForResultMarkers = async () => {
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, SEL.facility, { timeout: 30000 })
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, SEL.candidate, { timeout: 30000 })
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, SEL.picked, { timeout: 30000 })
+    if (isAmap) {
+      await page.waitForFunction(
+        () => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('coverage'),
+        null,
+        { timeout: 30000 },
+      )
+    } else {
+      await page.waitForFunction(() => document.querySelectorAll('.poly-coverage').length > 0, null, { timeout: 30000 })
+    }
+  }
+  await waitForResultMarkers()
   await page.waitForTimeout(800)
-  const counts = await page.evaluate(() => ({
-    facilities: document.querySelectorAll('.pt-facility').length,
-    candidates: document.querySelectorAll('.pt-candidate').length,
-    picked: document.querySelectorAll('.pt-candidate.picked').length,
-    activeSelected: document.querySelectorAll('.pt-candidate.selected').length,
+  const counts = await page.evaluate((sel) => ({
+    facilities: document.querySelectorAll(sel.facility).length,
+    candidates: document.querySelectorAll(sel.candidate).length,
+    picked: document.querySelectorAll(sel.picked).length,
+    amapRenderedLayers: document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? null,
     coverage: document.querySelectorAll('.poly-coverage').length,
     uncovered: document.querySelectorAll('.poly-uncovered_areas').length,
     region: document.querySelectorAll('.poly-region').length,
     aiBadge: document.querySelector('.explanation-card .badge')?.textContent?.trim(),
     summary: document.querySelector('.explanation-card .narration')?.textContent?.slice(0, 120),
-  }))
+  }), SEL)
   log('result rendered:', JSON.stringify(counts))
   await shot(page, '03-result-summary.png')
 
@@ -116,12 +136,26 @@ try {
   await page.waitForTimeout(400)
   await shot(page, '06-data-quality.png')
 
-  // 6) 按需加载图层：勾选道路，验证独立 GeoJSON 接口与 SVG 渲染
+  // 6) 按需加载图层：勾选道路，验证独立 GeoJSON 接口与渲染
   const roadRow = page.locator('.lc-row').filter({ hasText: '道路' })
+  const roadResponsePromise = page.waitForResponse(
+    (resp) => resp.url().includes('/layers/roads') && resp.status() === 200,
+    { timeout: 20000 },
+  )
   await roadRow.locator('input[type=checkbox]').check()
-  await page.waitForFunction(() => document.querySelectorAll('.line-roads').length > 0, null, { timeout: 15000 })
-  const roadLines = await page.locator('.line-roads').count()
-  log('roads layer lazy-loaded, line paths:', roadLines)
+  await roadResponsePromise
+  if (isAmap) {
+    await page.waitForFunction(
+      () => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('roads'),
+      null,
+      { timeout: 30000 },
+    )
+    await page.waitForTimeout(700)
+    log('roads layer lazy-loaded by AMap engine')
+  } else {
+    await page.waitForFunction(() => document.querySelectorAll('.line-roads').length > 0, null, { timeout: 15000 })
+    log('roads layer lazy-loaded, line paths:', await page.locator('.line-roads').count())
+  }
 
   // 7) 返回工作台，触发澄清 → 提交答案 → 同一 taskId 恢复完成
   await page.locator('a.brand').click()
@@ -139,7 +173,7 @@ try {
   await numInput.fill('2')
   await page.getByRole('button', { name: '提交澄清并继续任务' }).click()
   await page.waitForSelector('.rp-title', { timeout: 90000 })
-  await page.waitForFunction(() => document.querySelectorAll('.pt-facility').length > 0, null, { timeout: 20000 })
+  await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, SEL.facility, { timeout: 30000 })
   await page.waitForTimeout(600)
   log('clarification resumed same task:', page.url() === clarifyTaskUrl, page.url())
   const resumedSummary = await page.locator('.metric-summary .metric-card').first().innerText()
@@ -148,8 +182,9 @@ try {
 
   // 8) 刷新 /tasks/:taskId：从服务端权威状态恢复结果（SSE 终态回放）
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('.rp-title', { timeout: 25000 })
-  await page.waitForFunction(() => document.querySelectorAll('.pt-facility').length > 0, null, { timeout: 20000 })
+  await page.waitForSelector('.amap-root, svg.map-svg', { timeout: 30000 })
+  await page.waitForSelector('.rp-title', { timeout: 30000 })
+  await waitForResultMarkers()
   log('page reload restored completed task and layers')
 
   if (errors.length) {

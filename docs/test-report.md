@@ -13,10 +13,10 @@
 | 后端依赖 | `python -m pip check` | No broken requirements found |
 | 前端 TypeScript | `npm run typecheck` | 通过（vue-tsc 无错误） |
 | 前端 ESLint | `npm run lint`（`--max-warnings=0`） | 通过 |
-| 前端 Node 测试 | `npm test`（node --test tests/*.test.mjs） | 5 passed（SSE 解析器：多事件/分块缓冲/CRLF+多行 data/空 data/未知事件/按 id 去重） |
-| 前端生产构建 | `npm run build` | 通过（743 modules，dist JS 1.398 MB，gzip 478 KB；CSS 49.88 KB，gzip 10.01 KB） |
-| 浏览器 E2E（MOCK） | `node frontend/scripts/e2e-mock.mjs`（前后端已启动） | 通过；截图 01–08 |
-| REAL 在线联调 | 地址缓冲 3000m + REAL + DeepSeek；浏览器打开真实任务截图 | 通过；快照 `docs/samples/real-analysis-snapshot.json`，截图 09–10 |
+| 前端 Node 测试 | `npm test`（node --test tests/*.test.mjs） | **10 passed**（SSE 解析器 5 项：多事件/分块缓冲/CRLF+多行 data/空 data/未知事件/按 id 去重；前端 GCJ-02↔WGS84 坐标转换 5 项：3 个样本往返 <1m 且偏移 100–1000m、境外不变、确定性与不双重偏移） |
+| 前端生产构建 | `npm run build` | 通过（dist JS 1.419 MB，gzip 483.7 KB；CSS 56.9 KB，gzip 10.63 KB；含 ECharts 与地图双引擎） |
+| 浏览器 E2E（MOCK） | `node frontend/scripts/e2e-mock.mjs`（前后端已启动，frontend/.env 配置 JS Key） | **高德 JS API 2.0 引擎**下通过；截图 01–08；另以空 Key 模式验证内置 SVG 矢量兜底 |
+| REAL 在线联调 | 地址缓冲 3000m + REAL + DeepSeek；浏览器以高德 JS API 2.0 打开真实任务 | 通过；快照 `docs/samples/real-analysis-snapshot.json`，截图 09–10 |
 | 在线 Agent 固定集 | `python scripts/eval_agent_live.py` | 55/55 调用成功，全部字段精确匹配 44/55（80%），差异见 §4 |
 
 > 说明：pytest 运行时出现约 539 条警告，均为第三方依赖（langsmith/langchain_core/pyrosm 等）的 DeprecationWarning 或 UserWarning，不来自断言失败；未升级依赖以保持阶段 0 固定基线。真实数据的成功案例依赖本机 `.env` 中已有的 DeepSeek/高德 Key 与本地 OSM PBF；自动测试全部使用隔离 Settings（`_env_file=None`、不调用外网/真实 LLM）。
@@ -43,11 +43,14 @@
 
 ### 3.1 浏览器 MOCK E2E（`frontend/scripts/e2e-mock.mjs`）
 
-- 步骤：打开 `/workspace` → 地图绘制 tab → 选矩形工具 → 缩小两次 → 鼠标拖拽绘制约 24.12 km² → 选择 MOCK → 点击开始分析 → `/tasks/task_…` → 等待完成。
-- 观察结果（E2E 日志）：设施 13 个、候选 76 个、MCLP 选中 3 个（绿色数字标记）、覆盖图层 2 个 Path（含 MultiPolygon）、未覆盖 4 个 Path、区域 1 个 Path；AI 徽标 `DeepSeek 润色 · 数字证据校验通过`；What-if 卡片 3 个；切换道路图层后 `.line-roads` 8 条 Path 懒加载成功；点击候选点展示评分分项与理由。
-- 澄清：快速按钮“只分析现状（触发澄清）”→ WAITING_CLARIFICATION + 澄清表单 → 输入 2 提交 → 同一 taskId 恢复并 COMPLETED（覆盖率 63.2%，指标与首次一致）。
-- 刷新恢复：`page.reload()` 后 `/tasks/:id` 恢复完成态与图层。
-- 全程浏览器 console/pageerror 无错误（已加 favicon；脚本失败条件包含 console error）。截图 `docs/screenshots/01…08`。
+- 地图引擎探测：E2E 日志 `map engine: AMap JS API 2.0`（`.amap-root[data-ready=true]`，高德底图瓦片加载成功；脚本自动识别 AMap/Vector）。`frontend/.env` 的 `VITE_AMAP_JS_KEY`/`VITE_AMAP_SECURITY_CODE` 已在用户本机填写（不打印密钥）。
+- 步骤：打开 `/workspace` → 地图绘制 tab → 矩形工具（高德 MouseTool）→ 缩小两次（zoom 14.5→约 13.4）→ 鼠标拖拽绘制（MouseTool 输出 GCJ-02，显式以 `coordinateSystem:"GCJ02"` 提交，后端纠偏后得到 WGS84 Polygon，约 **37.30 km²**）→ 选择 MOCK → 开始分析 → `/tasks/task_…` → 等待完成。
+- 观察结果（E2E 日志）：AMap overlay 渲染图层字符串 `region,facilities,coverage,uncovered_areas,candidates`；16 个设施 marker、72 个候选 marker、3 个绿色 MCLP 选中标记（`.cdb-amap-candidate.picked`）；面积覆盖率 50.3%；AI 徽标 `DeepSeek 润色 · 数字证据校验通过`；What-if 方案卡片 3 个（60.5% → 58.6% / 64.3% / 69.8% 等代理口径）；勾选道路图层后 `/layers/roads` 200 响应并完成 AMap Polyline overlay 渲染；点击候选列表展示评分分项与理由。
+- 澄清：快速按钮“只分析现状（触发澄清）”→ WAITING_CLARIFICATION + 澄清表单 → 输入 2 提交 → 同一 taskId 恢复并 COMPLETED（面积覆盖率 50.3%，指标与首次一致）。
+- 刷新恢复：`page.reload()` 后 `/tasks/:id` 恢复完成态、AMap 底图与标记/图层。
+- 全程浏览器 console/pageerror 无错误（AMap 仅有无害 Canvas2D 性能提示）；截图 `docs/screenshots/01…08`（均为高德底图版本）。
+- 高德 MouseTool 多边形：单独浏览器调试脚本验证单击 3 点 + 双击结束，成功生成区域约 2.50 km²（`地图绘制 · Polygon · 来源 USER(源坐标 GCJ02) → 内部统一 WGS84`，转换链含 `GCJ02->WGS84（专用偏移转换）`）。
+- 内置 SVG 兜底：以 `--mode vectortest` + 空 `VITE_AMAP_JS_KEY` 启动独立 Vite 实例验证 `.map-svg` 正常渲染、无 `.amap-root`、无回退错误提示（属于无 Key 主动使用兜底）；临时测试文件已清理。
 
 ### 3.2 REAL 在线实测（高德 + 本地 OSM PBF + DeepSeek）
 
@@ -58,7 +61,7 @@
 - 指标：覆盖率 71.5263%（20.215 km² / 28.263 km²）；需求代理基线 78.07%（448 网格点、85 锚点、权重 201.55，住宅小区 POI 密度代理非人口）；MCLP 80 候选、OPTIMAL 1104ms，目标 13.175，选中 3 个；What-if 1/2/3 家均 OPTIMAL，覆盖率 80.6/82.9/84.6%，存在区分度。
 - 环境：道路 850.2 km、密度 30.1 km/km²；水系 78；桥/隧道标签 488/152 way；步行路网 9017 节点/13201 边/1 分量/悬挂节点 13.7%。
 - 解释：DeepSeek 润色 `llmUsed=true`, `validation=PASSED_NUMBER_GROUNDING`。
-- 浏览器打开真实任务 `/tasks/task_4ce7ce958d8d4025`：REAL 徽标、152 设施点、80 候选、3 个绿色选中标记；打开道路图层渲染 5724 条 line Path；候选详情正常；无 console error。截图 09/10。
+- 浏览器以**高德 JS API 2.0** 打开真实任务 `/tasks/task_4ce7ce958d8d4025`：地图引擎 `AMap JS API 2.0`、REAL 徽标、152 个设施 marker、80 个候选 marker、3 个绿色选中标记，AMap overlay 渲染 `region,facilities,coverage,uncovered_areas,candidates` 五层；按需打开道路图层加载 5665 条 OSM 道路 Polyline overlay；收起图层面板后点击地图上绿色候选标记 `cand_038` 成功打开右侧候选评分详情（单点评分 0.8815、MCLP 选中标记 #2），hover tooltip 显示；无 console error。截图 09/10 已更新为高德底图版本（WGS84 业务图层经纠偏后与高德底图对齐）。
 - 说明：高德免费 Key 首次测试触发 `CUQPS_HAS_EXCEEDED_THE_LIMIT（10021）`；实现改为 0.4s 顺序间隔 + 配额类有限退避重试后成功。首次失败任务（task_7f9201770cc14249）作为 REAL 不静默回退的真实证据保留在开发记录中（服务重启后内存任务已清除）。
 
 ### 3.3 开发过程中发现并修复的缺陷（回归留痕）
@@ -69,6 +72,8 @@
 4. 高德 QPS/并发错误未重试——加限速与配额退避重试，失败仍显式失败（不降级）。
 5. What-if 宽表在小屏被截断——改为方案卡片布局，E2E 与截图复验。
 6. 左侧任务过程最大高度过大导致底部提示截断——调整 max-height 为 38%。
+7. 接入高德 JS API 2.0 时首版初始 zoom=12 且缩放按钮按 ±1 级别，导致同一拖拽得到的区域过大（3691 km²）——把初始 zoom 对齐到 14.5，按钮缩放改为 `Math.log2(1.45)` 级别增量，与内置矢量地图比例一致；复测约 37.3 km²、覆盖率 50.3%。
+8. 真实任务的候选标记被图层面板遮挡导致 E2E 点击超时——属于覆盖层交互遮挡；E2E 先点图层面板「收起」再点击可见标记，验证 marker→详情联动；实际用户同样可收起图层面板或点击其他可见候选。
 
 ## 4. 在线 Agent 固定集评估（DeepSeek，2026-12-17）
 
@@ -88,7 +93,8 @@
 
 ## 5. 已知测试缺口与未验证项
 
-- 前端组件级单测未覆盖（仅 SSE 解析器 Node 测试 + 浏览器 E2E 覆盖主流程）；响应式窄屏（≤1100px）布局通过 CSS 实现但未做移动设备真机 E2E；生产 Nginx 反代 SSE 配置未在本机实测（开发 Vite 代理已验证流式转发）；高德 JS API 2.0 未接入（无 JS Key），不在已验收功能内。
+- 前端组件级单测未覆盖（Node 测试含 SSE 解析器 5 项 + 前端坐标转换 5 项，主流程由浏览器 E2E 覆盖）；响应式窄屏（≤1100px）布局通过 CSS 实现但未做移动设备真机 E2E；生产 Nginx 反代 SSE 配置未在本机实测（开发 Vite 代理已验证流式转发）。
+- 高德 JS API 2.0 已用用户提供的 Key 在 Chrome headless 验证（AMap 引擎 E2E + REAL 任务 + 矩形/多边形 MouseTool）；但 AMap 需要公网脚本/瓦片服务与域名白名单，其他部署域名必须在高德控制台配置白名单后复验；Key 失效/网络不可用时的自动回退逻辑代码已具备，本次只实测了“空 Key 主动兜底”，未对真实无效 Key 场景做浏览器实测（脚本加载失败将走同一 catch 回退）。
 - 高并发/多任务压力仅验证单 Worker 线程池默认 2 线程的可运行性；无多实例/持久化/断电压测（MVP 明确不支持）。
 - 真实数据依赖外部 Key 配额与本地 PBF 文件；CI 环境无 Key 时 REAL 路径只能靠失败路径与 fake Provider 测试验证，本次已在本机完成真实成功路径。
 - OSM PBF 默认集成测试因耗时较长未纳入默认 pytest（跳过并在报告标明）；已单独运行通过，也在 REAL 任务中完整使用。
