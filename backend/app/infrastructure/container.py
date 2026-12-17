@@ -8,6 +8,8 @@ from typing import Any
 from app.agent.graph.builder import build_workflow
 from app.agent.llm import ExplanationGenerator, RequestParser
 from app.agent.registry.capabilities import build_default_registry
+from app.agent.skills.region_skills import build_default_skill_registry
+from app.application.agent_chat_service import AgentChatService
 from app.application.agent_parse_service import AgentParseService
 from app.application.map_data_service import MapDataService
 from app.application.region_service import RegionService
@@ -41,7 +43,9 @@ class Container:
         self.normalizer = SpatialNormalizer()
         self.parser = RequestParser(settings)
         self.explainer = ExplanationGenerator(settings)
+        self.skills = build_default_skill_registry()
         self.agent_parse = AgentParseService(self)
+        self.agent_chat = AgentChatService(self)
 
         self.workspaces: dict[str, TaskWorkspace] = {}
         self._workspaces_lock = threading.RLock()

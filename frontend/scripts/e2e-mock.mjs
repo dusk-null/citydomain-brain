@@ -72,7 +72,7 @@ try {
   await shot('01-workspace-initial.png')
 
   // 1) 对话主入口：一句话同时表达区域 + 需求，先解析定位，不直接创建任务
-  const adminPrompt = '分析南山区药店覆盖，推荐 3 家，服务半径 800 米'
+  const adminPrompt = '分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米'
   await composer.fill(adminPrompt)
   const t0 = Date.now()
   await sendBtn.click()

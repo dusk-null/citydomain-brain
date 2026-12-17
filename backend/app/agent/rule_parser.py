@@ -89,6 +89,12 @@ _THRESHOLD_PATTERNS = [
 ]
 
 
+_BARE_COUNT_RE = re.compile(
+    r"^\s*(?:那就|那|就|要|选|推荐|新增|改成|改为|调整为|换成)?\s*(\d+|[一二两三四五六七八九十]{1,3})\s*"
+    r"(?:家|个|处|座|所)?\s*(?:药店|药房|候选点|候选)?\s*(?:吧|好了)?\s*[。.!！]?\s*$"
+)
+
+
 def _extract_count(text: str) -> int | None:
     for pattern in (*_COUNT_CORRECTION_PATTERNS, *_COUNT_PATTERNS):
         match = pattern.search(text)
@@ -97,6 +103,14 @@ def _extract_count(text: str) -> int | None:
             if value is not None:
                 return value
     return None
+
+
+def parse_bare_count(text: str) -> int | None:
+    """解析澄清追问的短回答（如“2”/“两家”/“就三家吧”）；只返回整数，不猜测其他参数。"""
+    match = _BARE_COUNT_RE.match((text or "").strip())
+    if not match:
+        return None
+    return _to_int(match.group(1))
 
 
 def _extract_threshold(text: str) -> float | None:

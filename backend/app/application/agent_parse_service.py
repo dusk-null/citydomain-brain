@@ -15,7 +15,7 @@ import threading
 import uuid
 from typing import Any
 
-from app.agent.rule_parser import _to_int
+from app.agent.rule_parser import parse_bare_count
 from app.agent.schemas import ParsedRequest, RegionIntent
 from app.core.exceptions import AppError
 from app.domain.events import utc_now_iso
@@ -29,12 +29,7 @@ _SOURCE_LABELS = {
     "APPLICATION_DEFAULT": "行业默认值",
 }
 _LEVEL_LABELS = {"DISTRICT": "区/县", "CITY": "地级市", "PROVINCE": "省/自治区"}
-# 示范场景默认城市为深圳市；同名行政区（如“南山区”在多地存在）未给上级城市时优先尝试深圳市，仍失败则请用户消歧
-_SHENZHEN_DISTRICTS = {"南山区", "福田区", "罗湖区", "宝安区", "龙岗区", "盐田区", "龙华区", "坪山区", "光明区", "大鹏新区"}
-_BARE_COUNT_RE = re.compile(
-    r"^\s*(?:那就|那|就|要|选|推荐|新增|改成|改为|调整为|换成)?\s*(\d+|[一二两三四五六七八九十]{1,3})\s*"
-    r"(?:家|个|处|座|所)?\s*(?:药店|药房|候选点|候选)?\s*(?:吧|好了)?\s*[。.!！]?\s*$"
-)
+# 行政区重名且没有上级城市时必须澄清，绝不按“默认城市”猜测（需求硬约束）。
 
 
 def _fmt(value: Any) -> str:
@@ -124,19 +119,7 @@ class AgentParseService:
                 )
                 return region, None
             except AppError as exc:
-                # 深圳示范场景：区名未配上级城市且高德报同名歧义时，优先按“深圳市”再解析一次；
-                # 仍失败则按原文返回对话式消歧提示，绝不猜测其他城市。
-                if (
-                    normalized.city is None
-                    and normalized.level == "DISTRICT"
-                    and normalized.name in _SHENZHEN_DISTRICTS
-                    and exc.code == "REGION_NOT_FOUND"
-                ):
-                    try:
-                        region = region_service.create_administrative(normalized.name or "", "深圳市", "DISTRICT")
-                        return region, None
-                    except AppError:
-                        pass
+                # 行政区重名且未提供上级城市：返回对话式消歧提示，绝不猜测默认城市
                 return None, self._region_error(exc.code, exc.message)
             except Exception as exc:  # noqa: BLE001 - 区域解析失败以对话方式告知，不抛 500
                 return None, self._region_error("REGION_RESOLUTION_FAILED", f"行政区解析失败：{type(exc).__name__}")
@@ -329,11 +312,9 @@ class AgentParseService:
             if base_count is not None and count_spec is not None:
                 base_count_ok = count_spec.validate(base_count)[0]
             if count_spec is not None and not base_count_ok:
-                bare = _BARE_COUNT_RE.match(prompt)
-                if bare:
-                    value = _to_int(bare.group(1))
-                    if value is not None:
-                        new_parsed["newFacilityCount"] = value
+                value = parse_bare_count(prompt)
+                if value is not None:
+                    new_parsed["newFacilityCount"] = value
 
         intent = parsed.regionIntent or RegionIntent()
         previous_intent = previous.get("regionIntent") if isinstance(previous.get("regionIntent"), dict) else None

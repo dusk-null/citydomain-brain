@@ -1,0 +1,118 @@
+"""首期区域 Skills：只做输入 schema 校验并调用 RegionService；不在这里写 GIS 算法/坐标转换。"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import Field
+
+from app.agent.skills.base import SkillDefinition, SkillInput
+from app.agent.skills.registry import SkillRegistry
+from app.domain.region import RegionRecord
+
+
+class RegionSkillOutput(SkillInput):
+    """区域 Skill 的统一输出：完整区域记录（Geometry 为 GeoJSON dict，可 JSON 序列化）。"""
+
+    region: RegionRecord
+    reused: bool = False
+
+
+class ResolveAdministrativeInput(SkillInput):
+    name: str = Field(..., min_length=1, max_length=100, description="行政区名称，如 南山区 / 深圳市 / 广东省")
+    city: str | None = Field(default=None, max_length=100, description="用于消歧的上级城市；未知时不得猜测")
+    level: Literal["DISTRICT", "CITY", "PROVINCE"] = Field(default="DISTRICT", description="行政区级别")
+
+
+class ResolveAddressBufferInput(SkillInput):
+    address: str = Field(..., min_length=1, max_length=500, description="地址或地标名称，如 河南师范大学平原湖校区")
+    city: str | None = Field(default=None, max_length=100, description="用于地理编码消歧的上级城市")
+    radiusMeters: float = Field(..., gt=0, le=50_000, description="地址周边用于构造分析区域的半径（米），不是药店服务半径")
+
+
+class UseCurrentDrawingInput(SkillInput):
+    regionId: str = Field(..., min_length=1, max_length=100, description="当前 regionStore / 会话草稿里的区域 ID")
+
+
+def _resolve_administrative(payload: ResolveAdministrativeInput, container: Any) -> RegionSkillOutput:
+    region = container.region_service.create_administrative(payload.name, payload.city, payload.level)
+    return RegionSkillOutput(region=region, reused=False)
+
+
+def _resolve_address_buffer(payload: ResolveAddressBufferInput, container: Any) -> RegionSkillOutput:
+    region = container.region_service.create_address_buffer(payload.address, payload.city, payload.radiusMeters)
+    return RegionSkillOutput(region=region, reused=False)
+
+
+def _use_current_drawing(payload: UseCurrentDrawingInput, container: Any) -> RegionSkillOutput:
+    # RegionService.get_region 不存在时抛 AppError(REGION_NOT_FOUND)，由 SkillRegistry 记录为 FAILED，不伪装成功
+    region = container.region_service.get_region(payload.regionId)
+    return RegionSkillOutput(region=region, reused=True)
+
+
+def build_default_skill_registry() -> SkillRegistry:
+    registry = SkillRegistry(registry_version="1.0.0")
+    registry.register(
+        SkillDefinition(
+            name="region.resolve_administrative",
+            version="1.0.0",
+            title="解析行政区边界",
+            description="按行政区名称/上级城市/级别调用高德行政区边界并做 GCJ-02→WGS84 专用纠偏、标准化为 Polygon/MultiPolygon",
+            input_model=ResolveAdministrativeInput,
+            output_model=RegionSkillOutput,
+            handler=_resolve_administrative,
+            preconditions=("application_supported",),
+            data_dependencies=("AMap Web Service district boundary",),
+            timeout_seconds=30.0,
+            max_retries=0,
+            retry_policy="NONE（Provider 内已有有限退避重试）",
+            risk_level="MEDIUM",
+            permissions=("read:amap_regions", "write:region_store"),
+        )
+    )
+    registry.register(
+        SkillDefinition(
+            name="region.resolve_address_buffer",
+            version="1.0.0",
+            title="解析地址+半径缓冲区",
+            description="地理编码（GCJ-02→WGS84）后在适用 UTM 米制 CRS 构造欧氏圆缓冲区并返回标准化 Polygon",
+            input_model=ResolveAddressBufferInput,
+            output_model=RegionSkillOutput,
+            handler=_resolve_address_buffer,
+            preconditions=("application_supported",),
+            data_dependencies=("AMap Web Service geocode",),
+            timeout_seconds=30.0,
+            max_retries=0,
+            retry_policy="NONE（Provider 内已有有限退避重试）",
+            risk_level="MEDIUM",
+            permissions=("read:amap_regions", "write:region_store"),
+        )
+    )
+    registry.register(
+        SkillDefinition(
+            name="region.use_current_drawing",
+            version="1.0.0",
+            title="使用当前已绘制/已选区域",
+            description="按 regionId 读取用户已经绘制/确认并写入 RegionService 的区域；不重新计算几何",
+            input_model=UseCurrentDrawingInput,
+            output_model=RegionSkillOutput,
+            handler=_use_current_drawing,
+            preconditions=("application_supported", "current_region_available"),
+            data_dependencies=("session.currentRegionId / user drawing region",),
+            timeout_seconds=5.0,
+            max_retries=0,
+            retry_policy="NONE",
+            risk_level="LOW",
+            permissions=("read:region_store",),
+        )
+    )
+    return registry
+
+
+__all__ = [
+    "RegionSkillOutput",
+    "ResolveAdministrativeInput",
+    "ResolveAddressBufferInput",
+    "UseCurrentDrawingInput",
+    "build_default_skill_registry",
+]

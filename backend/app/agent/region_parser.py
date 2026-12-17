@@ -367,6 +367,31 @@ def _find_address(normalized: str) -> tuple[str | None, float | None]:
     return candidate, _extract_near_radius(normalized)
 
 
+def normalize_admin_intent(intent: RegionIntent) -> RegionIntent:
+    """规范化行政区意图：拆出“市+区县”、按后缀推断行政级别；不猜测未给出的上级城市。"""
+    name = (intent.name or "").strip()
+    city = (intent.city or "").strip() or None
+    level = intent.level
+    match = re.match(r"^(.+?市)(.+?(?:区|县|旗))$", name)
+    if match and level in ("DISTRICT", "UNKNOWN"):
+        city = city or match.group(1)
+        name = match.group(2)
+    if not name:
+        return intent
+    if name.endswith(("省", "自治区", "特别行政区")):
+        level = "PROVINCE"
+    elif name.endswith("市"):
+        level = "CITY"
+        city = city or name
+    elif name.endswith(("区", "县", "旗")):
+        level = "DISTRICT"
+    elif level == "UNKNOWN":
+        level = "DISTRICT"
+    if level == "PROVINCE":
+        city = None
+    return intent.model_copy(update={"name": name, "city": city, "level": level})
+
+
 def rule_parse_region(prompt: str) -> RegionIntent:
     text = (prompt or "").strip()
     if not text:

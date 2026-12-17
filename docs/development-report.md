@@ -18,7 +18,7 @@
 | 6 候选点生成与选址优化 | 完成 | 未覆盖区候选网格/兜底代表点、水体缓冲与最小间距硬约束；可解释单点评分（权重外置、版本记录、缺失维度不可用并重新归一化）；OR-Tools CP-SAT MCLP；What-if 同一快照/参数下多设施数量方案；选中集合与单点评分明确区分；最优性/可行/超时等状态 |
 | 7 Agent 工作流与任务系统 | 完成 | DeepSeek 结构化解析适配 + 规则回退；LangGraph 16 节点；Capability Registry；参数优先级与来源追踪；澄清（同 taskId 重新入队）；任务状态机；协作式取消与终态保护；SSE 事件注册表、回放/Last-Event-ID/keepalive；内存 EventPublisher；证据化报告 + LLM 润色数字证据校验 |
 | 8 前后端联调与地图可视化 | 完成 | Vue 3 三栏工作台、**Agent 对话主入口**（上下文状态条、区域确认卡/澄清卡、可折叠精确设置抽屉、快捷提示词+输入框+数据模式+发送/开始分析）、区域输入与绘制、对话/澄清/任务过程、SSE 手写解析与重连恢复、图层控制/图例/懒加载、候选点列表与评分详情、What-if、数据质量/算法口径/限制/报告视角；**高德地图 JS API 2.0 底图已接入**（`AMapMapCanvas.vue` + `amapCoords.ts` + `amapLoader.ts`，GCJ-02 显示与 WGS84↔GCJ-02 纠偏、MouseTool 绘制提交 GCJ02），保留内置 SVG 矢量地图作为无 Key/加载失败兜底；新增 `POST /agent/parse`（自然语言区域意图 ADMINISTRATIVE/ADDRESS_BUFFER/DRAWING_REFERENCE → 区域解析+地图定位+参数回显，不直接创建任务），`/analyses` 携带 `parsedParameters` 保留 LLM_PARSED 来源；`newFacilityCount=0` 仅现状覆盖（不生成候选点/不跑MCLP/What-if）；真实/模拟任务均在 AMap 与新对话流程下浏览器实测，内置兜底单独验证 |
-| 9 测试、性能优化与演示交付 | 完成 | 后端 **209 项**自动测试通过（1 项本地 PBF 集成测试默认跳过，已单独实测；含新增 `test_agent_parse.py` 9 项）；前端 typecheck/lint/test(10 项)/build 通过；浏览器 E2E 通过（新对话主入口 MOCK 全流程 + 地址/绘制/精确设置分支）；REAL 对话任务实测通过（新任务 `task_0f04dab8420d4fea`，152 药店/80 候选/2 选中）；55 条固定请求在线 LLM 解析评估复跑 46/55（83.6%）与离线规则回归通过；基准脚本与报告、README、演示脚本、20 张截图、样本快照、Git 提交 |
+| 9 测试、性能优化与演示交付 | 完成 | 后端 **220 项**自动测试通过（1 项本地 PBF 集成测试默认跳过，已单独实测；含 `test_agent_parse.py` 9 项 + **阶段 1 `test_agent_chat.py` 11 项**：`/agent/chat` 最小 LangGraph、区域 Skill Registry 白名单/前置/schema、重名澄清、地址+半径、多轮草稿、绘制指代、非法参数）；前端 typecheck/lint/test(10 项)/build 通过；浏览器 E2E 通过（新对话主入口 MOCK 全流程 + 地址/绘制/精确设置分支）；REAL 对话任务实测通过（新任务 `task_0f04dab8420d4fea`，152 药店/80 候选/2 选中）；55 条固定请求在线 LLM 解析评估复跑 46/55（83.6%）与离线规则回归通过；基准脚本与报告、README、演示脚本、20 张截图、样本快照、Git 提交 |
 
 ## 2. 交付物清单
 
@@ -63,7 +63,7 @@
 
 ## 3. 验收结果摘要
 
-- 自动测试：后端 `pytest tests -q` → **209 passed, 1 skipped**（新增 `tests/api/test_agent_parse.py` 9 项；默认跳过的是需要设置 `RUN_OSM_INTEGRATION=1` 的本地 PBF 集成测试，该测试单独运行已通过）；Ruff `All checks passed`；`pip check` 无冲突。前端 `typecheck`、`lint`（0 warning）、`npm test`（**10 passed**：SSE 解析器 5 项 + 前端 GCJ/WGS 坐标转换 5 项）、`build` 均通过（生产 JS 1.443 MB / gzip 491 KB；CSS 64.3 KB / gzip 11.95 KB）。
+- 自动测试：后端 `pytest tests -q` → **220 passed, 1 skipped**（`tests/api/test_agent_parse.py` 9 项 + **阶段 1 `tests/api/test_agent_chat.py` 11 项**；默认跳过的是需要设置 `RUN_OSM_INTEGRATION=1` 的本地 PBF 集成测试，该测试单独运行已通过）；Ruff `All checks passed`；`pip check` 无冲突。前端 `typecheck`、`lint`（0 warning）、`npm test`（**10 passed**：SSE 解析器 5 项 + 前端 GCJ/WGS 坐标转换 5 项）、`build` 均通过（生产 JS 1.443 MB / gzip 491 KB；CSS 64.3 KB / gzip 11.95 KB）。
 - 真实数据首轮实测快照（REAL，DeepSeek + 高德 + 本地 OSM，k=3）：
   - 区域：地址“深圳大学（深圳市）”+ 3000 m，输出 Polygon，28.26 km²，EPSG:32649，源 GCJ02 经专用转换→WGS84。
   - 参数：`newFacilityCount=3`、`serviceThresholdMeters=500` 均为 `LLM_PARSED/VALID`。
@@ -75,7 +75,7 @@
   - **本轮对话流程 REAL 实测（`e2e-real-chat.mjs`，task_0f04dab8420d4fea）**：新会话输入“在深圳大学附近 3 公里内分析药店覆盖，推荐 2 家，服务半径 500 米” → Agent 解析地址+半径 3000m、count=2、threshold=500（均 LLM_PARSED）→ 地图定位、区域确认卡（未确认前 URL 仍 /workspace）→ 点击确认卡「开始分析」→ 真实任务 OPTIMAL，生效 REAL；152 设施 marker、80 候选 marker、2 个绿色选中（cand_018、cand_038），面积覆盖率 71.5%（20.22 / 28.26 km²），耗时约 13.1 s；对话输入与确认截图为 `17-real-confirm.png` / `18-real-analysis-chat.png`。
   - **高德 JS API 2.0 地图验证**：在 `frontend/.env` 配置用户提供的 `VITE_AMAP_JS_KEY` / `VITE_AMAP_SECURITY_CODE` 后，真实任务在 Chrome 中以高德底图渲染（徽标 REAL）：设施/候选 marker、绿色 MCLP 选中标记、核心图层（region/facilities/coverage/candidates/uncovered_areas）由 AMap overlay 组成；按需打开道路图层加载 5665 条 OSM 道路 polyline；`e2e-real-view.mjs` 打开真实任务并点击地图上绿色候选标记 `cand_038` 打开右侧评分详情（marker click → store → 候选详情联动），截图 `09-real-analysis.png` / `10-real-candidates.png` 已更新为新对话 UI 下的任务视图。WGS84 业务图层转 GCJ-02 后与高德底图和 POI 位置对齐。
 - 模拟数据浏览器 E2E（MOCK，高德 JS API 2.0 引擎 + 对话主入口）：
-  - `e2e-mock.mjs`：打开工作台（精确设置默认收起）→ 输入“分析南山区药店覆盖，推荐 3 家，服务半径 800 米” → Agent 解析为深圳市南山区（行政区 200.75 km²），地图定位/区域确认卡，URL 仍 /workspace → 点上下文“半径”chip 打开精确设置并输入 1000m（USER_EXPLICIT）→ 选择 MOCK → 确认卡开始分析 → MOCK 结果 16 设施 / 65 候选 / 3 个 MCLP 选中（AMap 标记）、来源验证 `count=LLM_PARSED(3)` 与 `radius=USER_EXPLICIT(1000)` → 候选/What-if/数据质量/道路懒加载 → 返回工作台输入“改成只分析现状” → count=0、区域/半径保留、仍未建任务 → 确认后新任务 `SKIPPED_COVERAGE_ONLY`、空候选/无 candidate 图层/指标卡“未启用”、覆盖与需求代理仍输出 → 刷新恢复；全部通过，截图 01–10。
+  - `e2e-mock.mjs`：打开工作台（精确设置默认收起）→ 输入“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”→ Agent 解析为深圳市南山区（行政区 200.75 km²），地图定位/区域确认卡，URL 仍 /workspace → 点上下文“半径”chip 打开精确设置并输入 1000m（USER_EXPLICIT）→ 选择 MOCK → 确认卡开始分析 → MOCK 结果 16 设施 / 65 候选 / 3 个 MCLP 选中（AMap 标记）、来源验证 `count=LLM_PARSED(3)` 与 `radius=USER_EXPLICIT(1000)` → 候选/What-if/数据质量/道路懒加载 → 返回工作台输入“改成只分析现状” → count=0、区域/半径保留、仍未建任务 → 确认后新任务 `SKIPPED_COVERAGE_ONLY`、空候选/无 candidate 图层/指标卡“未启用”、覆盖与需求代理仍输出 → 刷新恢复；全部通过，截图 01–10。
   - `e2e-chat-regions.mjs`：A 地址+半径缺少新增数量 → 对话内澄清卡 → 点「只分析现状（0 家）」→ 来源为 USER_EXPLICIT 的 count=0 + 默认 800 半径（APPLICATION_DEFAULT）→ 输入“开始分析”文本确认才建任务 → ADDRESS_BUFFER 仅现状结果；B 点击地图左上「矩形」工具绘制 → 自动写回 regionStore 并回复“已锁定你绘制的区域（面积/顶点数）” → 澄清卡只分析现状 → 确认建任务 → USER_DRAWING、sourceCoordinateSystem=GCJ02、转换链含 GCJ02→WGS84、仅现状结果；C 精确设置抽屉选地址+半径（1200m）→ 自动同步为对话确认卡并回执，未建任务；全部通过，截图 11–16。
   - 内置 SVG 矢量兜底此前以空 Key 模式独立验证（`.map-svg` 正常渲染、无 AMap 根节点）；本轮 HMR/重启后仍保留该兜底代码路径（未重新跑空 Key 模式）。
 - 在线 Agent 固定集（复跑）：DeepSeek 结构化解析 55 条，`applicationType` 54/55、`newFacilityCount` 48/55、`serviceThresholdMeters` 54/55、三字段全对 46/55（83.6%）；差异逐条复核见 `docs/test-report.md`，无越权工具调用/文件访问/无证据数字被采纳。离线确定性规则解析测试 60 项全部通过。新 `regionIntent` 由规则/真实 LLM 对话 E2E 与 `test_agent_parse.py` 单独验证，不在旧 55 条三字段统计中。
@@ -87,7 +87,7 @@
 3. **网络覆盖未启用**：只有欧氏距离覆盖；路网连通性仅用于环境摘要/诊断与披露，不用于覆盖指标；不宣称真实步行时间/可达性。
 4. **需求代理非人口**：均匀网格或住宅小区等 POI 密度代理，不是人口数据；所有结果、UI、候选与图层均标注代理口径。
 5. **数据可用性限制**：高德分页上限（药店 10 页/住宅小区 4 页）可能截断；真实实测需求锚点 100/599，已 DEGRADED 警告；OSM 为本地快照，bridge/tunnel 标签按 way 计数不是独立结构数、缺失不能推断现实无桥；时效性未验证。
-6. **澄清恢复与对话确认语义**：任务级澄清仍是同一 taskId 重新入队重跑（非 LangGraph interrupt/checkpoint 就地恢复）；事件流在 clarification_required 后关闭，前端在提交后重新连接并按 eventId 去重。对话主入口的缺参澄清发生在 `/agent/parse` 的 `needsClarification` 阶段（尚未创建任务），确认卡/澄清卡补齐后才创建任务；`newFacilityCount=0` 是合法“只分析现状”值（min 0），任务完成但 `optimization.status=SKIPPED_COVERAGE_ONLY`、不生成候选点/不做 MCLP/What-if；需推荐时改为 1–12 家重新确认。区域名跨市重名未给上级城市时仅对深圳示范区的区名回退“深圳市”，其他歧义请用户补充城市。
+6. **澄清恢复与对话确认语义**：任务级澄清仍是同一 taskId 重新入队重跑（非 LangGraph interrupt/checkpoint 就地恢复）；事件流在 clarification_required 后关闭，前端在提交后重新连接并按 eventId 去重。对话主入口的缺参澄清发生在 `/agent/parse` 的 `needsClarification` 阶段（尚未创建任务），确认卡/澄清卡补齐后才创建任务；`newFacilityCount=0` 是合法“只分析现状”值（min 0），任务完成但 `optimization.status=SKIPPED_COVERAGE_ONLY`、不生成候选点/不做 MCLP/What-if；需推荐时改为 1–12 家重新确认。区域名跨市重名且未给上级城市时必须对话式澄清，绝不猜测默认城市（需提供“深圳市南山区”等完整名称）。
 7. **未实现项**：p-median/p-center、人口栅格、建筑/用地/规划数据、多行业策略（仅药店）、生产级持久化/认证/多实例；高德 JS 底图依赖外部 Key/白名单/网络，离线或失败时回退内置矢量地图（已披露设计行为）。
 8. **LLM 在线解析差异**：最新在线评估 46/55（83.6%）与规则期望完全一致（上轮 44/55，A07/A19 已对齐）；剩余差异为非法阈值 0 被保留后由校验拦截、对不支持行业也抽出数量（任务在 parse_intent 即失败 / `/agent/parse` 直接 `supported=false` 不解析区域不建任务）、A48 行业归类为 PHARMACY 但无数量/阈值。所有值均经后端校验/任务流程约束，不产生空间事实数字。
 9. **依赖告警**：pytest 有第三方库（langsmith / pyrosm / osmnx 等）DeprecationWarning，当前约 650 条（随测试数增加），不影响通过；未升级依赖以免偏离已验证的固定候选版本。

@@ -8,7 +8,7 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **209 passed, 1 skipped**（4.2 s；新增 `tests/api/test_agent_parse.py` 9 项对话预解析/仅现状；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过） |
+| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **220 passed, 1 skipped**（约 5 s；`test_agent_parse.py` 9 项 + **阶段 1 `test_agent_chat.py` 11 项**：最小 LangGraph/区域 Skill Registry/多轮/重名澄清/非法值；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段 1 细节见 [agent-chat-phase1.md](agent-chat-phase1.md) |
 | 后端 Ruff | `python -m ruff check app tests scripts/benchmark.py scripts/eval_agent_live.py` | All checks passed |
 | 后端依赖 | `python -m pip check` | No broken requirements found |
 | 前端 TypeScript | `npm run typecheck` | 通过（vue-tsc 无错误） |
@@ -47,7 +47,7 @@
 
 - 环境：`frontend/.env` 配置用户提供的高德 JS API Key/安全密钥（不打印）；`.amap-root[data-ready=true]`，底图瓦片正常加载；仅有无害 Canvas2D 性能提示，无 console/pageerror。
 - 初始：`.drawer-body` 不存在（精确设置默认收起）；上下文状态条 `区域：未选择 | 半径 默认 800m | 新增数量待解析 | REAL`；欢迎语说明“先说需求 → 定位地图 → 确认后才创建任务”。截图 `01-workspace-initial.png`。
-- 用户在对话输入框输入 **“分析南山区药店覆盖，推荐 3 家，服务半径 800 米”** → 发送（约 4.6 s，真实 DeepSeek + 高德 Web 服务）→ 得到 `深圳市南山区`（行政区，MultiPolygon，200.75 km²，760 顶点，高德 GCJ-02 → 内部 WGS84）；地图自动缩放到南山区、`data-rendered-layers` 含 `region`；**URL 仍为 /workspace，未创建任务**；上下文 `已选区域：深圳市南山区 · 行政区 | 半径 800m | 新增 3 家 | REAL`；对话出现区域确认卡（名称/类型/来源/坐标/几何/面积/顶点 + 开始分析/修改参数/重新选区域）。截图 `02-conversation-region-confirmed.png`。
+- 用户在对话输入框输入 **“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”** → 发送（约 4.6 s，真实 DeepSeek + 高德 Web 服务；注：按后续“重名必须澄清、不得猜测”硬约束，示例已改为带上级城市完整名称；历史截图中输入文字为旧版“南山区”）→ 得到 `深圳市南山区`（行政区，MultiPolygon，200.75 km²，760 顶点，高德 GCJ-02 → 内部 WGS84）；地图自动缩放到南山区、`data-rendered-layers` 含 `region`；**URL 仍为 /workspace，未创建任务**；上下文 `已选区域：深圳市南山区 · 行政区 | 半径 800m | 新增 3 家 | REAL`；对话出现区域确认卡（名称/类型/来源/坐标/几何/面积/顶点 + 开始分析/修改参数/重新选区域）。截图 `02-conversation-region-confirmed.png`。
 - 点上下文 **半径** chip → 精确设置抽屉打开（默认收起 → 自动展开）并聚焦服务半径输入框 → 改为 1000 并 Enter → 上下文 `半径 1000m`（来源 USER_EXPLICIT），区域与新增 3 家保留；收起抽屉。截图 `03-precise-settings-drawer.png`。
 - 选择 MOCK 数据模式（URL 仍 /workspace）→ 点确认卡「开始分析」→ 创建任务并进入 `/tasks/task_b256347e5cfa4389` → 结果 COMPLETED：AMap overlay 图层 `region,coverage,facilities,candidates,uncovered_areas`；16 个设施 marker、65 个候选、3 个绿色 MCLP 选中（`.cdb-amap-candidate.picked`）；AI 徽标 `DeepSeek 润色 · 数字证据校验通过`；来源验证 `newFacilityCount.effectiveValue=3/source=LLM_PARSED`、`serviceThresholdMeters.effectiveValue=1000/source=USER_EXPLICIT`；截图 `04-result-summary.png`。
 - 候选点 tab 点首行 → 详情 `cand_054`（截图 05）；方案对比 3 个 What-if 卡片（截图 06）；数据与口径（截图 07）；勾选道路图层 → `/layers/roads` 200 后 `data-rendered-layers` 含 `roads`（5665 条 OSM 道路 AMap Polyline overlay）。
@@ -80,7 +80,7 @@
 6. 左侧任务过程最大高度过大导致底部提示截断——调整 max-height 为 38%。
 7. 接入高德 JS API 2.0 时首版初始 zoom=12 且缩放按钮按 ±1 级别，导致同一拖拽得到的区域过大（3691 km²）——把初始 zoom 对齐到 14.5，按钮缩放改为 `Math.log2(1.45)` 级别增量，与内置矢量地图比例一致；复测约 37.3 km²、覆盖率 50.3%。
 8. 真实任务的候选标记被图层面板遮挡导致 E2E 点击超时——属于覆盖层交互遮挡；E2E 先点图层面板「收起」再点击可见标记，验证 marker→详情联动；实际用户同样可收起图层面板或点击其他可见候选。
-9. 对话初版输入“南山区”时高德 `fetch_district(name, city=None)` 因跨市重名返回 REGION_NOT_FOUND（用户示例期望深圳市南山区）→ Agent 对深圳示范区的区名在未给城市时优先按 `city=深圳市` 再解析一次；其他重名仍返回对话式消歧提示（不猜测其他城市）。
+9. 对话初版输入“南山区”时高德 `fetch_district(name, city=None)` 因跨市重名返回 REGION_NOT_FOUND。曾短暂对深圳示范区名回退“深圳市”再解析；后续按“重名且无上级城市必须澄清、不得猜测”的硬约束**已移除该回退**：现在 /agent/parse 与 /agent/chat 均返回 `REGION_NOT_FOUND` 对话式消歧提示，必须输入“深圳市南山区”等完整表达。对应 `test_agent_chat.py::test_chat_district_ambiguity_asks_for_city_instead_of_guessing` 覆盖。
 10. “只分析现状”最初会被当成缺少 `newFacilityCount` 或触发优化非法 k → 将 `newFacilityCount.minimum` 调整为 0（0=仅现状覆盖），`generate_candidates` 跳过候选生成并计算需求代理基线，`run_optimization` 跳过 MCLP/What-if，`build_evidence`/`report_builder`/前端指标卡/候选/What-if 各分支适配；补齐 API 测试。
 11. 对话确认后再建任务若仅传 `analysisConfig`，LLM 解析值会被错误当成 USER_EXPLICIT → `/analyses` 新增 `parsedParameters`（纯值，LLM_PARSED），store 分开保存，`extract_parameters` 优先采用；显式 `analysisConfig` 仍最高优先级；测试验证 count=LLM_PARSED、radius=USER_EXPLICIT。
 12. 用户在地图绘制或精确设置中换区域后，原 RegionSelector 直接写 regionStore 并回执旧格式说明，未进入对话确认 → regionStore 只写权威结果，Agent `syncCurrentRegion` 统一调用 `/agent/parse` 回执并弹出确认/澄清卡；`RegionSelector` 降级到默认收起的精确设置抽屉（embedded 模式），地图工具栏绘制仍随时可用。
@@ -106,7 +106,7 @@
 - 前端组件级单测未覆盖（Node 测试含 SSE 解析器 5 项 + 前端坐标转换 5 项，主流程由浏览器 E2E 覆盖）；响应式窄屏（≤1100px）布局通过 CSS 实现但未做移动设备真机 E2E；生产 Nginx 反代 SSE 配置未在本机实测（开发 Vite 代理已验证流式转发）。
 - 高德 JS API 2.0 已用用户提供的 Key 在 Chrome headless 验证（AMap 引擎 E2E + REAL 对话任务 + 矩形/多边形 MouseTool）；但 AMap 需要公网脚本/瓦片服务与域名白名单，其他部署域名必须在高德控制台配置白名单后复验；Key 失效/网络不可用时的自动回退逻辑代码已具备，本次只实测了“空 Key 主动兜底”，未对真实无效 Key 场景做浏览器实测（脚本加载失败将走同一 catch 回退）。
 - 对话会话草稿是进程内 MVP 存储：重启后端即丢失，多 Worker/多实例不共享；前端 `sessionStorage` 只保存 sessionId，不保存草稿，刷新页面后区域/历史对话也不保留（在任务页刷新只从任务权威状态恢复结果）。多用户/多标签页同一 sessionId 可能共享服务端草稿（单 Worker 演示环境可接受，生产化需持久化会话存储与鉴权隔离）。
-- 自然语言区域歧义：仅深圳示范区的区名在未给上级城市时自动回退“深圳市”；其他跨市重名依赖用户补充城市或精确设置。规则解析器只覆盖已验证的常见表达，未覆盖说法由 LLM 解析或请用户补充（但 LLM regionIntent 不参与 55 条旧统计；浏览器真实 E2E 已覆盖行政区/地址+3公里/指代绘制/改参/只现状）。
+- 自然语言区域歧义：跨市重名且未给上级城市时一律对话式要求补充城市/完整名称，不猜测默认城市；规则解析器只覆盖已验证的常见表达，未覆盖说法由 LLM 解析或请用户补充（但 LLM regionIntent 不参与 55 条旧统计；浏览器真实 E2E 已覆盖行政区/地址+3公里/指代绘制/改参/只现状；新 `/agent/chat` 阶段 1 另由 `test_agent_chat.py` 覆盖）。
 - 仅现状（newFacilityCount=0）只验证了 MOCK 流程和单元测试；REAL 模式本轮真实任务仍是推荐 2 家（非 0 值）；未生成候选点、What-if 为空的 UI 已用 MOCK 验证。Bare clarification answers（“2”/“两家”）仅后端单测，未在浏览器 E2E 中以裸文本输入验证（浏览器验证了澄清卡快速按钮）。
 - 高并发/多任务压力仅验证单 Worker 线程池默认 2 线程的可运行性；无多实例/持久化/断电压测（MVP 明确不支持）。
 - 真实数据依赖外部 Key 配额与本地 PBF 文件；CI 环境无 Key 时 REAL 路径只能靠失败路径与 fake Provider 测试验证，本次已在本机完成真实成功路径。
