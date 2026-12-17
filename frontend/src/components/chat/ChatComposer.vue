@@ -87,7 +87,9 @@ async function send(): Promise<void> {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+  if (event.isComposing) return
+  // Enter 发送；Shift+Enter 换行；Ctrl/Cmd+Enter 也发送（兼容旧提示）
+  if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     void send()
   }
@@ -108,7 +110,7 @@ function onKeydown(event: KeyboardEvent): void {
       rows="2"
       maxlength="4000"
       aria-label="用自然语言描述区域和分析需求"
-      placeholder="例如：分析南山区药店覆盖，推荐 3 家，服务半径 800 米；或：在深圳大学附近 3 公里内分析药店覆盖"
+      placeholder="例如：分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米；或：在深圳大学附近 3 公里内分析药店覆盖"
       :disabled="agent.parsing || agent.starting"
       @keydown="onKeydown"
     ></textarea>
@@ -126,7 +128,7 @@ function onKeydown(event: KeyboardEvent): void {
         class="btn send-btn"
         type="button"
         :disabled="sendDisabled"
-        :title="agent.parsing ? 'Agent 正在解析…' : '发送并解析区域与参数（Ctrl + Enter）；不会直接创建任务'"
+        :title="agent.parsing ? 'Agent 正在解析…' : '发送并解析区域与参数（Enter 发送，Shift+Enter 换行）；不会直接创建任务'"
         data-testid="send-prompt"
         @click="send"
       >
@@ -148,7 +150,7 @@ function onKeydown(event: KeyboardEvent): void {
     </div>
 
     <p class="mode-hint" :class="{ 'mode-mock': agent.dataMode === 'MOCK', 'mode-auto': agent.dataMode === 'AUTO' }">{{ dataModeHint }}</p>
-    <p class="flow-hint">发送只做「解析区域 + 地图定位 + 参数回显」；点击「开始分析」或回复“开始分析”确认后才创建任务。</p>
+    <p class="flow-hint">Enter 发送，Shift+Enter 换行。发送只做「解析区域 + 地图定位 + 参数回显」；点击「开始分析」或回复“开始分析”确认后才创建任务。</p>
     <div v-if="agent.error" class="error-box" role="alert">{{ agent.error }}</div>
     <div v-else-if="agent.actionError" class="error-box" role="alert">{{ agent.actionError }}</div>
   </section>

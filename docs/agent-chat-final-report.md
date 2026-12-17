@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **257 passed, 1 skipped, 1197 warnings**（约 8.6 s；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **260 passed, 1 skipped, 1238 warnings**（约 9.4 s；含后续修复 `test_agent_chat_small_talk.py` 3 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -57,7 +57,9 @@
 | **`e2e-chat-regions.mjs`** | **ALL GOOD**；A 地址澄清卡→文本确认 `task_1d525709c9114125`（count0 USER_EXPLICIT/radius 默认/无候选）；B 绘制自动同步→`task_e938f9bdd6cf4722`（GCJ02→WGS84、1.36 km²、无候选）；C 精确设置选区域自动回执未建任务；截图 11–16 刷新 |
 | 最终审计 UI（REAL 任务 `task_f3c66c9aeed14074`，临时 Playwright 脚本已删除） | ALL GOOD；数据与口径→后置校验与任务审计卡：后置校验通过、5 项 ✓、解释 LLM 润色通过、任务审计日志 **11 条**；展开：`#1 llm_parse`、`#2 map.locate_region`、`#3 spatial.normalize`、`#4 environment.detect`、`#5 coverage.euclidean`、`#6–#8 optimization.solve_mclp`（主解+What-if）、`#9 explanation.compose`、`#10 llm_explanation`、`#11 deterministic_validation`；截图 `19-audit-postvalidation.png` 已刷新 |
 
-最终服务已重启到阶段 16 代码：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
+最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
+
+> 后续用户反馈修复（见 [agent-chat-greeting-enter-fix.md](agent-chat-greeting-enter-fix.md)）：输入 `hello` 后 Enter 原本不会发送（仅点击发送/Ctrl+Enter）；已改为 Enter 发送、Shift+Enter 换行，并为整句寒暄（hello/你好 等）增加不调用 LLM/不建任务/不改草稿的友好回复 `parseSource=SMALL_TALK`。新增后端 3 项测试 → 总数 **260 passed, 1 skipped, 1238 warnings**；前端 build JS 1,453.77 kB / gzip 495.01 kB；新增 `frontend/scripts/e2e-hello.mjs` ALL GOOD、截图 20-hello-response.png；`e2e-mock` 重跑 task_c4c2197c9386408b / task_f543c0ff567f4f36 ALL GOOD。阶段 1–16 的其他验证见上表（最终 REAL 任务 task_f3c66c9aeed14074 等）。
 
 复现命令：
 

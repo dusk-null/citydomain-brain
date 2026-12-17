@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -57,6 +58,31 @@ def _is_confirm_text(text: str) -> bool:
     for char in (",", "，", "。", ".", "!", "！", "?", "？"):
         compact = compact.replace(char, "")
     return compact in _CONFIRM_COMMANDS
+
+
+# 轻量寒暄：不走 LLM/高德/对话图，不改变会话草稿，给用户一个可操作的开场回复
+_GREETINGS = {
+    "hello", "hi", "hey", "hiya", "yo", "hello there", "hi there", "hey there", "greetings",
+    "你好", "您好", "嗨", "哈喽", "嗨喽", "在吗", "在不在", "早上好", "下午好", "晚上好", "早安", "午安", "晚安",
+    "hello你好", "你好hello", "hello你好！", "你好hello！",
+}
+_GREETING_REPLY = (
+    "你好！我是城域智脑 CityDomain Brain，可以帮你做药店选址与覆盖分析。"
+    "请告诉我：分析哪个区域（例如“深圳市南山区”“深圳大学附近 3 公里”，或先在地图绘制区域）、"
+    "是否推荐新增药店（0–12 家，0 表示只分析现状）以及服务半径（默认 800 米）。"
+    "例如：“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”。"
+    "我只会先解析并在地图上定位、回显参数；你点击「开始分析」或回复“开始分析”确认后，才会创建分析任务。"
+)
+
+
+def _is_small_talk(text: str) -> bool:
+    compact = re.sub(r"[\s,，。.!！?？~～、]+", "", (text or "").strip().lower())
+    # 统一去掉标点后再比较，兼容 “Hello!” “你好呀？” 等简单变体
+    compact = compact.replace("呀", "").replace("啊", "") if compact in {"你好呀", "你好啊", "hello啊"} else compact
+    for item in _GREETINGS:
+        if compact == re.sub(r"[\s,，。.!！?？~～、]+", "", item.lower()):
+            return True
+    return False
 
 
 class AgentChatService:
@@ -360,9 +386,82 @@ class AgentChatService:
         }
         return AgentChatResponse.model_validate(data).model_dump(mode="json")
 
+    def _small_talk_response(self, prepared: dict[str, Any]) -> dict[str, Any]:
+        """寒暄/问候：直接友好回应，不调用 LLM/高德、不进入对话图、不修改既有会话草稿、不创建任务。"""
+        settings = self.container.settings
+        elapsed_ms = round(max(0.0, time.monotonic() - float(prepared.get("started_monotonic") or time.monotonic())) * 1000.0, 1)
+        budget = {
+            "elapsedMs": elapsed_ms,
+            "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
+            "tokenUsage": {},
+            "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
+            "toolCallsUsed": 0,
+            "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
+            "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0),
+            "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
+        }
+        turn_audit = {
+            "turnId": prepared["turn_id"],
+            "at": prepared["updated_at"],
+            "parseSource": "SMALL_TALK",
+            "llm": {
+                "source": "SMALL_TALK",
+                "skipped": True,
+                "model": None,
+                "temperature": None,
+                "seed": None,
+                "promptVersion": None,
+                "rawOutput": None,
+                "tokenUsage": {},
+                "attempts": 0,
+                "fallbackReason": None,
+                "validation": {"status": "SKIPPED", "errors": []},
+            },
+            "budget": budget,
+            "needsClarification": False,
+            "needsRegion": False,
+            "taskCreated": None,
+        }
+        data: dict[str, Any] = {
+            "sessionId": prepared["session_id"],
+            "turnId": prepared["turn_id"],
+            "reply": _GREETING_REPLY,
+            "supported": True,
+            "parseSource": "SMALL_TALK",
+            "warning": None,
+            "warnings": [],
+            "regionIntent": {},
+            "regionResolved": None,
+            "regionError": None,
+            "needsRegion": False,
+            "parameters": {},
+            "parameterCatalog": [],
+            "clarifications": [],
+            "needsClarification": False,
+            "canConfirm": False,
+            "draft": None,
+            "uiEvents": [{"type": "agent_text", "data": {"text": _GREETING_REPLY}}],
+            "skillCalls": [],
+            "taskCreated": None,
+            "plannedSkills": [],
+            "capabilityPlan": {},
+            "workflow": {
+                "graph": "agent_conversation",
+                "nodes": list(CONVERSATION_NODE_NAMES),
+                "parseSource": "SMALL_TALK",
+                "warnings": [],
+            },
+            "updatedAt": prepared["updated_at"],
+            "budget": budget,
+            "turnAudit": turn_audit,
+        }
+        return AgentChatResponse.model_validate(data).model_dump(mode="json")
+
     # ------------------------------------------------------------------ chat
     def chat(self, req: AgentChatRequest) -> dict[str, Any]:
         prepared = self._prepare_turn(req)
+        if not prepared["confirmation_requested"] and _is_small_talk(prepared["prompt"]):
+            return self._small_talk_response(prepared)
         blocked = self._precheck_budget(prepared)
         if blocked:
             return self._error_response(prepared, blocked[0], blocked[1])
@@ -411,6 +510,10 @@ class AgentChatService:
             return
         session_id = prepared["session_id"]
         turn_id = prepared["turn_id"]
+        if not prepared["confirmation_requested"] and _is_small_talk(prepared["prompt"]):
+            yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
+            yield self._sse("agent_result", self._small_talk_response(prepared))
+            return
         blocked = self._precheck_budget(prepared)
         if blocked:
             yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": blocked[0], "message": blocked[1]})

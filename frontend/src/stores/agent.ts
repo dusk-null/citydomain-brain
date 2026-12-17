@@ -231,6 +231,12 @@ export const useAgentStore = defineStore('agent', () => {
         if (evt.event === 'agent_progress' && evt.data?.node) streamNode.value = String(evt.data.node)
       })
       lastUiEvents.value = resp.uiEvents ?? []
+      lastTurnAudit.value = resp.turnAudit ?? null
+      if (resp.parseSource === 'SMALL_TALK') {
+        // 寒暄：后端快速友好回复，不改动当前会话草稿/区域/参数，也不创建任务
+        chat.addAssistant(resp.reply, 'info')
+        return true
+      }
       if (!resp.supported) {
         chat.addAssistant(resp.reply || '当前版本仅支持药店（PHARMACY）场景。', 'error')
         return false
