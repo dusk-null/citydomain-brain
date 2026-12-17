@@ -80,6 +80,8 @@
   - 内置 SVG 矢量兜底此前以空 Key 模式独立验证（`.map-svg` 正常渲染、无 AMap 根节点）；本轮 HMR/重启后仍保留该兜底代码路径（未重新跑空 Key 模式）。
 - 在线 Agent 固定集（复跑）：DeepSeek 结构化解析 55 条，`applicationType` 54/55、`newFacilityCount` 48/55、`serviceThresholdMeters` 54/55、三字段全对 46/55（83.6%）；差异逐条复核见 `docs/test-report.md`，无越权工具调用/文件访问/无证据数字被采纳。离线确定性规则解析测试 60 项全部通过。新 `regionIntent` 由规则/真实 LLM 对话 E2E 与 `test_agent_parse.py` 单独验证，不在旧 55 条三字段统计中。
 
+- **阶段 3（前端迁移，最新）**：前端对话主入口已从 `/agent/parse + /analyses` 迁移到 `/agent/chat`：普通轮 `message` 解析、确认轮 `confirm:true` 建任务（只认 `taskCreated` 才路由 `/tasks/:id`）；新增 `AgentTaskCard.vue`（task_card）与 `AgentUiMessageType` 六类消息定义（user/agent_text/region_card/clarification_card/task_card/error_card），`uiEvents` 写入 `agentStore.lastUiEvents`；`regionStore → 地图` 联动与精确设置/绘制保持。前端 typecheck/lint/npm test(10)/build 通过（770 modules，JS 1.445 MB/gzip 491.9 KB）；后端 225 passed,1 skipped；`e2e-mock`、`e2e-chat-regions`、`e2e-real-chat`、`e2e-real-view` 全部在新前端上重跑通过并刷新截图 01–18。详见 `docs/agent-chat-phase3-frontend.md`。真实流式回复、其余数据/GIS Skill、统一对话图与审计/后置校验仍为后续阶段。
+
 ## 4. 已披露偏离与限制（必须随交付说明）
 
 1. **地图引擎与 Key 配置（已接入高德 JS API 2.0）**：当前默认使用高德 JS API 2.0 底图（`frontend/.env` 的 `VITE_AMAP_JS_KEY`、`VITE_AMAP_SECURITY_CODE`，用户提供的 Key 已实测）。WGS84 图层逐点纠偏为 GCJ-02 叠加；高德 MouseTool 绘制结果显式以 `coordinateSystem:"GCJ02"` 提交后端纠偏；`VITE_*` 会进入浏览器产物，只允许放公开的 JS API Key/安全密钥。没有 Key、脚本加载失败或地图初始化异常时自动回退**内置 WGS84 SVG 矢量地图**并显示提示；部署到新域名需更新高德控制台域名白名单（本机 `127.0.0.1`/`localhost` 已验证）。详见 `implementation-notes.md §10`。
@@ -90,7 +92,7 @@
 6. **澄清恢复与对话确认语义**：任务级澄清仍是同一 taskId 重新入队重跑（非 LangGraph interrupt/checkpoint 就地恢复）；事件流在 clarification_required 后关闭，前端在提交后重新连接并按 eventId 去重。对话主入口的缺参澄清发生在 `/agent/parse` 的 `needsClarification` 阶段（尚未创建任务），确认卡/澄清卡补齐后才创建任务；`newFacilityCount=0` 是合法“只分析现状”值（min 0），任务完成但 `optimization.status=SKIPPED_COVERAGE_ONLY`、不生成候选点/不做 MCLP/What-if；需推荐时改为 1–12 家重新确认。区域名跨市重名且未给上级城市时必须对话式澄清，绝不猜测默认城市（需提供“深圳市南山区”等完整名称）。
 7. **未实现项**：p-median/p-center、人口栅格、建筑/用地/规划数据、多行业策略（仅药店）、生产级持久化/认证/多实例；高德 JS 底图依赖外部 Key/白名单/网络，离线或失败时回退内置矢量地图（已披露设计行为）。
 8. **LLM 在线解析差异**：最新在线评估 46/55（83.6%）与规则期望完全一致（上轮 44/55，A07/A19 已对齐）；剩余差异为非法阈值 0 被保留后由校验拦截、对不支持行业也抽出数量（任务在 parse_intent 即失败 / `/agent/parse` 直接 `supported=false` 不解析区域不建任务）、A48 行业归类为 PHARMACY 但无数量/阈值。所有值均经后端校验/任务流程约束，不产生空间事实数字。
-9. **依赖告警**：pytest 有第三方库（langsmith / pyrosm / osmnx 等）DeprecationWarning，当前约 650 条（随测试数增加），不影响通过；未升级依赖以免偏离已验证的固定候选版本。
+9. **依赖告警**：pytest 有第三方库（langsmith / pyrosm / osmnx 等）DeprecationWarning，当前约 750 条（随测试数增加），不影响通过；未升级依赖以免偏离已验证的固定候选版本。
 
 ## 5. 复现命令
 

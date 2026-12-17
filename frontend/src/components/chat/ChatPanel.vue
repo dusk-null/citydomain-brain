@@ -5,6 +5,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
 
 import AgentClarificationCard from './AgentClarificationCard.vue'
+import AgentTaskCard from './AgentTaskCard.vue'
 import RegionConfirmCard from './RegionConfirmCard.vue'
 
 const chat = useChatStore()
@@ -41,6 +42,7 @@ watch(
 
     <RegionConfirmCard v-if="agent.draft?.regionResolved" />
     <AgentClarificationCard v-if="agent.clarifications.length" />
+    <AgentTaskCard v-if="agent.latestTask" />
   </section>
 </template>
 

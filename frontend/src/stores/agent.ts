@@ -1,17 +1,18 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { parseAgentMessage } from '@/api/agent'
-import type { AgentParameterCatalogItem, AgentParseResponse, AgentRegionError, AgentRegionIntent } from '@/api/agent'
-import { apiErrorMessage } from '@/api/http'
-import { createAnalysis } from '@/api/tasks'
+import { chatWithAgent } from '@/api/agent'
 import type {
-  ClarificationField,
-  CreateAnalysisPayload,
-  DataMode,
-  ParameterValue,
-  RegionRecord,
-} from '@/api/types'
+  AgentChatPayload,
+  AgentChatResponse,
+  AgentParameterCatalogItem,
+  AgentRegionError,
+  AgentRegionIntent,
+  AgentTaskCreated,
+  AgentUiEvent,
+} from '@/api/agent'
+import { apiErrorMessage } from '@/api/http'
+import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
 
 import { useChatStore } from './chat'
 import { useMapStore } from './map'
@@ -106,6 +107,10 @@ export const useAgentStore = defineStore('agent', () => {
   const settingsFocus = ref<SettingsFocus | null>(null)
   const settingsRequest = ref(0)
   const draftVersion = ref(0)
+  /** 最近一轮 /agent/chat 的 uiEvents（区域卡/澄清卡/确认卡/任务卡/错误卡的状态来源） */
+  const lastUiEvents = ref<AgentUiEvent[]>([])
+  /** 当前已创建的任务摘要：用于对话内 task_card；任务明细/进度由 taskStore + TaskProgress 提供 */
+  const latestTask = ref<AgentTaskCreated | null>(null)
 
   const clarifications = computed<ClarificationField[]>(() => draft.value?.clarifications ?? [])
   const needsClarification = computed(() => clarifications.value.length > 0)
@@ -152,7 +157,11 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  function applyResponse(resp: AgentParseResponse, lastPrompt: string): void {
+  function applyResponse(
+    resp: AgentChatResponse,
+    lastPrompt: string,
+    options: { preserveStarted?: boolean } = {},
+  ): void {
     const previousCatalog = draft.value?.parameterCatalog ?? []
     draft.value = {
       regionId: resp.regionResolved?.regionId ?? resp.draft?.regionId ?? null,
@@ -163,9 +172,11 @@ export const useAgentStore = defineStore('agent', () => {
       parameterCatalog: resp.parameterCatalog ?? previousCatalog,
       clarifications: resp.clarifications ?? [],
       lastPrompt,
-      startedTaskId: null,
+      startedTaskId: options.preserveStarted ? (draft.value?.startedTaskId ?? null) : null,
       updatedAt: resp.updatedAt,
     }
+    lastUiEvents.value = resp.uiEvents ?? []
+    if (!options.preserveStarted) latestTask.value = null
     if (resp.sessionId) {
       sessionId.value = resp.sessionId
       rememberSessionId(resp.sessionId)
@@ -186,13 +197,15 @@ export const useAgentStore = defineStore('agent', () => {
     actionError.value = null
     try {
       const context = buildContext()
-      const payload = {
+      const payload: AgentChatPayload = {
         sessionId: sessionId.value,
-        userPrompt: trimmed,
+        message: trimmed,
+        dataMode: dataMode.value,
         currentRegionId: options.currentRegionId ?? regionStore.current?.regionId ?? null,
         ...(context ? { context } : {}),
       }
-      const resp = await parseAgentMessage(payload)
+      const resp = await chatWithAgent(payload)
+      lastUiEvents.value = resp.uiEvents ?? []
       if (!resp.supported) {
         chat.addAssistant(resp.reply || '当前版本仅支持药店（PHARMACY）场景。', 'error')
         return false
@@ -285,6 +298,7 @@ export const useAgentStore = defineStore('agent', () => {
       clarifications: current.clarifications.filter((field) => field.parameterName !== name),
     }
     draftVersion.value += 1
+    latestTask.value = null
     if (!options.silent) {
       chat.addSystem(
         `参数已更新：${PARAM_LABELS[name] ?? name} = ${fmtParam(spec, normalized)}（用户显式输入，优先级最高；待你确认后才会开始分析）。`,
@@ -317,6 +331,12 @@ export const useAgentStore = defineStore('agent', () => {
     return true
   }
 
+  /**
+   * 用户确认后调用 /agent/chat（confirm:true）：
+   * - 不在前端拼 /analyses 请求，也不在前端拼 analysisConfig/parsedParameters；发送的是用户当前草稿 context
+   * - 后端 Planner 只经白名单 task.create_analysis Skill 调 TaskService.create_task
+   * - 只有返回 taskCreated 才视为成功；澄清/错误响应不改 startedTaskId、不伪造任务
+   */
   async function startAnalysis(): Promise<string | null> {
     const current = draft.value
     const region = current?.regionResolved
@@ -329,33 +349,32 @@ export const useAgentStore = defineStore('agent', () => {
     starting.value = true
     error.value = null
     actionError.value = null
+    const previousLastPrompt = current.lastPrompt || '分析当前区域药店覆盖情况'
     try {
-      const analysisConfig: NonNullable<CreateAnalysisPayload['analysisConfig']> = {}
-      const parsedParameters: Record<string, unknown> = {}
-      for (const [name, param] of Object.entries(current.parameters)) {
-        if (param.validationStatus !== 'VALID' || param.effectiveValue === null || param.effectiveValue === undefined) continue
-        if (param.source === 'USER_EXPLICIT') {
-          analysisConfig[name] = { value: param.effectiveValue, source: 'USER_EXPLICIT', userConfirmed: true }
-        } else if (param.source === 'LLM_PARSED') {
-          parsedParameters[name] = param.effectiveValue
-        }
-        // APPLICATION_DEFAULT 不随请求发送，由后端按当前行业配置重新填默认值
-      }
-      const payload: CreateAnalysisPayload = {
+      const context = buildContext()
+      const resp = await chatWithAgent({
         sessionId: sessionId.value,
-        region: { regionId: region.regionId },
-        applicationType: 'PHARMACY',
-        userPrompt: current.lastPrompt || '分析当前区域药店覆盖情况',
+        confirm: true,
         dataMode: dataMode.value,
+        ...(context ? { context } : {}),
+      })
+      lastUiEvents.value = resp.uiEvents ?? []
+      if (resp.supported && resp.taskCreated) {
+        applyResponse(resp, previousLastPrompt, { preserveStarted: true })
+        latestTask.value = resp.taskCreated
+        if (draft.value) {
+          draft.value.startedTaskId = resp.taskCreated.taskId
+          draftVersion.value += 1
+        }
+        if (resp.reply) chat.addAssistant(resp.reply, 'result')
+        return resp.taskCreated.taskId
       }
-      if (Object.keys(analysisConfig).length > 0) payload.analysisConfig = analysisConfig
-      if (Object.keys(parsedParameters).length > 0) payload.parsedParameters = parsedParameters
-      const created = await createAnalysis(payload)
-      current.startedTaskId = created.taskId
-      draft.value = { ...current }
-      draftVersion.value += 1
-      chat.addSystem(`分析任务已确认并进入后台队列：${created.taskId} · 请求数据模式 ${created.requestedDataMode}`, 'info')
-      return created.taskId
+      // 确认未成功：可能是后端重新校验后又要求澄清/区域，或 task.create_analysis 失败
+      if (resp.supported) applyResponse(resp, previousLastPrompt)
+      const kind = resp.needsClarification ? 'clarification' : 'error'
+      if (resp.reply) chat.addAssistant(resp.reply || '创建分析任务失败', kind)
+      if (!resp.needsClarification) error.value = resp.reply || '创建分析任务失败'
+      return null
     } catch (err) {
       error.value = apiErrorMessage(err)
       chat.addError(`创建分析任务失败：${error.value}`)
@@ -400,6 +419,8 @@ export const useAgentStore = defineStore('agent', () => {
     settingsFocus,
     settingsRequest,
     draftVersion,
+    lastUiEvents,
+    latestTask,
     clarifications,
     needsClarification,
     needsRegion,

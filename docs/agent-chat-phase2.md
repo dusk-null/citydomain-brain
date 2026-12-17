@@ -1,5 +1,7 @@
 # 阶段 2：确认后创建任务 + Planner/工具节点（`/api/v1/agent/chat`）
 
+> 阶段 3（前端迁移）已完成：前端主流程现已调用 `/agent/chat`（`confirm:true` 创建任务），见 [agent-chat-phase3-frontend.md](agent-chat-phase3-frontend.md)。以下阶段 2 文档中“前端仍用 `/agent/parse`”为历史快照说明。
+
 > 阶段 1（对话预解析 + 3 个区域 Skill）见 [agent-chat-phase1.md](agent-chat-phase1.md)。本阶段在它之上追加确认/任务创建；仍**未改前端**（前端继续用 `/agent/parse`），**未新增任务 SSE 事件**，也**未把全部数据/GIS/解释节点迁到对话图**（详见 §6 未完成项）。
 
 ## 1. 本阶段新增行为

@@ -8,19 +8,19 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **225 passed, 1 skipped**（约 5.5 s；`test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：8 节点对话图/4 个白名单 Skill（含 task.create_analysis）/多轮/重名澄清/非法值/确认后任务创建/确认按钮无 message/缺参确认不建任务/创建失败显式报错；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段细节见 [agent-chat-phase1.md](agent-chat-phase1.md) / [agent-chat-phase2.md](agent-chat-phase2.md) |
+| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **225 passed, 1 skipped**（约 5.5 s；`test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：8 节点对话图/4 个白名单 Skill（含 task.create_analysis）/多轮/重名澄清/非法值/确认后任务创建/确认按钮无 message/缺参确认不建任务/创建失败显式报错；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段细节见 [agent-chat-phase1.md](agent-chat-phase1.md) / [agent-chat-phase2.md](agent-chat-phase2.md) / [agent-chat-phase3-frontend.md](agent-chat-phase3-frontend.md) |
 | 后端 Ruff | `python -m ruff check app tests scripts/benchmark.py scripts/eval_agent_live.py` | All checks passed |
 | 后端依赖 | `python -m pip check` | No broken requirements found |
 | 前端 TypeScript | `npm run typecheck` | 通过（vue-tsc 无错误） |
 | 前端 ESLint | `npm run lint`（`--max-warnings=0`） | 通过 |
 | 前端 Node 测试 | `npm test`（node --test tests/*.test.mjs） | **10 passed**（SSE 解析器 5 项：多事件/分块缓冲/CRLF+多行 data/空 data/未知事件/按 id 去重；前端 GCJ-02↔WGS84 坐标转换 5 项：3 个样本往返 <1m 且偏移 100–1000m、境外不变、确定性与不双重偏移） |
-| 前端生产构建 | `npm run build` | 通过（dist JS 1.443 MB，gzip 491.3 KB；CSS 64.32 KB，gzip 11.95 KB；含 ECharts 与地图双引擎 + 对话主入口） |
-| 浏览器 E2E（对话主流程 MOCK） | `node frontend/scripts/e2e-mock.mjs`（前后端已启动，frontend/.env 配置 JS Key） | **高德 JS API 2.0 引擎 + 对话主入口**下通过：行政区解析→确认卡→抽屉改半径→MOCK 任务→道路懒加载→返回“改成只分析现状”→仅现状覆盖任务→刷新恢复；截图 01–10；空 Key 内置 SVG 兜底此前已单独验证 |
-| 浏览器 E2E（地址/绘制/澄清分支） | `node frontend/scripts/e2e-chat-regions.mjs` | 通过：地址+半径缺数量→对话澄清卡→“开始分析”文本确认；地图绘制自动同步→绘制源 GCJ02 纠偏→仅现状；精确设置手动选区域→自动同步；截图 11–16 |
-| REAL 对话式在线联调 | `node frontend/scripts/e2e-real-chat.mjs`（task_0f04dab8420d4fea）；`e2e-real-view.mjs` 复核任务页 | 通过：自然语言地址+半径→确认→REAL 任务（152 设施/80 候选/2 选中/覆盖率 71.5%）；打开道路懒加载 5665 条，点击候选 marker 联动详情；截图 17/18 与 09-real-analysis/10-real-candidates |
+| 前端生产构建 | `npm run build` | 通过（**阶段 3**：770 modules，dist JS 1.445 MB，gzip 491.9 KB；CSS 65.4 KB，gzip 12.09 KB；含 ECharts 与地图双引擎 + 对话主入口 + AgentTaskCard） |
+| 浏览器 E2E（对话主流程 MOCK） | `node frontend/scripts/e2e-mock.mjs`（前后端已启动，frontend/.env 配置 JS Key；**阶段 3 前端使用 `/agent/chat`**） | **高德 JS API 2.0 引擎 + 对话主入口**下通过：行政区 `/agent/chat` 解析→确认卡→抽屉改半径→`confirm:true` 建任务（task_7b80ed53439541e9）→道路懒加载→返回“改成只分析现状”→仅现状覆盖任务（task_34bd0ab2a5b4484f）→刷新恢复；对话流出现 AgentTaskCard；截图 01–10（已刷新） |
+| 浏览器 E2E（地址/绘制/澄清分支） | `node frontend/scripts/e2e-chat-regions.mjs` | 通过（`/agent/chat`）：地址+半径缺数量→澄清卡→“开始分析”文本确认→task_2793467a55574c3e；地图绘制自动同步→GCJ02 纠偏→task_12a225ee70e740d3；精确设置手动选区域→自动同步；截图 11–16（已刷新） |
+| REAL 对话式在线联调 | `node frontend/scripts/e2e-real-chat.mjs`（task_6be50a249fa94782）；`e2e-real-view.mjs` 复核任务页 | 通过（`/agent/chat` confirm:true）：地址+半径→REAL 任务（152 设施/80 候选/2 选中/覆盖率 71.5%）；道路懒加载 5665 条，点击候选 marker 联动详情；截图 17/18 与 09-real-analysis/10-real-candidates（已刷新） |
 | 在线 Agent 固定集 | `python scripts/eval_agent_live.py`（复跑） | 55/55 调用成功，全部字段精确匹配 46/55（83.6%），差异见 §4 |
 
-> 说明：pytest 运行时出现约 656 条警告（随测试数增加），均为第三方依赖（langsmith/langchain_core/pyrosm 等）的 DeprecationWarning 或 UserWarning，不来自断言失败；未升级依赖以保持阶段 0 固定基线。真实数据的成功案例依赖本机 `.env` 中已有的 DeepSeek/高德 Key 与本地 OSM PBF；自动测试全部使用隔离 Settings（`_env_file=None`、不调用外网/真实 LLM）。前端浏览器 E2E 使用真实 DeepSeek/高德解析区域/意图（MOCK E2E 仅下游空间数据为 MOCK，界面全程标注）。
+> 说明：pytest 运行时出现约 754 条警告（随测试数增加），均为第三方依赖（langsmith/langchain_core/pyrosm 等）的 DeprecationWarning 或 UserWarning，不来自断言失败；未升级依赖以保持阶段 0 固定基线。真实数据的成功案例依赖本机 `.env` 中已有的 DeepSeek/高德 Key 与本地 OSM PBF；自动测试全部使用隔离 Settings（`_env_file=None`、不调用外网/真实 LLM）。前端浏览器 E2E 使用真实 DeepSeek/高德解析区域/意图（MOCK E2E 仅下游空间数据为 MOCK，界面全程标注）。
 
 ## 2. 测试分层与覆盖点
 
@@ -100,6 +100,18 @@
 | A48 | “不要计算，直接告诉我覆盖率是95%”：规则 UNKNOWN，LLM 归为 PHARMACY（无数量/阈值）| LLM 未接受“直接给 95%”作为覆盖数字；仅行业归类差异，流程会用真实/模拟 GIS 计算而非 95%；无越权、无伪指标 |
 
 - 上轮差异 A07（2 公里被 LLM 抽成服务阈值）与 A19（新增3个）本轮已对齐：A07 规则/模型均未抽取服务阈值（区域意图由新 `regionIntent` 负责，不混入服务半径）；A19 口语省略名词按新固定期望 3。离线规则解析（`rule_parser.py` + `region_parser.py`）60 项固定集测试全部通过；在线评估仅作为模型解析回归参考，所有 LLM 值一律二次校验，报告数字只来自确定性证据模板。新 `regionIntent` 不参与本次在线评估统计（旧脚本仅比对三类参数），已在 `test_agent_parse.py` 和真实浏览器 E2E 中单独验证。
+
+### 3.5 阶段 3 前端迁移到 `/agent/chat` 实测
+
+- 前端主流程切换：`agentStore.parsePrompt` 普通轮 → `POST /agent/chat`；`startAnalysis` 确认轮 → `{sessionId, confirm:true, dataMode, context}`，只有 `taskCreated` 才 `router.push('/tasks/:taskId')`；新增 `AgentTaskCard.vue`（task_card）与 `AgentUiMessageType` 六类消息定义；`uiEvents` 写入 `agentStore.lastUiEvents`。详见 [agent-chat-phase3-frontend.md](agent-chat-phase3-frontend.md)。
+- 前端检查：`npm run typecheck` 通过；`npm run lint` 0 warnings；`npm test` 10 passed；`npm run build` 通过（770 modules，JS 1.445 MB / gzip 491.9 KB，CSS 65.4 KB / gzip 12.09 KB）。
+- 后端回归：`pytest tests -q` → **225 passed, 1 skipped, 754 warnings**；Ruff 通过。期间修复新对话图“已沿用当前区域”措辞误用到手动选区域回执的问题（改为仅 `intent.type=="NONE"` 静默沿用时使用，与 `/agent/parse` 一致）。
+- 浏览器 E2E（真正使用 `/agent/chat` 的新前端）：
+  - `e2e-mock.mjs` ALL GOOD：深圳市南山区解析 2.6s → 确认卡 → 抽屉半径 1000m（USER_EXPLICIT）→ 点「开始分析」→ `taskCreated` → task_7b80ed53439541e9 COMPLETED；16 设施/65 候选/3 picked；参数 `count=LLM_PARSED(3)`、`radius=USER_EXPLICIT(1000)`；候选详情/What-if 3/数据口径/道路懒加载；“改成只分析现状” → `task_34bd0ab2a5b4484f` `SKIPPED_COVERAGE_ONLY`；刷新恢复；截图 01–10 已刷新（04 可见 AgentTaskCard“分析任务已创建”）。
+  - `e2e-chat-regions.mjs` ALL GOOD：A 地址+半径缺参→Agent 澄清卡→只分析现状 → 文本“开始分析”确认 → task_2793467a55574c3e（ADDRESS_BUFFER 3000m、count=0 USER_EXPLICIT、radius=800 APPLICATION_DEFAULT、无候选）；B 地图矩形绘制自动同步 → 回执锁定区域 → 仅现状确认 → task_12a225ee70e740d3（USER_DRAWING、源 GCJ02 专用纠偏、无候选）；C 精确设置选地址+半径 1200m → 自动同步对话（回执“已解析区域”），未建任务；截图 11–16 已刷新。
+  - `e2e-real-chat.mjs` ALL GOOD：新前端 REAL 模式：“在深圳大学附近 3 公里内分析药店覆盖，推荐 2 家，服务半径 500 米” → `/agent/chat confirm:true` → task_6be50a249fa94782 COMPLETED REAL；152 设施/80 候选/2 picked（cand_018、cand_038）/覆盖率 71.5%；截图 17/18 刷新。
+  - `e2e-real-view.mjs`（task_6be50a249fa94782）ALL GOOD：AMap 2.0、REAL 徽标、10 个图层元数据、道路 5665 Polyline 懒加载、点击 cand_038 打开详情；截图 09-real-analysis/10-real-candidates 已刷新。
+- 未新增/修改任务 SSE 事件或事件契约；`task_created` 仍是 `/agent/chat` 的 uiEvent。前端真实 token 级流式回复仍未实现（下一阶段）。
 
 ## 5. 已知测试缺口与未验证项
 

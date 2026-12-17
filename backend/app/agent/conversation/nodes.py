@@ -243,9 +243,9 @@ class ConversationNodes:
         def finish(result: SkillResult | None, *, generated_skill: str | None = None) -> dict[str, Any]:
             if result is not None and result.success and result.output:
                 region = result.output.get("region") or {}
-                reused = bool(intent.type == "NONE" and base_region_id and region.get("regionId") == base_region_id) or bool(
-                    result.output.get("reused")
-                )
+                # “已沿用当前区域”仅用于用户未表达新区域、静默沿用会话区域的场景；
+                # 明确指代/手动选择/当前区域 skill 复用不应改变回执措辞（与 /agent/parse 语义一致）。
+                reused = bool(intent.type == "NONE" and base_region_id and region.get("regionId") == base_region_id)
                 return {
                     "region_resolved": region,
                     "region_error": None,
