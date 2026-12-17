@@ -20,14 +20,14 @@
 | 欧氏距离覆盖、未覆盖区、需求代理网格（锚点 POI 密度代理 / 均匀，非人口） | 已实现并测试 |
 | 候选点生成、硬约束过滤、可解释单点评分（权重外置、缺失维度处理） | 已实现并测试 |
 | MCLP 组合优化（OR-Tools CP-SAT）、What-if 1/2/3 家方案、单点评分与组合优化区分 | 已实现并测试（含与暴力枚举对照、真实任务 OPTIMAL） |
-| LangGraph 16 节点 Agent 工作流、Capability Registry、DeepSeek 结构化解析与回退 | 已实现并测试（在线 55 条固定请求评估） |
+| LangGraph 17 节点 Agent 工作流（含 `post_validate`）、Capability Registry、DeepSeek 结构化解析与有限重试/回退、任务审计日志（模型/温度/seed/Prompt 版本/原始输出/token/校验结果） | 已实现并测试（在线 55 条固定请求评估；真实任务审计实测） |
 | 任务状态机、后台线程执行器、协作式取消、澄清与同 taskId 恢复 | 已实现并测试 |
 | SSE：17 个注册事件、回放/Last-Event-ID、断线不影响后台、前端重连恢复、未知事件诊断、eventId 去重 | 已实现并测试（含浏览器 E2E 断线与刷新恢复） |
 | 证据化报告（确定性模板 + DeepSeek 润色数字证据校验）、数据质量/算法版本/限制披露 | 已实现并实测 |
 | Vue 3 + TypeScript 三栏工作台、**Agent 对话主入口**（自然语言解析区域/参数 → 地图定位 → 区域确认卡/澄清卡 → 确认后才创建任务）、上下文状态条、可折叠精确设置抽屉、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（对话解析 + 确认流程、AMap 与内置矢量引擎均已验证） |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现（真实 OSM 实测）；**网络距离覆盖未启用**（仅欧氏覆盖） |
 
-**验证结果**：后端 `225 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（约 13.1 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
+**验证结果**：后端 `231 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（约 13.1 s，见下）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
 
 > 详细阶段对照见 [开发完成报告](docs/development-report.md)，测试与验收记录见 [测试报告](docs/test-report.md)，性能数据见 [性能报告](docs/performance-report.md)，接口补充与实现语义见 [实现说明](docs/implementation-notes.md)。
 
@@ -69,7 +69,7 @@ citydomain-brain/
 │  │  ├─ applications/  # pharmacy/config.json + strategy（药店规则仅在行业层）
 │  │  ├─ providers/     # amap / osm / mock
 │  │  ├─ application/   # region、agent_parse_service、map_data、spatial_normalizer、task_service、layer/report builder
-│  │  ├─ agent/         # llm、rule_parser、region_parser、schemas、graph（16 节点）、registry/capabilities
+│  │  ├─ agent/         # llm、rule_parser、region_parser、post_validation、schemas、graph（17 节点）、registry/capabilities、skills、conversation
 │  │  └─ infrastructure/# store、events、executor、container
 │  ├─ tests/            # 225 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步/对话解析与仅现状/agent chat 阶段 1–2）
 │  ├─ scripts/          # stage0/00–10、benchmark.py、eval_agent_live.py
@@ -179,7 +179,7 @@ npm run dev
 
 ### 5.5 Agent 工作流与解释
 
-- LangGraph 16 节点：`parse_intent → extract_parameters → resolve_parameters → validate_parameters → check_clarification →(暂停澄清→END | 继续)→ plan_capabilities → acquire_region_data → normalize_spatial_data → detect_environment → select_algorithm → run_coverage_analysis → generate_candidates → run_optimization → build_evidence → generate_explanation → persist_result`。State 仅可序列化数据；重几何在任务 workspace 引用中，不进入 State/前端。
+- LangGraph **17 节点**（任务执行图）：`parse_intent → extract_parameters → resolve_parameters → validate_parameters → check_clarification →(暂停澄清→END | 继续)→ plan_capabilities → acquire_region_data → normalize_spatial_data → detect_environment → select_algorithm → run_coverage_analysis → generate_candidates → run_optimization → build_evidence → generate_explanation → post_validate → persist_result`。State 仅可序列化数据；重几何在任务 workspace 引用中，不进入 State/前端。`post_validate` 对证据/报告/解释做确定性 schema、参数二次校验、数值回查、引用 ID 存在性、禁用表述检查；解释类失败回退模板化解释并记录审计，结构/参数一致性失败显式 `POST_VALIDATION_FAILED` 不伪装成功（详见 [阶段 4 文档](docs/agent-chat-phase4-audit-postvalidation.md)）。
 - Capability Registry 登记名称/版本/输入输出/前置条件/数据依赖/超时/重试/风险/权限/启用状态；规划后每个执行节点再次检查真实前置条件。
 - DeepSeek 使用 `with_structured_output(ParsedRequest)` 做意图与参数抽取；未配置/失败自动回退确定性中文规则解析并披露；LLM 输出一律经 ParameterSpec 二次校验。越权提示词只作数据，不执行任何工具/SQL/Shell/文件操作。
 - 解释：确定性证据模板生成 summary/report；可选 DeepSeek 仅润色 `narration`，所有数字必须在结构化证据数字集合中（`PASSED_NUMBER_GROUNDING`），否则自动回退模板。真实任务实测润色通过。
@@ -207,7 +207,8 @@ npm run dev
 | `GET /tasks/{id}/events` | SSE 事件流 |
 | `POST /tasks/{id}/clarifications` | 提交澄清答案 |
 | `POST /tasks/{id}/cancel` | 取消（终态 409 `TASK_NOT_CANCELLABLE`） |
-| `GET /tasks/{id}/result` | 摘要、指标、参数来源、数据模式、质量、算法、限制、报告、证据 |
+| `GET /tasks/{id}/result` | 摘要、指标、参数来源、数据模式、质量、算法、限制、报告、证据、**`postValidation`**、**`audit{entries,count}`**（阶段 4） |
+| `GET /tasks/{id}/audit`（阶段 4） | 任务审计日志（只追加）：LLM 原始输出/模型名/温度/seed/Prompt 版本/token 用量/尝试次数/校验与回退结果；含 `llm_parse`、`llm_explanation`、`deterministic_validation` 记录 |
 | `GET /tasks/{id}/candidates` | 候选点（WGS84 坐标、评分分项、理由、限制、MCLP 选中） |
 | `GET /tasks/{id}/layers` / `layers/{layerId}` | 图层元数据 / 独立 GeoJSON（懒加载，声明坐标语义） |
 
@@ -240,7 +241,7 @@ node scripts/e2e-real-chat.mjs        # 可选：真实 DeepSeek + 高德 + OSM 
 $env:E2E_TASK_ID='task_xxx'; node scripts/e2e-real-view.mjs
 ```
 
-- 后端 **225 passed, 1 skipped**（含 `tests/api/test_agent_parse.py` 9 项与 **阶段 1–2 `tests/api/test_agent_chat.py` 16 项**：对话图 8 节点、4 个白名单 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务；新增确认后 `task.create_analysis` → `TaskService.create_task` 异步任务完成且来源保留、`confirm:true` 无 message 按钮路径、缺参确认不建任务、无草稿确认不建任务、任务创建失败显式 error_card 不伪造成功）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
+- 后端 **231 passed, 1 skipped**（含 `tests/api/test_agent_parse.py` 9 项、**阶段 1–2 `tests/api/test_agent_chat.py` 16 项**、**阶段 4 `tests/agent/test_audit_post_validation.py` 6 项**（解析有限重试/回退元数据、解释元数据、任务审计结果/审计接口、post_validate 解释回退模板、纯函数禁用表述/数值校验）；及：对话图 8 节点、4 个白名单 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务；新增确认后 `task.create_analysis` → `TaskService.create_task` 异步任务完成且来源保留、`confirm:true` 无 message 按钮路径、缺参确认不建任务、无草稿确认不建任务、任务创建失败显式 error_card 不伪造成功）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
 - 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（AMap 底图 + Agent 对话主入口：行政区/地址+半径/绘制解析并自动定位、区域确认卡/澄清卡、`开始分析` 文本确认、抽屉改参回显、来源保留、仅现状覆盖、道路懒加载、候选标记点击、刷新恢复）；内置矢量地图空 Key 兜底独立验证通过。
 - 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（复跑：55 条全部调用成功；类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55=83.6%，差异逐条复核见测试报告）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)。

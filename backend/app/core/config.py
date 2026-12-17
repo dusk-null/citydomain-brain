@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
     deepseek_timeout_seconds: float = 45.0
+    # 可选的生成 seed（写入审计元数据；默认 None 表示不向 Provider 传递，由 Provider 默认策略决定）
+    deepseek_seed: int | None = None
+    # LLM 结构化输出非法/超时的有限重试次数（默认 2 次尝试，失败后回退确定性规则并披露）
+    deepseek_parse_max_attempts: int = 2
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True
     # 是否允许 LLM 对结构化证据做语言润色（结果中的数字与结论始终来自确定性计算）

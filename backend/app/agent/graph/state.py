@@ -41,6 +41,7 @@ class AnalysisState(TypedDict, total=False):
     explanation: dict[str, Any]
     report: dict[str, Any]
     summary: str
+    post_validation: dict[str, Any]
     limitations: list[str]
     warnings: list[str]
     error: dict[str, Any] | None

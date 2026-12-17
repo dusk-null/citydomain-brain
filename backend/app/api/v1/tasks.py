@@ -96,6 +96,12 @@ def get_result(task_id: str, request: Request) -> dict:
     return ok(request, container_of(request).task_service.get_result(task_id))
 
 
+@router.get("/{task_id}/audit")
+def get_audit_log(task_id: str, request: Request) -> dict:
+    """任务审计日志：LLM 原始输出、模型名/温度/seed/Prompt 版本、token 用量、校验/回退结果（只追加）。"""
+    return ok(request, container_of(request).task_service.get_audit_log(task_id))
+
+
 @router.get("/{task_id}/candidates")
 def get_candidates(task_id: str, request: Request) -> dict:
     return ok(request, container_of(request).task_service.get_candidates(task_id))

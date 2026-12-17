@@ -46,48 +46,135 @@ _SYSTEM_PROMPT = """你是 CityDomain Brain 城市空间分析平台的需求解
 7. confidence 为 0-1 的解析置信度。"""
 
 
+PARSE_PROMPT_VERSION = "agent_parse_v1.0.0"
+EXPLANATION_PROMPT_VERSION = "explanation_v1.0.0"
+PARSE_TEMPERATURE = 0.0
+EXPLANATION_TEMPERATURE = 0.1
+
+
 @dataclass
 class ParseOutcome:
     parsed: ParsedRequest
     source: str  # LLM | RULE_FALLBACK | RULE
     warning: str | None = None
+    # 审计元数据（供任务审计日志记录，不参与业务计算）
+    model: str | None = None
+    temperature: float | None = None
+    seed: int | None = None
+    prompt_version: str = PARSE_PROMPT_VERSION
+    raw_output: str | None = None
+    token_usage: dict[str, Any] | None = None
+    attempts: int = 0
+    fallback_reason: str | None = None
+
+
+def _message_text_and_usage(message: Any) -> tuple[str | None, dict[str, Any] | None]:
+    """从 LangChain AIMessage / raw 结果提取原始文本与 token 用量（用于审计，不参与业务）。"""
+    if message is None:
+        return None, None
+    if isinstance(message, str):
+        return message, None
+    content = getattr(message, "content", None)
+    if isinstance(content, list):
+        text = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content)
+    elif content is None:
+        text = None
+    else:
+        text = str(content)
+    usage = getattr(message, "usage_metadata", None)
+    if not isinstance(usage, dict):
+        raw_metadata = getattr(message, "response_metadata", None) or {}
+        usage = raw_metadata.get("token_usage") or raw_metadata.get("usage")
+    return text, (dict(usage) if isinstance(usage, dict) else None)
+
+
+def _merge_token_usage(total: dict[str, Any] | None, incoming: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not incoming:
+        return total
+    merged = dict(total or {})
+    for key, value in incoming.items():
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            merged[key] = (merged.get(key, 0) or 0) + value
+        elif key not in merged:
+            merged[key] = value
+    return merged
 
 
 class RequestParser:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.llm_available = bool(settings.agent_llm_enabled and settings.deepseek_api_key)
+        self.seed = getattr(settings, "deepseek_seed", None)
+        self.max_parse_attempts = max(1, int(getattr(settings, "deepseek_parse_max_attempts", 2)))
 
     def _build_llm(self):
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(
-            api_key=self.settings.deepseek_api_key,
-            base_url=self.settings.deepseek_base_url,
-            model=self.settings.deepseek_model,
-            temperature=0,
-            timeout=self.settings.deepseek_timeout_seconds,
-            max_retries=1,
-        )
+        kwargs: dict[str, Any] = {
+            "api_key": self.settings.deepseek_api_key,
+            "base_url": self.settings.deepseek_base_url,
+            "model": self.settings.deepseek_model,
+            "temperature": PARSE_TEMPERATURE,
+            "timeout": self.settings.deepseek_timeout_seconds,
+            "max_retries": 1,
+        }
+        if self.seed is not None:
+            kwargs["model_kwargs"] = {"seed": self.seed}
+        return ChatOpenAI(**kwargs)
 
     def parse(self, prompt: str, application_type: str = "PHARMACY") -> ParseOutcome:
         rule = rule_parse(prompt)
         if not prompt or not prompt.strip():
-            return ParseOutcome(parsed=rule, source="RULE")
+            return ParseOutcome(parsed=rule, source="RULE", prompt_version=PARSE_PROMPT_VERSION)
         if not self.llm_available:
-            return ParseOutcome(parsed=rule, source="RULE")
-        try:
-            from langchain_core.messages import HumanMessage, SystemMessage
+            return ParseOutcome(parsed=rule, source="RULE", prompt_version=PARSE_PROMPT_VERSION)
+        raw_output: str | None = None
+        token_usage: dict[str, Any] | None = None
+        attempts = 0
+        result: ParsedRequest | None = None
+        last_error: str | None = None
+        for attempt in range(1, self.max_parse_attempts + 1):
+            attempts = attempt
+            try:
+                from langchain_core.messages import HumanMessage, SystemMessage
 
-            llm = self._build_llm()
-            structured = llm.with_structured_output(ParsedRequest)
-            result = structured.invoke([SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=prompt)])
-            if not isinstance(result, ParsedRequest):
-                result = ParsedRequest.model_validate(result)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("DeepSeek 需求解析失败，回退规则解析：%s", type(exc).__name__)
-            warning = f"DeepSeek 解析不可用，已回退为确定性规则解析（{type(exc).__name__}: {exc}）"
-            return ParseOutcome(parsed=rule, source="RULE_FALLBACK", warning=warning)
+                llm = self._build_llm()
+                # include_raw=True 保留模型原始输出与 token usage 供审计；结构化解析失败做有限重试
+                structured = llm.with_structured_output(ParsedRequest, include_raw=True)
+                raw_result = structured.invoke([SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=prompt)])
+                raw_message = raw_result.get("raw") if isinstance(raw_result, dict) else None
+                parsed_result = raw_result.get("parsed") if isinstance(raw_result, dict) else raw_result
+                parsing_error = raw_result.get("parsing_error") if isinstance(raw_result, dict) else None
+                raw_text, usage = _message_text_and_usage(raw_message)
+                if raw_text:
+                    raw_output = raw_text
+                token_usage = _merge_token_usage(token_usage, usage)
+                if parsing_error is not None:
+                    raise ValueError(f"结构化解析失败：{parsing_error}")
+                if parsed_result is None:
+                    raise ValueError("结构化解析返回空结果")
+                result = parsed_result if isinstance(parsed_result, ParsedRequest) else ParsedRequest.model_validate(parsed_result)
+                last_error = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("DeepSeek 需求解析第 %s/%s 次失败：%s", attempt, self.max_parse_attempts, type(exc).__name__)
+        if result is None:
+            logger.warning("DeepSeek 需求解析失败，回退规则解析：%s", last_error)
+            warning = f"DeepSeek 解析不可用，已回退为确定性规则解析（{last_error}）"
+            return ParseOutcome(
+                parsed=rule,
+                source="RULE_FALLBACK",
+                warning=warning,
+                model=self.settings.deepseek_model,
+                temperature=PARSE_TEMPERATURE,
+                seed=self.seed,
+                prompt_version=PARSE_PROMPT_VERSION,
+                raw_output=raw_output,
+                token_usage=token_usage,
+                attempts=attempts,
+                fallback_reason=last_error,
+            )
 
         # 合并：LLM 优先；LLM 未给出/无法判断的字段由规则解析补全；规则补全仍在 LLM_PARSED 来源语义下经后端校验
         merged = ParsedRequest.model_validate(result.model_dump())
@@ -122,7 +209,17 @@ class RequestParser:
                 merged.regionIntent = rule_region
             else:
                 merged.regionIntent = merged_region if merged_region.type != "NONE" else rule_region
-        return ParseOutcome(parsed=merged, source="LLM")
+        return ParseOutcome(
+            parsed=merged,
+            source="LLM",
+            model=self.settings.deepseek_model,
+            temperature=PARSE_TEMPERATURE,
+            seed=self.seed,
+            prompt_version=PARSE_PROMPT_VERSION,
+            raw_output=raw_output or json.dumps(result.model_dump(mode="json"), ensure_ascii=False),
+            token_usage=token_usage,
+            attempts=attempts,
+        )
 
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
@@ -166,9 +263,51 @@ class ExplanationGenerator:
         self.settings = settings
         self.llm_available = bool(settings.agent_explanation_enabled and settings.deepseek_api_key)
 
+    def _build_llm(self):
+        from langchain_openai import ChatOpenAI
+
+        kwargs: dict[str, Any] = {
+            "api_key": self.settings.deepseek_api_key,
+            "base_url": self.settings.deepseek_base_url,
+            "model": self.settings.deepseek_model,
+            "temperature": EXPLANATION_TEMPERATURE,
+            "timeout": self.settings.deepseek_timeout_seconds,
+            "max_retries": 1,
+        }
+        seed = getattr(self.settings, "deepseek_seed", None)
+        if seed is not None:
+            kwargs["model_kwargs"] = {"seed": seed}
+        return ChatOpenAI(**kwargs)
+
+    def _audit(
+        self,
+        *,
+        validation: str,
+        raw_output: str | None = None,
+        token_usage: dict[str, Any] | None = None,
+        attempts: int = 0,
+        fallback_reason: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "model": self.settings.deepseek_model,
+            "temperature": EXPLANATION_TEMPERATURE,
+            "seed": getattr(self.settings, "deepseek_seed", None),
+            "promptVersion": EXPLANATION_PROMPT_VERSION,
+            "rawOutput": raw_output,
+            "tokenUsage": token_usage,
+            "attempts": attempts,
+            "validation": validation,
+            "fallbackReason": fallback_reason,
+        }
+
     def polish(self, evidence: dict[str, Any], template_summary: str) -> dict[str, Any]:
         if not self.llm_available:
-            return {"narration": template_summary, "llmUsed": False, "validation": "TEMPLATE_ONLY"}
+            return {
+                "narration": template_summary,
+                "llmUsed": False,
+                "validation": "TEMPLATE_ONLY",
+                "audit": self._audit(validation="TEMPLATE_ONLY", attempts=0),
+            }
         allowed: set[str] = set()
         _collect_numbers(evidence, allowed)
         _collect_numbers(template_summary, allowed)
@@ -189,6 +328,8 @@ class ExplanationGenerator:
             "5. 只输出正文，不要标题、Markdown 代码块或项目符号。\n\n"
             f"证据 JSON：\n{json.dumps(compact, ensure_ascii=False, default=str)}"
         )
+        raw_output: str | None = None
+        token_usage: dict[str, Any] | None = None
         try:
             from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -199,6 +340,7 @@ class ExplanationGenerator:
                     HumanMessage(content=prompt),
                 ]
             )
+            raw_output, token_usage = _message_text_and_usage(response)
             content = response.content
             if isinstance(content, list):
                 content = "".join(str(part.get("text", "")) if isinstance(part, dict) else str(part) for part in content)
@@ -213,8 +355,25 @@ class ExplanationGenerator:
                     "llmUsed": False,
                     "validation": "REJECTED_UNGROUNDED_NUMBERS",
                     "rejectedNumbers": sorted(set(offending))[:10],
+                    "audit": self._audit(
+                        validation="REJECTED_UNGROUNDED_NUMBERS",
+                        raw_output=raw_output,
+                        token_usage=token_usage,
+                        attempts=1,
+                        fallback_reason="response contains ungrounded numbers",
+                    ),
                 }
-            return {"narration": text, "llmUsed": True, "validation": "PASSED_NUMBER_GROUNDING"}
+            return {
+                "narration": text,
+                "llmUsed": True,
+                "validation": "PASSED_NUMBER_GROUNDING",
+                "audit": self._audit(
+                    validation="PASSED_NUMBER_GROUNDING",
+                    raw_output=raw_output,
+                    token_usage=token_usage,
+                    attempts=1,
+                ),
+            }
         except Exception as exc:  # noqa: BLE001
             logger.warning("DeepSeek 解释润色失败，使用模板解释：%s", type(exc).__name__)
             return {
@@ -222,16 +381,11 @@ class ExplanationGenerator:
                 "llmUsed": False,
                 "validation": "FALLBACK_TO_TEMPLATE",
                 "warning": f"DeepSeek 解释润色不可用（{type(exc).__name__}），已使用确定性模板解释",
+                "audit": self._audit(
+                    validation="FALLBACK_TO_TEMPLATE",
+                    raw_output=raw_output,
+                    token_usage=token_usage,
+                    attempts=1,
+                    fallback_reason=f"{type(exc).__name__}: {exc}",
+                ),
             }
-
-    def _build_llm(self):
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(
-            api_key=self.settings.deepseek_api_key,
-            base_url=self.settings.deepseek_base_url,
-            model=self.settings.deepseek_model,
-            temperature=0.1,
-            timeout=self.settings.deepseek_timeout_seconds,
-            max_retries=1,
-        )

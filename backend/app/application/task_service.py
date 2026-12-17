@@ -207,6 +207,12 @@ class TaskService:
         payload = self.store.get_candidates(task_id)
         return self._require_ready(task_id, "候选点", payload)
 
+    def get_audit_log(self, task_id: str) -> dict[str, Any]:
+        """任务审计日志（只追加）：LLM 原始输出/模型参数/token/校验与回退记录。"""
+        self.require_task(task_id)
+        entries = self.store.get_audit_log(task_id)
+        return {"taskId": task_id, "entries": entries, "count": len(entries)}
+
     def list_layers(self, task_id: str) -> dict[str, Any]:
         task = self.require_task(task_id)
         payloads = self.store.get_layer_payloads(task_id)

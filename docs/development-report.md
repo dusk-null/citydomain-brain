@@ -16,9 +16,9 @@
 | 4 GIS 环境感知与网络构建 | 完成（网络覆盖按条件能力未启用） | `analyze_environment`：道路长度/密度、水系、bridge/tunnel 标签、连通性诊断摘要与质量警告；`OsmProvider.fetch_walking_network_stats` + `analyze_network_graph`（连通分量/最大分量/悬挂节点）；`network_coverage` 在能力注册表中显式禁用，所有覆盖指标为 EUCLIDEAN；河流/桥梁/断路合成图测试通过 |
 | 5 覆盖分析与需求代理模型 | 完成 | 米制投影下缓冲区并集/区域求交、面积覆盖率、未覆盖区；自适应需求代理网格（锚点密度代理 / 均匀代理，显式非人口）；覆盖与代理指标可复算、图层独立返回；无人口数据检查项固定 NOT_AVAILABLE |
 | 6 候选点生成与选址优化 | 完成 | 未覆盖区候选网格/兜底代表点、水体缓冲与最小间距硬约束；可解释单点评分（权重外置、版本记录、缺失维度不可用并重新归一化）；OR-Tools CP-SAT MCLP；What-if 同一快照/参数下多设施数量方案；选中集合与单点评分明确区分；最优性/可行/超时等状态 |
-| 7 Agent 工作流与任务系统 | 完成 | DeepSeek 结构化解析适配 + 规则回退；LangGraph 16 节点；Capability Registry；参数优先级与来源追踪；澄清（同 taskId 重新入队）；任务状态机；协作式取消与终态保护；SSE 事件注册表、回放/Last-Event-ID/keepalive；内存 EventPublisher；证据化报告 + LLM 润色数字证据校验 |
+| 7 Agent 工作流与任务系统 | 完成 | DeepSeek 结构化解析适配 + 有限重试 + 规则回退；LangGraph **17 节点**（新增 `post_validate`）；Capability Registry；参数优先级与来源追踪；澄清（同 taskId 重新入队）；任务状态机；协作式取消与终态保护；SSE 事件注册表、回放/Last-Event-ID/keepalive；内存 EventPublisher；证据化报告 + LLM 润色数字证据校验；**阶段 4**：任务审计日志（模型名/温度/seed/Prompt 版本/原始输出/token/校验与回退结果，`GET /tasks/{id}/audit`）、确定性 post_validate（schema/参数二次校验/数值回查/引用 ID/禁用表述、解释回退模板） |
 | 8 前后端联调与地图可视化 | 完成 | Vue 3 三栏工作台、**Agent 对话主入口**（上下文状态条、区域确认卡/澄清卡、可折叠精确设置抽屉、快捷提示词+输入框+数据模式+发送/开始分析）、区域输入与绘制、对话/澄清/任务过程、SSE 手写解析与重连恢复、图层控制/图例/懒加载、候选点列表与评分详情、What-if、数据质量/算法口径/限制/报告视角；**高德地图 JS API 2.0 底图已接入**（`AMapMapCanvas.vue` + `amapCoords.ts` + `amapLoader.ts`，GCJ-02 显示与 WGS84↔GCJ-02 纠偏、MouseTool 绘制提交 GCJ02），保留内置 SVG 矢量地图作为无 Key/加载失败兜底；新增 `POST /agent/parse`（自然语言区域意图 ADMINISTRATIVE/ADDRESS_BUFFER/DRAWING_REFERENCE → 区域解析+地图定位+参数回显，不直接创建任务），`/analyses` 携带 `parsedParameters` 保留 LLM_PARSED 来源；`newFacilityCount=0` 仅现状覆盖（不生成候选点/不跑MCLP/What-if）；真实/模拟任务均在 AMap 与新对话流程下浏览器实测，内置兜底单独验证 |
-| 9 测试、性能优化与演示交付 | 完成 | 后端 **225 项**自动测试通过（1 项本地 PBF 集成测试默认跳过，已单独实测；含 `test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：`/agent/chat` 8 节点 LangGraph、4 个白名单 Skill（3 区域 + `task.create_analysis`）、前置/schema 校验、重名澄清、地址+半径、多轮草稿、绘制指代、非法参数、确认后任务创建与来源保留、按钮 `confirm:true`、缺参/无草稿不建任务、创建失败不伪装成功）；前端 typecheck/lint/test(10 项)/build 通过；浏览器 E2E 通过（新对话主入口 MOCK 全流程 + 地址/绘制/精确设置分支）；REAL 对话任务实测通过（新任务 `task_0f04dab8420d4fea`，152 药店/80 候选/2 选中）；55 条固定请求在线 LLM 解析评估复跑 46/55（83.6%）与离线规则回归通过；基准脚本与报告、README、演示脚本、20 张截图、样本快照、Git 提交 |
+| 9 测试、性能优化与演示交付 | 完成 | 后端 **231 项**自动测试通过（1 项本地 PBF 集成测试默认跳过，已单独实测；含 `test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**、**阶段 4 `test_audit_post_validation.py` 6 项**：`/agent/chat` 8 节点 LangGraph、4 个白名单 Skill（3 区域 + `task.create_analysis`）、前置/schema 校验、重名澄清、地址+半径、多轮草稿、绘制指代、非法参数、确认后任务创建与来源保留、按钮 `confirm:true`、缺参/无草稿不建任务、创建失败不伪装成功）；前端 typecheck/lint/test(10 项)/build 通过；浏览器 E2E 通过（新对话主入口 MOCK 全流程 + 地址/绘制/精确设置分支）；REAL 对话任务实测通过（新任务 `task_0f04dab8420d4fea`，152 药店/80 候选/2 选中）；55 条固定请求在线 LLM 解析评估复跑 46/55（83.6%）与离线规则回归通过；基准脚本与报告、README、演示脚本、20 张截图、样本快照、Git 提交 |
 
 ## 2. 交付物清单
 
@@ -63,7 +63,7 @@
 
 ## 3. 验收结果摘要
 
-- 自动测试：后端 `pytest tests -q` → **225 passed, 1 skipped**（`tests/api/test_agent_parse.py` 9 项 + **阶段 1–2 `tests/api/test_agent_chat.py` 16 项**；默认跳过的是需要设置 `RUN_OSM_INTEGRATION=1` 的本地 PBF 集成测试，该测试单独运行已通过）；Ruff `All checks passed`；`pip check` 无冲突。前端 `typecheck`、`lint`（0 warning）、`npm test`（**10 passed**：SSE 解析器 5 项 + 前端 GCJ/WGS 坐标转换 5 项）、`build` 均通过（生产 JS 1.443 MB / gzip 491 KB；CSS 64.3 KB / gzip 11.95 KB）。
+- 自动测试：后端 `pytest tests -q` → **231 passed, 1 skipped**（`tests/api/test_agent_parse.py` 9 项 + **阶段 1–2 `tests/api/test_agent_chat.py` 16 项** + **阶段 4 `tests/agent/test_audit_post_validation.py` 6 项**；默认跳过的是需要设置 `RUN_OSM_INTEGRATION=1` 的本地 PBF 集成测试，该测试单独运行已通过）；Ruff `All checks passed`；`pip check` 无冲突。前端 `typecheck`、`lint`（0 warning）、`npm test`（**10 passed**：SSE 解析器 5 项 + 前端 GCJ/WGS 坐标转换 5 项）、`build` 均通过（生产 JS 1.443 MB / gzip 491 KB；CSS 64.3 KB / gzip 11.95 KB）。
 - 真实数据首轮实测快照（REAL，DeepSeek + 高德 + 本地 OSM，k=3）：
   - 区域：地址“深圳大学（深圳市）”+ 3000 m，输出 Polygon，28.26 km²，EPSG:32649，源 GCJ02 经专用转换→WGS84。
   - 参数：`newFacilityCount=3`、`serviceThresholdMeters=500` 均为 `LLM_PARSED/VALID`。

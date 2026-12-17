@@ -32,6 +32,7 @@ def build_workflow(container: Any):
     graph.add_node("run_optimization", nodes.run_optimization)
     graph.add_node("build_evidence", nodes.build_evidence)
     graph.add_node("generate_explanation", nodes.generate_explanation)
+    graph.add_node("post_validate", nodes.post_validate)
     graph.add_node("persist_result", nodes.persist_result)
 
     graph.add_edge(START, "parse_intent")
@@ -53,7 +54,8 @@ def build_workflow(container: Any):
     graph.add_edge("generate_candidates", "run_optimization")
     graph.add_edge("run_optimization", "build_evidence")
     graph.add_edge("build_evidence", "generate_explanation")
-    graph.add_edge("generate_explanation", "persist_result")
+    graph.add_edge("generate_explanation", "post_validate")
+    graph.add_edge("post_validate", "persist_result")
     graph.add_edge("persist_result", END)
     return graph.compile(), nodes
 
@@ -74,5 +76,6 @@ NODE_NAMES: tuple[str, ...] = (
     "run_optimization",
     "build_evidence",
     "generate_explanation",
+    "post_validate",
     "persist_result",
 )

@@ -27,6 +27,7 @@ class InMemoryStore:
         self._layers: dict[str, dict[str, dict[str, Any]]] = {}
         self._input_configs: dict[str, dict[str, Any]] = {}
         self._parsed_configs: dict[str, dict[str, Any]] = {}
+        self._audit_logs: dict[str, list[dict[str, Any]]] = {}
         self.cancel_flags: set[str] = set()
 
     # ---------------------------------------------------------------- regions
@@ -53,6 +54,7 @@ class InMemoryStore:
             self._events[task.taskId] = []
             self._input_configs[task.taskId] = copy.deepcopy(explicit_config)
             self._parsed_configs[task.taskId] = copy.deepcopy(parsed_config or {})
+            self._audit_logs[task.taskId] = []
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         with self.lock:
@@ -70,6 +72,24 @@ class InMemoryStore:
     def get_parsed_config(self, task_id: str) -> dict[str, Any]:
         with self.lock:
             return copy.deepcopy(self._parsed_configs.get(task_id, {}))
+
+    # ---------------------------------------------------------------- audit log
+    def append_audit(self, task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+        """追加一条任务审计记录（LLM 原始输出/模型参数/token/校验结果）；只追加不覆盖。"""
+        with self.lock:
+            if task_id not in self._tasks:
+                raise KeyError(task_id)
+            log = self._audit_logs.setdefault(task_id, [])
+            record = copy.deepcopy(entry)
+            record.setdefault("taskId", task_id)
+            record.setdefault("at", utc_now_iso())
+            record["seq"] = len(log) + 1
+            log.append(record)
+            return copy.deepcopy(record)
+
+    def get_audit_log(self, task_id: str) -> list[dict[str, Any]]:
+        with self.lock:
+            return copy.deepcopy(self._audit_logs.get(task_id, []))
 
     def update_task(self, task_id: str, mutator: Callable[[TaskRecord], None]) -> TaskRecord:
         with self.lock:

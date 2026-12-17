@@ -8,7 +8,7 @@
 
 | 检查 | 命令 | 结果 |
 |---|---|---|
-| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **225 passed, 1 skipped**（约 5.5 s；`test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：8 节点对话图/4 个白名单 Skill（含 task.create_analysis）/多轮/重名澄清/非法值/确认后任务创建/确认按钮无 message/缺参确认不建任务/创建失败显式报错；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段细节见 [agent-chat-phase1.md](agent-chat-phase1.md) / [agent-chat-phase2.md](agent-chat-phase2.md) / [agent-chat-phase3-frontend.md](agent-chat-phase3-frontend.md) |
+| 后端 pytest | `backend/.venv/Scripts/python.exe -m pytest tests -q` | **231 passed, 1 skipped**（约 6.3 s；`test_agent_parse.py` 9 项 + **阶段 1–2 `test_agent_chat.py` 16 项**：8 节点对话图/4 个白名单 Skill（含 task.create_analysis）/多轮/重名澄清/非法值/确认后任务创建/确认按钮无 message/缺参确认不建任务/创建失败显式报错；**阶段 4 `tests/agent/test_audit_post_validation.py` 6 项**：解析有限重试/回退元数据、解释元数据、任务审计结果/审计接口、post_validate 解释回退模板、纯函数禁用表述/数值校验；1 skipped 为默认不跑的本地 PBF 集成测试，设置 `RUN_OSM_INTEGRATION=1` 后单独运行通过）。阶段细节见 [agent-chat-phase1.md](agent-chat-phase1.md) / [agent-chat-phase2.md](agent-chat-phase2.md) / [agent-chat-phase3-frontend.md](agent-chat-phase3-frontend.md) / [agent-chat-phase4-audit-postvalidation.md](agent-chat-phase4-audit-postvalidation.md) |
 | 后端 Ruff | `python -m ruff check app tests scripts/benchmark.py scripts/eval_agent_live.py` | All checks passed |
 | 后端依赖 | `python -m pip check` | No broken requirements found |
 | 前端 TypeScript | `npm run typecheck` | 通过（vue-tsc 无错误） |
@@ -20,7 +20,7 @@
 | REAL 对话式在线联调 | `node frontend/scripts/e2e-real-chat.mjs`（task_6be50a249fa94782）；`e2e-real-view.mjs` 复核任务页 | 通过（`/agent/chat` confirm:true）：地址+半径→REAL 任务（152 设施/80 候选/2 选中/覆盖率 71.5%）；道路懒加载 5665 条，点击候选 marker 联动详情；截图 17/18 与 09-real-analysis/10-real-candidates（已刷新） |
 | 在线 Agent 固定集 | `python scripts/eval_agent_live.py`（复跑） | 55/55 调用成功，全部字段精确匹配 46/55（83.6%），差异见 §4 |
 
-> 说明：pytest 运行时出现约 754 条警告（随测试数增加），均为第三方依赖（langsmith/langchain_core/pyrosm 等）的 DeprecationWarning 或 UserWarning，不来自断言失败；未升级依赖以保持阶段 0 固定基线。真实数据的成功案例依赖本机 `.env` 中已有的 DeepSeek/高德 Key 与本地 OSM PBF；自动测试全部使用隔离 Settings（`_env_file=None`、不调用外网/真实 LLM）。前端浏览器 E2E 使用真实 DeepSeek/高德解析区域/意图（MOCK E2E 仅下游空间数据为 MOCK，界面全程标注）。
+> 说明：pytest 运行时出现约 874 条警告（随测试数增加），均为第三方依赖（langsmith/langchain_core/pyrosm 等）的 DeprecationWarning 或 UserWarning，不来自断言失败；未升级依赖以保持阶段 0 固定基线。真实数据的成功案例依赖本机 `.env` 中已有的 DeepSeek/高德 Key 与本地 OSM PBF；自动测试全部使用隔离 Settings（`_env_file=None`、不调用外网/真实 LLM）。前端浏览器 E2E 使用真实 DeepSeek/高德解析区域/意图（MOCK E2E 仅下游空间数据为 MOCK，界面全程标注）。
 
 ## 2. 测试分层与覆盖点
 

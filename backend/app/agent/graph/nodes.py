@@ -15,6 +15,7 @@ from shapely.geometry import shape
 from shapely.ops import unary_union
 
 from app.agent.graph.state import AnalysisState
+from app.agent.post_validation import POST_VALIDATION_VERSION, validate_outputs
 from app.agent.registry.capabilities import build_default_registry
 from app.application.layer_builder import build_layers
 from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
@@ -189,6 +190,29 @@ class WorkflowNodes:
         self._enter(task_id, "PARSING_INTENT")
         outcome = self.parser.parse(state.get("user_prompt", ""), state.get("application_type", "PHARMACY"))
         parsed = outcome.parsed
+        # 审计：LLM 原始输出、模型名、温度、seed、Prompt 版本、token 用量、尝试次数、校验/回退结果
+        self.store.append_audit(
+            task_id,
+            {
+                "stage": "parse_intent",
+                "kind": "llm_parse",
+                "source": outcome.source,
+                "model": outcome.model,
+                "temperature": outcome.temperature,
+                "seed": outcome.seed,
+                "promptVersion": outcome.prompt_version,
+                "rawOutput": outcome.raw_output,
+                "tokenUsage": outcome.token_usage,
+                "attempts": outcome.attempts,
+                "fallbackUsed": outcome.source != "LLM",
+                "fallbackReason": outcome.fallback_reason or outcome.warning,
+                "validation": {
+                    "status": "PASSED" if outcome.source == "LLM" else ("NOT_CALLED" if outcome.source == "RULE" else "FALLBACK_TO_RULE"),
+                    "errors": [],
+                },
+                "parsedOutput": parsed.model_dump(mode="json"),
+            },
+        )
         if parsed.applicationType == "UNSUPPORTED":
             raise AppError(
                 "UNSUPPORTED_APPLICATION",
@@ -1265,6 +1289,15 @@ class WorkflowNodes:
             raise AppError("AGENT_EXECUTION_FAILED", "解释生成缺少证据包", status_code=500)
         bundle = build_report_bundle(ws.evidence)
         polished = self.explainer.polish(ws.evidence, bundle["summary"])
+        # 审计：润色 LLM 调用元数据（模型名/温度/seed/Prompt 版本/原始输出/token/校验/回退原因）
+        self.store.append_audit(
+            task_id,
+            {
+                "stage": "generate_explanation",
+                "kind": "llm_explanation",
+                **(polished.get("audit") or {}),
+            },
+        )
         explanation = {
             "summary": bundle["summary"],
             "narration": polished.get("narration", bundle["summary"]),
@@ -1283,6 +1316,84 @@ class WorkflowNodes:
             "explanation": explanation,
             "warnings": warnings,
         }
+
+    def post_validate(self, state: AnalysisState) -> dict[str, Any]:
+        """确定性后置校验：schema/参数二次校验/解释数值回查/引用ID存在性/禁用表述。
+
+        - schema/参数二次校验失败（内部一致性错误）→ 显式抛 POST_VALIDATION_FAILED，不伪装成功；
+        - 解释类校验失败 → 必须回退为确定性模板解释（llmUsed=False, validation=REJECTED_POST_VALIDATION），
+          并在 warnings/审计日志记录；
+        - 每次校验结果（pass/fallback/errors）追加到任务审计日志。
+        """
+        task_id = state["task_id"]
+        self._enter(task_id, "POST_VALIDATING")
+        ws = self._ws(task_id)
+        evidence = state.get("evidence") or ws.evidence or {}
+        report = state.get("report") or {}
+        explanation = dict(state.get("explanation") or {})
+        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        template_summary = build_report_bundle(evidence)["summary"] if evidence else ""
+        validation = validate_outputs(
+            evidence=evidence,
+            report=report,
+            explanation=explanation,
+            template_summary=template_summary,
+            strategy=strategy,
+        )
+        essential_errors = [error for error in validation["errors"] if error.get("check") in ("schema", "parameterSpecs")]
+        if essential_errors:
+            self.store.append_audit(
+                task_id,
+                {
+                    "stage": "post_validate",
+                    "kind": "deterministic_validation",
+                    "model": None,
+                    "temperature": None,
+                    "seed": None,
+                    "promptVersion": f"post_validate_v{POST_VALIDATION_VERSION}",
+                    "rawOutput": None,
+                    "tokenUsage": None,
+                    "attempts": 1,
+                    "validation": validation,
+                },
+            )
+            raise AppError(
+                "POST_VALIDATION_FAILED",
+                "后置校验失败：" + "；".join(str(error.get("message")) for error in essential_errors),
+                {"errors": essential_errors, "checks": validation["checks"]},
+                status_code=422,
+            )
+        warnings = list(state.get("warnings") or [])
+        explanation_errors = [error for error in validation["errors"] if error.get("check") not in ("schema", "parameterSpecs")]
+        if explanation_errors:
+            messages = "；".join(str(error.get("message")) for error in explanation_errors)
+            explanation = {
+                **explanation,
+                "narration": template_summary,
+                "llmUsed": False,
+                "validation": "REJECTED_POST_VALIDATION",
+                "warning": f"后置校验未通过，已回退模板化解释：{messages}",
+                "rejectedNumbers": sorted({str(number) for error in explanation_errors for number in (error.get("details", {}).get("numbers") or [])}),
+            }
+            validation["fallbackApplied"] = True
+            validation["fallbackReason"] = messages
+            warnings = _merge_warnings(warnings, [f"后置校验未通过，解释已回退为确定性模板：{messages}"])
+        self.store.append_audit(
+            task_id,
+            {
+                "stage": "post_validate",
+                "kind": "deterministic_validation",
+                "model": None,
+                "temperature": None,
+                "seed": None,
+                "promptVersion": f"post_validate_v{POST_VALIDATION_VERSION}",
+                "rawOutput": None,
+                "tokenUsage": None,
+                "attempts": 1,
+                "validation": validation,
+            },
+        )
+        return {"post_validation": validation, "explanation": explanation, "warnings": warnings}
 
     def persist_result(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
@@ -1316,6 +1427,11 @@ class WorkflowNodes:
             "optimization": evidence["metrics"]["optimization"] if evidence else {},
             "whatIf": evidence["metrics"]["whatIf"] if evidence else [],
             "selectedCandidateIds": evidence["selectedCandidateIds"] if evidence else [],
+            "postValidation": state.get("post_validation") or {},
+            "audit": {
+                "entries": self.store.get_audit_log(task_id),
+                "count": len(self.store.get_audit_log(task_id)),
+            },
             "evidence": evidence,
         }
         ws.result_payload = result_payload
