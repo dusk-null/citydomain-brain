@@ -32,6 +32,7 @@ def make_settings(**overrides: Any) -> Settings:
         "network_diagnostics_enabled": False,
         "task_max_workers": 1,
         "database_url": "",
+        "rate_limit_per_minute": 0,
         "sse_poll_interval_seconds": 0.02,
         "sse_heartbeat_seconds": 1.0,
         "mclp_time_limit_seconds": 1.0,

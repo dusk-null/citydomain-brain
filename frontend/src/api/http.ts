@@ -57,9 +57,15 @@ const http = axios.create({
   headers: { Accept: 'application/json' },
 })
 
+export function apiAuthHeaders(): Record<string, string> {
+  const token = String((import.meta.env as Record<string, string | undefined>).VITE_API_TOKEN || '').trim()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 http.interceptors.request.use((config) => {
   const requestId = newRequestId()
   config.headers.set('X-Request-Id', requestId)
+  for (const [key, value] of Object.entries(apiAuthHeaders())) config.headers.set(key, value)
   return config
 })
 

@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **302 passed, 1 skipped, 2086 warnings**（含阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **305 passed, 1 skipped, 2088 warnings**（含阶段 29 API安全/限流/指标 3 项 + 阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> Agent 升级第 3 步续（阶段 29，见 [agent-step29-api-security-metrics.md](agent-step29-api-security-metrics.md)）：可选 API Key/RBAC（`API_AUTH_ENABLED`，read/write/admin 静态 token；Bearer/X-API-Key；`/health` security 字段；前端 `VITE_API_TOKEN`）；进程内滑动窗口限流（默认600/min，429 Retry-After）；`MetricsRegistry` + `GET /metrics`（请求/状态/路径/耗时/鉴权失败/限流 + store/recovery 计数；启用 auth 时 admin）；新增 `test_api_security_metrics.py` 3 项；后端 **305 passed,1 skipped,2088 warnings**；前端 checks/build 通过（JS 1,454.61 kB/gzip 495.41 KB）；真实 LLM 金标 11/11 PASS，32.03s。注意认证默认关闭，生产需显式启用；限流/指标为进程内，未做分布式/告警/LLM熔断。
+>
 > Agent 升级第 3 步（阶段 28，见 [agent-step28-verifier-security-eval.md](agent-step28-verifier-security-eval.md)）：① `AnswerVerifier` 独立 LLM 语义校验（只依据 tool evidence；REJECTED→注入反思→最多2次，二次拒绝安全兜底；UNAVAILABLE 不阻断；verifier token 计入预算；turnAudit.agentLoop.verification）；② `screen_tool_output` 对工具输出注入模式 flags 并包裹 `[UNTRUSTED_TOOL_DATA]`（正常内容不变；trace.securityFlags；系统安全规则）；③ 金标集扩到 **11 项**（memory_remember/memory_recall + 查询类验证 PASSED），实时 **11/11 PASS，32.58s**；新增 `test_agent_verification_security.py` 4 项；后端 **302 passed,1 skipped,2086 warnings**。未完成：认证/RBAC、监控告警/LLM熔断、跨模型 verifier、生产部署。
 >
 > Agent 升级第 2 步续（阶段 27，见 [agent-step27-checkpoint-memory.md](agent-step27-checkpoint-memory.md)）：① 任务节点级 checkpoint（`app/agent/graph/checkpoint.py`；state JSON + TaskWorkspace pickle 保存于 `task_checkpoints`；`TaskExecutor._resume_from_checkpoint` 载入后从 run_optimization 等节点后的剩余线性节点继续；正常完成/失败/取消/重试清理，硬中断 RUNNING 保留；审计 `task_resume`；测试模拟 SystemExit 崩溃→重启 COMPLETED）；② 匿名长期用户记忆（`AgentChatRequest.userId`，前端 localStorage `cdb_agent_user_memory_v1`；SQLite `agent_memories`；工具 `remember_user_preference`（权限门）/`recall_user_preferences`（工具共 14 个）；loop system context 带 `longTermPreferences`；跨会话召回 + SQLite 重启持久化测试）；后端 **298 passed,1 skipped,2086 warnings**；前端 typecheck/lint/10 tests/build 通过（JS 1,454.47 kB / gzip 495.34 KB）；真实 LLM 金标 **9/9 PASS，26.68 s**。限制：记忆尚未自动作用于确定性参数解析；checkpoint 仅覆盖线性尾段/同版本。

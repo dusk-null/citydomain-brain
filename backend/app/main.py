@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.api.security import ApiSecurityMiddleware, MetricsRegistry
 from app.api.v1.router import router as v1_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -26,6 +27,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     settings = settings_override or get_settings()
     setup_logging(settings.log_level)
     container = build_container(settings)
+    metrics = MetricsRegistry()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -41,6 +43,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.container = container
+    app.state.metrics = metrics
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
@@ -50,6 +53,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         expose_headers=["X-Request-Id"],
     )
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(ApiSecurityMiddleware, settings=settings, metrics=metrics)
     register_exception_handlers(app)
     app.include_router(v1_router, prefix="/api/v1")
 
@@ -81,9 +85,29 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                     "multiInstanceSafeClaim": persistent,
                     "networkCoverageEnabled": False,
                 },
+                "security": {
+                    "apiAuthEnabled": bool(settings.api_auth_enabled),
+                    "rateLimitPerMinute": int(settings.rate_limit_per_minute),
+                    "readRoleConfigured": bool(settings.api_read_token),
+                    "writeRoleConfigured": bool(settings.api_write_token),
+                    "adminRoleConfigured": bool(settings.api_admin_token),
+                },
             },
             "requestId": getattr(request.state, "request_id", ""),
         }
+
+    @app.get("/metrics", tags=["meta"])
+    def metrics_endpoint(request: Request) -> dict:
+        """阶段 29：进程内基础指标（请求/状态/耗时/鉴权失败/限流）+ 存储计数。需 admin 角色（启用 auth 时）。"""
+        snapshot = metrics.snapshot(
+            {
+                "service": "citydomain-brain",
+                "version": __version__,
+                "store": container.store.stats(),
+                "recovery": getattr(container, "recovery", {}),
+            }
+        )
+        return {"success": True, "data": snapshot, "requestId": getattr(request.state, "request_id", "")}
 
     return app
 

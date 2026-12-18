@@ -1,6 +1,6 @@
 import { parseSseBuffer } from '@/utils/sse'
 
-import { ApiError, apiPost } from './http'
+import { ApiError, apiAuthHeaders, apiPost } from './http'
 import type { ClarificationField, DataMode, ParameterSource, ParameterValue, RegionRecord } from './types'
 
 export type AgentRegionIntentType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'DRAWING_REFERENCE' | 'NONE'
@@ -191,7 +191,7 @@ export async function chatWithAgentStream(
 ): Promise<AgentChatResponse> {
   const response = await fetch('/api/v1/agent/chat/stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...apiAuthHeaders() },
     body: JSON.stringify(payload),
   })
   if (!response.ok) {

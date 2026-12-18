@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # 阶段 26：多实例任务租约/心跳（秒）；进程崩溃后最多等待租约过期，新实例才回收 RUNNING 任务
     task_lease_seconds: float = 60.0
     task_heartbeat_seconds: float = 15.0
+    # 阶段 29：可选 API Key/RBAC 与按分钟滑动窗口限流（默认关闭 auth；限流 0=关闭）
+    api_auth_enabled: bool = False
+    api_read_token: str = ""
+    api_write_token: str = ""
+    api_admin_token: str = ""
+    rate_limit_per_minute: int = 600
     sse_poll_interval_seconds: float = 0.15
     sse_heartbeat_seconds: float = 15.0
     mclp_time_limit_seconds: float = 5.0
