@@ -184,19 +184,48 @@ class MapDataService:
         anchor_keywords = strategy.internal.get("demandAnchorKeywords") or []
         if anchor_keywords:
             t0 = time.perf_counter()
-            try:
-                anchors = self.amap.fetch_pois(
-                    str(anchor_keywords[0]),
-                    bbox_gcj,
-                    dataset_type="DEMAND_ANCHOR_POI",
-                    max_pages=self.settings.amap_demand_poi_max_pages,
+            anchor_datasets: list[UnifiedDataset] = []
+            for keyword in anchor_keywords:
+                try:
+                    ds = self.amap.fetch_pois(
+                        str(keyword),
+                        bbox_gcj,
+                        dataset_type="DEMAND_ANCHOR_POI",
+                        max_pages=self.settings.amap_demand_poi_max_pages,
+                    )
+                    if ds.feature_count > 0:
+                        anchor_datasets.append(ds)
+                    else:
+                        warnings.append(f"需求锚点 POI（{keyword}）检索为空")
+                except AppError as exc:
+                    warnings.append(f"需求锚点 POI（{keyword}）获取失败（{exc.code}: {exc.message}）")
+            if anchor_datasets:
+                # 阶段 22：多关键词真实 AMap 居住类 POI 合并（住宅小区/住宅区/公寓等），按名称+坐标去重
+                merged_features: list[dict[str, Any]] = []
+                seen_anchors: set[tuple[str, float, float]] = set()
+                for ds in anchor_datasets:
+                    for feature in (ds.geojson or {}).get("features", []):
+                        props = (feature or {}).get("properties") or {}
+                        geom = (feature or {}).get("geometry") or {}
+                        coords = geom.get("coordinates") or []
+                        try:
+                            key = (str(props.get("name") or ""), round(float(coords[0]), 6), round(float(coords[1]), 6))
+                        except (TypeError, ValueError, IndexError):
+                            continue
+                        if key in seen_anchors:
+                            continue
+                        seen_anchors.add(key)
+                        merged_features.append(feature)
+                anchors = anchor_datasets[0].model_copy(
+                    update={
+                        "geojson": {"type": "FeatureCollection", "features": merged_features},
+                        "feature_count": len(merged_features),
+                        "warnings": [w for ds in anchor_datasets for w in ds.warnings],
+                    }
                 )
-                if anchors.feature_count > 0:
-                    datasets["demand_anchors"] = anchors
-                else:
-                    warnings.append(f"需求锚点 POI（{anchor_keywords[0]}）检索为空：需求代理退化为均匀网格，不代表真实人口分布")
-            except AppError as exc:
-                warnings.append(f"需求锚点 POI 获取失败（{exc.code}: {exc.message}）：需求代理退化为均匀网格，不代表真实人口分布")
+                datasets["demand_anchors"] = anchors
+            else:
+                warnings.append("需求锚点 POI（" + "、".join(str(k) for k in anchor_keywords) + "）均未获取到：需求代理退化为均匀网格，不代表真实人口分布")
             timings["demandAnchorsMs"] = round((time.perf_counter() - t0) * 1000, 2)
 
         # 3) OSM 环境数据（核心环境图层；REAL 失败即显式失败）

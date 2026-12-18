@@ -36,7 +36,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="CityDomain Brain（城域智脑）",
         version=__version__,
-        description=("通用 AI 城市空间智能决策平台。首期示范应用：药店选址与服务覆盖分析。MVP 使用进程内任务存储与内存 Checkpointer，只能单 Worker 运行，重启后任务状态丢失。"),
+        description=("通用 AI 城市空间智能决策平台。首期示范应用：药店选址与服务覆盖分析。默认 SQLite 持久化任务/会话/事件/审计，支持重启恢复；可多实例共享存储并以原子 claim 避免重复执行。"),
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -55,6 +55,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.get("/health", tags=["meta"])
     def health(request: Request) -> dict:
+        persistent = bool(getattr(container, "persistent_store", False))
         return {
             "success": True,
             "data": {
@@ -73,9 +74,11 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                     "osmPbfConfigured": bool(settings.osm_enabled),
                 },
                 "runtimeLimits": {
-                    "singleWorkerOnly": True,
-                    "taskStore": "in-memory",
-                    "restartLosesTasks": True,
+                    "singleWorkerOnly": not persistent,
+                    "taskStore": "sqlite" if persistent else "in-memory",
+                    "restartLosesTasks": not persistent,
+                    "persistentSessions": persistent,
+                    "multiInstanceSafeClaim": persistent,
                     "networkCoverageEnabled": False,
                 },
             },

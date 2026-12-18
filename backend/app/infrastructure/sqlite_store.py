@@ -1,0 +1,444 @@
+"""SQLite 持久化存储（阶段 19）：任务/区域/事件/结果/审计/会话记忆跨进程共享。
+
+- WAL + busy_timeout；每个实例直接读写同一 SQLite 文件，不依赖进程内缓存；
+- 支持多实例读取与 SSE 轮询（store 每次读取 SQLite）；
+- 任务执行通过 ``claim_queued_task`` 的 BEGIN IMMEDIATE 原子领取，多个实例只有一个能执行同一任务；
+- 重启恢复：Container 初始化后调用 ``TaskExecutor.recover_tasks``，RUNNING 中断任务重置为 QUEUED 并重跑；
+- 只持久化可序列化的领域模型/JSON（不持久化地图/LLM 客户端对象）。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import sqlite3
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+from app.domain.enums import TaskStatus, can_transition
+from app.domain.events import EventEnvelope, utc_now_iso
+from app.domain.region import RegionRecord
+from app.domain.task import TaskRecord
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _loads(value: str | None) -> Any:
+    if value is None or value == "":
+        return None
+    return json.loads(value)
+
+
+def sqlite_path_from_url(database_url: str) -> Path:
+    url = (database_url or "").strip()
+    if not url.startswith("sqlite:///"):
+        raise ValueError("仅支持 sqlite:/// 路径形式的 DATABASE_URL")
+    raw = url[len("sqlite:///") :]
+    if raw.startswith("/") and len(raw) > 3 and raw[2] == ":":
+        raw = raw[1:]  # Windows: sqlite:////D:/... 的绝对路径
+    return Path(raw)
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS regions (
+    region_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_configs (
+    task_id TEXT PRIMARY KEY,
+    explicit_config TEXT NOT NULL,
+    parsed_config TEXT NOT NULL,
+    auto_config TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    task_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (task_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_events_task_seq ON events(task_id, seq);
+CREATE TABLE IF NOT EXISTS results (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS candidates (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS layers (
+    task_id TEXT NOT NULL,
+    layer_id TEXT NOT NULL,
+    ord INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (task_id, layer_id)
+);
+CREATE TABLE IF NOT EXISTS audit_logs (
+    task_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (task_id, seq)
+);
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    session_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+class SqliteStore:
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+        self.path = sqlite_path_from_url(database_url)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        with self.lock:
+            self._initialize()
+
+    # ------------------------------------------------------------- low level
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    def _initialize(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.executescript(_SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self.lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    # --------------------------------------------------------------- regions
+    def add_region(self, region: RegionRecord) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO regions(region_id, payload) VALUES (?, ?) ON CONFLICT(region_id) DO UPDATE SET payload=excluded.payload",
+                (region.regionId, _dumps(region.model_dump(mode="json"))),
+            )
+
+    def get_region(self, region_id: str) -> RegionRecord | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM regions WHERE region_id=?", (region_id,)).fetchone()
+            return RegionRecord.model_validate(_loads(row["payload"])) if row is not None else None
+
+    # ----------------------------------------------------------------- tasks
+    def create_task(
+        self,
+        task: TaskRecord,
+        explicit_config: dict[str, Any],
+        parsed_config: dict[str, Any] | None = None,
+        auto_config: dict[str, Any] | None = None,
+    ) -> None:
+        with self._write() as conn:
+            exists = conn.execute("SELECT 1 FROM tasks WHERE task_id=?", (task.taskId,)).fetchone()
+            if exists is not None:
+                raise ValueError(f"task already exists: {task.taskId}")
+            conn.execute("INSERT INTO tasks(task_id, payload) VALUES (?, ?)", (task.taskId, _dumps(task.model_dump(mode="json"))))
+            conn.execute(
+                "INSERT INTO task_configs(task_id, explicit_config, parsed_config, auto_config) VALUES (?, ?, ?, ?)",
+                (
+                    task.taskId,
+                    _dumps(explicit_config or {}),
+                    _dumps(parsed_config or {}),
+                    _dumps(auto_config or {}),
+                ),
+            )
+            conn.execute("DELETE FROM events WHERE task_id=?", (task.taskId,))
+            conn.execute("DELETE FROM audit_logs WHERE task_id=?", (task.taskId,))
+            conn.execute("DELETE FROM results WHERE task_id=?", (task.taskId,))
+            conn.execute("DELETE FROM candidates WHERE task_id=?", (task.taskId,))
+            conn.execute("DELETE FROM layers WHERE task_id=?", (task.taskId,))
+
+    def get_task(self, task_id: str) -> TaskRecord | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            return TaskRecord.model_validate(_loads(row["payload"]))
+
+    def list_tasks(self) -> list[TaskRecord]:
+        with self.lock, closing(self._connect()) as conn:
+            rows = conn.execute("SELECT payload FROM tasks ORDER BY rowid").fetchall()
+            return [TaskRecord.model_validate(_loads(row["payload"])) for row in rows]
+
+    def _configs(self, task_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT explicit_config, parsed_config, auto_config FROM task_configs WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                return {}, {}, {}
+            return _loads(row["explicit_config"]) or {}, _loads(row["parsed_config"]) or {}, _loads(row["auto_config"]) or {}
+
+    def get_explicit_config(self, task_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self._configs(task_id)[0])
+
+    def set_explicit_config(self, task_id: str, config: dict[str, Any]) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO task_configs(task_id, explicit_config, parsed_config, auto_config) VALUES (?, ?, '{}', '{}') "
+                "ON CONFLICT(task_id) DO UPDATE SET explicit_config=excluded.explicit_config",
+                (task_id, _dumps(config or {})),
+            )
+
+    def get_parsed_config(self, task_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self._configs(task_id)[1])
+
+    def get_auto_config(self, task_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self._configs(task_id)[2])
+
+    # ---------------------------------------------------------------- audit
+    def append_audit(self, task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+        with self._write() as conn:
+            if conn.execute("SELECT 1 FROM tasks WHERE task_id=?", (task_id,)).fetchone() is None:
+                raise KeyError(task_id)
+            row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM audit_logs WHERE task_id=?", (task_id,)).fetchone()
+            seq = int(row["m"]) + 1
+            record = copy.deepcopy(entry)
+            record.setdefault("taskId", task_id)
+            record.setdefault("at", utc_now_iso())
+            record["seq"] = seq
+            conn.execute("INSERT INTO audit_logs(task_id, seq, payload) VALUES (?, ?, ?)", (task_id, seq, _dumps(record)))
+            return copy.deepcopy(record)
+
+    def get_audit_log(self, task_id: str) -> list[dict[str, Any]]:
+        with self.lock, closing(self._connect()) as conn:
+            rows = conn.execute("SELECT payload FROM audit_logs WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
+            return [_loads(row["payload"]) for row in rows]
+
+    def update_task(self, task_id: str, mutator: Callable[[TaskRecord], None]) -> TaskRecord:
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            mutator(task)
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            return task.model_copy(deep=True)
+
+    def set_task_status(self, task_id: str, target: TaskStatus, **fields: Any) -> TaskRecord:
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            if not can_transition(task.status, target):
+                raise ValueError(f"illegal task transition: {task.status} -> {target}")
+            task.status = target
+            for key, value in fields.items():
+                setattr(task, key, value)
+            if target in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
+                task.finishedAt = task.finishedAt or utc_now_iso()
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            return task.model_copy(deep=True)
+
+    def claim_queued_task(self, task_id: str, started_at: str) -> TaskRecord | None:
+        """BEGIN IMMEDIATE 原子领取；跨实例只有一个能成功。"""
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            if task.status != TaskStatus.QUEUED:
+                return None
+            task.status = TaskStatus.RUNNING
+            task.startedAt = started_at
+            task.finishedAt = None
+            task.currentStage = "PARSING_INTENT"
+            task.progress = None
+            task.error = None
+            task.clarification = None
+            task.warnings = []
+            task.dataModeFallback = None
+            task.effectiveDataMode = None
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            return task.model_copy(deep=True)
+
+    def requeue_interrupted_task(self, task_id: str) -> bool:
+        """重启恢复：把 RUNNING 中断任务重置为 QUEUED 并清掉旧运行输出；保留配置与审计日志。"""
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return False
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            if task.status != TaskStatus.RUNNING:
+                return False
+            task.status = TaskStatus.QUEUED
+            task.currentStage = "QUEUED"
+            task.progress = None
+            task.error = None
+            task.startedAt = None
+            task.finishedAt = None
+            task.effectiveDataMode = None
+            task.dataModeFallback = None
+            task.warnings = []
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            conn.execute("DELETE FROM events WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM results WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM candidates WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
+            return True
+
+    def is_cancel_requested(self, task_id: str) -> bool:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return False
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            return task.status == TaskStatus.CANCELLED
+
+    def request_cancel(self, task_id: str) -> tuple[TaskRecord | None, TaskStatus | None]:
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None, None
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            previous = task.status
+            task.status = TaskStatus.CANCELLED
+            task.currentStage = "CANCELLED"
+            task.finishedAt = task.finishedAt or utc_now_iso()
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            return task.model_copy(deep=True), previous
+
+    # ----------------------------------------------------------------- events
+    def append_event(self, event: EventEnvelope) -> None:
+        with self._write() as conn:
+            if conn.execute("SELECT 1 FROM tasks WHERE task_id=?", (event.taskId,)).fetchone() is None:
+                raise KeyError(event.taskId)
+            row = conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM events WHERE task_id=?", (event.taskId,)).fetchone()
+            seq = int(row["m"]) + 1
+            conn.execute(
+                "INSERT INTO events(task_id, seq, event_id, payload) VALUES (?, ?, ?, ?)",
+                (event.taskId, seq, event.eventId, _dumps(event.model_dump(mode="json"))),
+            )
+
+    def get_events(self, task_id: str) -> list[EventEnvelope]:
+        with self.lock, closing(self._connect()) as conn:
+            rows = conn.execute("SELECT payload FROM events WHERE task_id=? ORDER BY seq", (task_id,)).fetchall()
+            return [EventEnvelope.model_validate(_loads(row["payload"])) for row in rows]
+
+    def event_index(self, task_id: str, last_event_id: str | None) -> int:
+        if not last_event_id:
+            return 0
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT seq FROM events WHERE task_id=? AND event_id=?", (task_id, last_event_id)
+            ).fetchone()
+            return int(row["seq"]) if row is not None else 0
+
+    # ---------------------------------------------------------------- results
+    def set_result(self, task_id: str, result: dict[str, Any]) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO results(task_id, payload) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET payload=excluded.payload",
+                (task_id, _dumps(result)),
+            )
+
+    def get_result(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM results WHERE task_id=?", (task_id,)).fetchone()
+            return _loads(row["payload"]) if row is not None else None
+
+    def set_candidates(self, task_id: str, payload: dict[str, Any]) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO candidates(task_id, payload) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET payload=excluded.payload",
+                (task_id, _dumps(payload)),
+            )
+
+    def get_candidates(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM candidates WHERE task_id=?", (task_id,)).fetchone()
+            return _loads(row["payload"]) if row is not None else None
+
+    # ----------------------------------------------------------------- layers
+    def set_layers(self, task_id: str, layers: list[dict[str, Any]]) -> None:
+        with self._write() as conn:
+            conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
+            for idx, layer in enumerate(layers):
+                conn.execute(
+                    "INSERT INTO layers(task_id, layer_id, ord, payload) VALUES (?, ?, ?, ?)",
+                    (task_id, str(layer["layerId"]), idx, _dumps(layer)),
+                )
+
+    def get_layer_payloads(self, task_id: str) -> dict[str, dict[str, Any]]:
+        with self.lock, closing(self._connect()) as conn:
+            rows = conn.execute("SELECT payload FROM layers WHERE task_id=? ORDER BY ord", (task_id,)).fetchall()
+            return {_loads(row["payload"])["layerId"]: _loads(row["payload"]) for row in rows}
+
+    def get_layer(self, task_id: str, layer_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM layers WHERE task_id=? AND layer_id=?", (task_id, layer_id)).fetchone()
+            return _loads(row["payload"]) if row is not None else None
+
+    # --------------------------------------------------------- agent sessions
+    def get_agent_session(self, session_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM agent_sessions WHERE session_id=?", (session_id,)).fetchone()
+            return _loads(row["payload"]) if row is not None else None
+
+    def mutate_agent_session(self, session_id: str, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM agent_sessions WHERE session_id=?", (session_id,)).fetchone()
+            session = copy.deepcopy(_loads(row["payload"])) if row is not None else {}
+            mutator(session)
+            conn.execute(
+                "INSERT INTO agent_sessions(session_id, payload, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
+                (session_id, _dumps(session), utc_now_iso()),
+            )
+            return copy.deepcopy(session)
+
+    # ------------------------------------------------------------ introspection
+    def stats(self) -> dict[str, int]:
+        with self.lock, closing(self._connect()) as conn:
+            return {
+                "regions": int(conn.execute("SELECT COUNT(*) AS c FROM regions").fetchone()["c"]),
+                "tasks": int(conn.execute("SELECT COUNT(*) AS c FROM tasks").fetchone()["c"]),
+                "events": int(conn.execute("SELECT COUNT(*) AS c FROM events").fetchone()["c"]),
+                "agentSessions": int(conn.execute("SELECT COUNT(*) AS c FROM agent_sessions").fetchone()["c"]),
+            }
+
+
+__all__ = ["SqliteStore", "sqlite_path_from_url"]

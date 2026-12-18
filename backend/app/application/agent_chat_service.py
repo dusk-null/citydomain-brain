@@ -21,7 +21,6 @@ import copy
 import json
 import logging
 import re
-import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -30,6 +29,7 @@ from typing import Any
 from app.agent.conversation.budget import AgentBudgetExceeded
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
 from app.agent.conversational_llm import ConversationalGate
+from app.agent.tool_loop import AgentLoopOutcome, AgentToolLoop
 from app.domain.events import utc_now_iso
 from app.schemas.agent import AgentChatRequest, AgentChatResponse
 
@@ -133,16 +133,14 @@ def _looks_like_draft_followup(text: str) -> bool:
 class AgentChatService:
     def __init__(self, container: Any) -> None:
         self.container = container
-        self._sessions: dict[str, dict[str, Any]] = {}
-        self._lock = threading.RLock()
         self.graph, self.nodes = build_conversation_workflow(container)
         self.chat_gate = ConversationalGate(container.settings)
+        self.agent_loop = AgentToolLoop(container)
 
     # ---------------------------------------------------------------- session
     def _get_session(self, session_id: str) -> dict[str, Any]:
-        with self._lock:
-            stored = self._sessions.get(session_id)
-            return copy.deepcopy(stored) if stored else {}
+        stored = self.container.store.get_agent_session(session_id)
+        return copy.deepcopy(stored) if stored else {}
 
     def _save_session(
         self,
@@ -155,28 +153,32 @@ class AgentChatService:
         clarification_rounds: int = 0,
         turn_audit: dict[str, Any] | None = None,
     ) -> None:
-        with self._lock:
-            previous = self._sessions.get(session_id) or {}
+        def mutate(session: dict[str, Any]) -> None:
+            previous = copy.deepcopy(session)
             previous_audit = previous.get("turnAuditLog") if isinstance(previous.get("turnAuditLog"), list) else []
             audit_log = [*previous_audit[-49:], copy.deepcopy(turn_audit)] if turn_audit else list(previous_audit)
-            self._sessions[session_id] = {
-                "draft": copy.deepcopy(draft),
-                "clarificationFields": list(clarification_fields),
-                "lastMessage": last_message,
-                "lastTaskId": last_task_id or previous.get("lastTaskId"),
-                "updatedAt": draft.get("updatedAt") or utc_now_iso(),
-                "turnCount": int(previous.get("turnCount", 0)) + 1,
-                "clarificationRounds": max(0, int(clarification_rounds)),
-                # 阶段 7：会话内存对话回合审计（保留最近 50 轮；重启丢失；含 LLM 元数据/预算/任务结果）
-                "turnAuditLog": audit_log,
-                # 阶段 18：最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
-                "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
-            }
+            session.clear()
+            session.update(
+                {
+                    "draft": copy.deepcopy(draft),
+                    "clarificationFields": list(clarification_fields),
+                    "lastMessage": last_message,
+                    "lastTaskId": last_task_id or previous.get("lastTaskId"),
+                    "updatedAt": draft.get("updatedAt") or utc_now_iso(),
+                    "turnCount": int(previous.get("turnCount", 0)) + 1,
+                    "clarificationRounds": max(0, int(clarification_rounds)),
+                    # 阶段 7/19：会话回合审计（最近 50 轮；SQLite 持久化后重启保留）
+                    "turnAuditLog": audit_log,
+                    # 阶段 18：最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
+                    "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
+                }
+            )
+
+        self.container.store.mutate_agent_session(session_id, mutate)
 
     def _append_chat_history(self, session_id: str, user_message: str, assistant_message: str) -> None:
         """记录最近 12 条闲聊/元问题消息；仅用于对话理解，不改变区域/参数/任务状态。"""
-        with self._lock:
-            session = self._sessions.setdefault(session_id, {})
+        def mutate(session: dict[str, Any]) -> None:
             history = list(session.get("chatHistory") or [])
             if (user_message or "").strip():
                 history.append({"role": "user", "content": user_message.strip()[:4000]})
@@ -184,10 +186,11 @@ class AgentChatService:
                 history.append({"role": "assistant", "content": assistant_message.strip()[:4000]})
             session["chatHistory"] = history[-12:]
 
+        self.container.store.mutate_agent_session(session_id, mutate)
+
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
-        """会话回合审计（内存 MVP）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
-        with self._lock:
-            session = copy.deepcopy(self._sessions.get(session_id) or {})
+        """会话回合审计（默认 SQLite 持久化）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
+        session = self._get_session(session_id)
         turns = list(session.get("turnAuditLog") or [])
         return {
             "sessionId": session_id,
@@ -582,11 +585,106 @@ class AgentChatService:
         return None
 
     # ------------------------------------------------------------------ chat
-    def chat(self, req: AgentChatRequest) -> dict[str, Any]:
-        prepared = self._prepare_turn(req)
-        conversational = self._try_conversational_reply(prepared)
-        if conversational is not None:
-            return conversational
+    _LOOP_QUERY_HINTS = (
+        "任务", "结果", "报告", "对比", "比较", "方案", "进度", "状态", "怎么样", "已创建", "刚刚", "what-if", "whatif",
+    )
+
+    def _should_use_agent_loop(self, prepared: dict[str, Any]) -> bool:
+        """分析/任务查询类请求交给 LLM 自主选工具；闲聊/元问题仍走对话入口。"""
+        if not self.agent_loop.available or prepared.get("confirmation_requested"):
+            return False
+        prompt = str(prepared.get("prompt") or "").strip()
+        if not prompt or _is_small_talk(prompt) or _is_meta_question(prompt):
+            return False
+        lowered = prompt.lower()
+        if _message_has_analysis_hint(prompt) or any(hint in lowered for hint in self._LOOP_QUERY_HINTS):
+            return True
+        session = self._get_session(prepared["session_id"])
+        return bool(session.get("draft") and _looks_like_draft_followup(prompt))
+
+    def _loop_session_context(self, session: dict[str, Any]) -> str:
+        draft = session.get("draft") if isinstance(session.get("draft"), dict) else {}
+        region = (draft.get("regionResolved") or {}) if isinstance(draft.get("regionResolved"), dict) else {}
+        parts = [
+            f"lastTaskId={session.get('lastTaskId')}",
+            f"hasDraft={bool(draft)}",
+            f"lastMessage={str(session.get('lastMessage') or '')[:120]}",
+        ]
+        if region:
+            parts.append(f"draftRegionId={region.get('regionId')}")
+            parts.append(f"draftRegionName={region.get('name') or region.get('formattedAddress')}")
+        if isinstance(draft.get("parameters"), dict):
+            params = {
+                k: v.get("value")
+                for k, v in draft["parameters"].items()
+                if isinstance(v, dict) and v.get("value") is not None
+            }
+            if params:
+                parts.append("draftParameters=" + json.dumps(params, ensure_ascii=False))
+        return "; ".join(parts)
+
+    @staticmethod
+    def _attach_agent_loop(response: dict[str, Any], outcome: AgentLoopOutcome) -> None:
+        trace = {
+            "traceVersion": "agent_loop_v1.0.0",
+            "steps": outcome.steps,
+            "toolCalls": outcome.tool_calls,
+            "status": outcome.llm_audit.get("validation", {}).get("status"),
+            "fallbackReason": outcome.llm_audit.get("fallbackReason"),
+            "calls": outcome.tool_trace,
+            "llm": outcome.llm_audit,
+        }
+        turn_audit = response.setdefault("turnAudit", {})
+        turn_audit["agentLoop"] = trace
+        for budget_key in ("budget",):
+            budget = response.get(budget_key)
+            if isinstance(budget, dict):
+                budget["loopToolCalls"] = outcome.tool_calls
+                budget["loopSteps"] = outcome.steps
+        if isinstance(turn_audit.get("budget"), dict):
+            turn_audit["budget"]["loopToolCalls"] = outcome.tool_calls
+            turn_audit["budget"]["loopSteps"] = outcome.steps
+
+    def _try_agent_loop(self, prepared: dict[str, Any]) -> dict[str, Any] | None:
+        """阶段 21：LLM 自主 tool-calling 多步循环；失败/无结果返回 None 交回确定性流程兜底。"""
+        if not self.agent_loop.available:
+            return None
+        session = self._get_session(prepared["session_id"])
+        history = list(session.get("chatHistory") or [])
+
+        def run_workflow() -> dict[str, Any]:
+            return self._run_deterministic_chat(prepared)
+
+        try:
+            outcome = self.agent_loop.run(
+                prompt=str(prepared.get("prompt") or ""),
+                history=history,
+                session_context=self._loop_session_context(session),
+                run_workflow=run_workflow,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("LLM agent tool loop failed; falling back to deterministic workflow")
+            return None
+        if outcome is None:
+            return None
+        if outcome.pipeline_response is not None:
+            response = copy.deepcopy(outcome.pipeline_response)
+            self._attach_agent_loop(response, outcome)
+            return response
+        final_text = (outcome.final_text or "").strip()
+        if not final_text:
+            if not outcome.tool_trace:
+                return None
+            final_text = "我已经调用了任务工具，但本轮没有拿到模型生成的最终回复；请稍后重试，或直接告诉我任务 ID 再查一次。"
+        response = self._small_talk_response(
+            prepared, reply=final_text, parse_source="LLM_AGENT", llm_audit=outcome.llm_audit
+        )
+        self._append_chat_history(prepared["session_id"], prepared.get("prompt") or "", response["reply"])
+        self._attach_agent_loop(response, outcome)
+        return response
+
+    def _run_deterministic_chat(self, prepared: dict[str, Any]) -> dict[str, Any]:
+        """原确定性 LangGraph 工作流（也是 LLM tool loop 的 analysis_run_workflow 工具）。"""
         blocked = self._precheck_budget(prepared)
         if blocked:
             return self._error_response(prepared, blocked[0], blocked[1])
@@ -617,6 +715,17 @@ class AgentChatService:
                 task_created=task_created,
             )
 
+    def chat(self, req: AgentChatRequest) -> dict[str, Any]:
+        prepared = self._prepare_turn(req)
+        if self._should_use_agent_loop(prepared):
+            loop_response = self._try_agent_loop(prepared)
+            if loop_response is not None:
+                return loop_response
+        conversational = self._try_conversational_reply(prepared)
+        if conversational is not None:
+            return conversational
+        return self._run_deterministic_chat(prepared)
+
     # ----------------------------------------------------------- chat streaming
     @staticmethod
     def _sse(event_type: str, data: dict[str, Any]) -> str:
@@ -635,6 +744,12 @@ class AgentChatService:
             return
         session_id = prepared["session_id"]
         turn_id = prepared["turn_id"]
+        if self._should_use_agent_loop(prepared):
+            loop_response = self._try_agent_loop(prepared)
+            if loop_response is not None:
+                yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
+                yield self._sse("agent_result", loop_response)
+                return
         conversational = self._try_conversational_reply(prepared)
         if conversational is not None:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})

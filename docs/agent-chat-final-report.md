@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **278 passed, 1 skipped, 1491 warnings**（含后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **288 passed, 1 skipped, 1771 warnings**（含阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> 阶段 19–23（三项缺口补齐，见 [agent-phase19-23-gap-closure.md](agent-phase19-23-gap-closure.md)）：① **LLM 自主 tool-calling 多步循环**（`app/agent/tool_loop.py`：真实 DeepSeek bind_tools，工具 `analysis_run_workflow` + 任务 `list_recent_tasks/get_task_status/get_task_result_summary/compare_analysis_tasks/compare_what_if_scenarios`；多步 ToolMessage 回灌/trace/预算/失败披露；金标集 7 项真实 LLM 评测 **7/7 PASS, passRate 1.0, 20.4s**，报告 `backend/eval/agent_loop_eval_report.json`）；② **SQLite 持久化**（默认 `backend/data/citydomain.sqlite3`；任务/事件/结果/图层/审计/会话记忆；RUNNING 重启恢复重排；多实例原子 `claim_queued_task`；`/health` 动态披露；3 项测试覆盖重启/双实例/并发 claim）；③ **真实可达性/需求/模型/评测**（真实 AMap 居住类 POI 多关键词合并 175 锚点；OSM 道路网络最短路径可达性；网络口径增量 MCLP 辅助对照；Agent 自动评测脚本/金标集）。后端 **288 passed,1 skipped,1771 warnings**；前端 typecheck/lint/test(10)/build 通过（JS 1,454.12 kB/gzip 495.18 KB）；E2E hello/chat-dialog/mock/chat-regions/henan-auto 全 ALL GOOD（REAL `task_a1f8a8da33264959`：40 药店/175 锚点/316 道路，网络覆盖率现状 67.16%→主解 77.49%、网络最优 81.63%）。
+>
 > 阶段 18（LLM 对话入口，见 [agent-chat-phase18-llm-conversation.md](agent-chat-phase18-llm-conversation.md)）：修复“你是谁”被当作区域解析失败——新增 `ConversationalGate`，对元问题/闲聊使用 DeepSeek 自然语言回复（带最近会话历史），实测 `你是谁/那你能做什么/谢谢，今天天气不错/你刚才说什么` 均 `parseSource=LLM_CHAT`、无区域解析/澄清/任务/草稿改动；无 LLM/失败亦有友好兜底。**必须明确：目前仍是确定性 LangGraph + SkillRegistry 编排分析（LLM 负责对话与参数解析），尚未实现严格的 LLM 自主多工具 ReAct 循环。** 新增 `e2e-chat-dialog.mjs` ALL GOOD（截图 25），OSM 在线 SSL 增加最多 3 次重试后用户原句 REAL `task_ea1c368bb571477f` 再次 COMPLETED；后端 278 passed,1 skipped,1491 warnings。
 >
 > 阶段 17 用户反馈修复（见 [agent-chat-phase17-auto-k-real-data.md](agent-chat-phase17-auto-k-real-data.md)）：未指定新增数量时按确定性 AREA_QUOTA_V1（面积×45%÷πr²，1–12）自动评估并标 `AUTO_ESTIMATED`；“分析…”指令（未给数量）自动开始分析并由前端自动进入任务页；AMap 粗粒度 geocode 改 POI 文本搜索纠正（河南师范大学→新乡市牧野区）；本地 OSM PBF 外走真实 OSM API 0.6 map 在线兜底（无 MOCK）。实测用户原句 REAL 任务 `task_a715061270184a5d` COMPLETED（AUTO_ESTIMATED 3；40 药店/79 锚点/316 道路/9 水系/10 桥隧；MCLP OPTIMAL；约 25s），新回归 `e2e-henan-auto.mjs` ALL GOOD，新截图 21–24；后端 267 passed,1 skipped,1448 warnings。

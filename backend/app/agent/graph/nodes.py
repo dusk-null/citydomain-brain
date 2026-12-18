@@ -25,6 +25,7 @@ from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode, TaskStatus
 from app.domain.events import utc_now_iso
 from app.domain.task import ClarificationFieldModel, ClarificationState
+from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
 from app.spatial.candidates.generator import generate_candidates
 from app.spatial.coordinate.projection import project_to_metric
 from app.spatial.coverage.euclidean import (
@@ -183,6 +184,154 @@ class WorkflowNodes:
                 {"capability": result},
                 status_code=422,
             )
+
+    def _compute_network_access(
+        self,
+        task_id: str,
+        ws: TaskWorkspace,
+        *,
+        threshold: float,
+        epsg: int,
+        existing_xy: np.ndarray,
+        candidate_xy: np.ndarray | None = None,
+        selected_indices: list[int] | None = None,
+        data_mode: str = "REAL",
+    ) -> dict[str, Any]:
+        """阶段 22：基于真实 OSM 道路几何的网络最短路径可达性（辅助指标，不替换欧氏主解）。"""
+        demand_grid = ws.demand_grid
+        roads = ws.datasets.get("roads")
+        if demand_grid is None or roads is None:
+            ws.network_access = {"available": False, "status": "NO_ROAD_OR_DEMAND", "warnings": ["缺少道路或需求网格，未计算网络可达性"]}
+            return ws.network_access
+        try:
+            points = demand_grid.points
+            ws.network_access = analyze_network_accessibility(
+                roads_geojson=roads.geojson,
+                epsg=epsg,
+                demand_xy=np.asarray([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float),
+                demand_weights=np.asarray([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float),
+                facility_xy=existing_xy,
+                candidate_xy=candidate_xy if candidate_xy is not None else np.empty((0, 2), dtype=float),
+                selected_indices=selected_indices or [],
+                threshold_meters=float(threshold),
+                data_mode=data_mode,
+            )
+        except Exception as exc:  # noqa: BLE001 - 辅助指标失败不阻断主流程，必须披露
+            logger.warning("网络可达性分析失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
+            ws.network_access = {
+                "available": False,
+                "status": "NETWORK_ACCESS_FAILED",
+                "warnings": [f"网络可达性分析失败（{type(exc).__name__}），主流程仍使用欧氏覆盖口径"],
+            }
+        return ws.network_access
+
+    def _solve_network_mclp(
+        self,
+        task_id: str,
+        ws: TaskWorkspace,
+        *,
+        threshold: float,
+        epsg: int,
+        existing_xy: np.ndarray,
+        candidate_result: Any,
+        primary_solution: McplpSolution,
+        k: int,
+        time_limit: float,
+        data_mode: str,
+    ) -> None:
+        """阶段 22：网络最短路径口径的增量 MCLP 辅助模型（与欧氏主解并列披露，不替换主解）。"""
+        network_access = ws.network_access or {"available": False, "status": "NOT_AVAILABLE"}
+        if not network_access.get("available"):
+            network_access["optimization"] = {"available": False, "status": "SKIPPED_NO_NETWORK_ACCESS", "message": "无可用道路网络可达性，未运行网络 MCLP"}
+            ws.network_access = network_access
+            return
+        cands = sorted(candidate_result.candidates, key=lambda c: c.index)
+        if not cands:
+            network_access["optimization"] = {"available": False, "status": "SKIPPED_NO_CANDIDATES", "message": "没有候选点，未运行网络 MCLP"}
+            ws.network_access = network_access
+            return
+        pool_limit = 40
+        pool = sorted(
+            sorted(range(len(cands)), key=lambda i: (-cands[i].score, cands[i].index))[:pool_limit]
+        )
+        if primary_solution.has_solution:
+            pool = sorted({*pool, *[int(i) for i in primary_solution.selected_indices if 0 <= int(i) < len(cands)]})
+        candidate_xy = np.asarray([(c.x, c.y) for c in cands], dtype=float)
+        matrix = build_network_covering_matrix(
+            roads_geojson=ws.datasets["roads"].geojson,
+            epsg=epsg,
+            demand_xy=np.asarray([(p.x, p.y) for p in ws.demand_grid.points], dtype=float),
+            facility_xy=existing_xy,
+            candidate_xy=candidate_xy,
+            candidate_indices=pool,
+            threshold_meters=float(threshold),
+        )
+        if not matrix.get("available") or not matrix.get("poolIndices"):
+            network_access["optimization"] = {
+                "available": False,
+                "status": "SKIPPED_NO_NETWORK_MATCH",
+                "message": "道路网络节点吸附失败或候选池为空，未运行网络 MCLP",
+                "warnings": matrix.get("warnings") or [],
+            }
+            ws.network_access = network_access
+            return
+        demand_weights = [float(p.weight) for p in ws.demand_grid.points]
+        baseline_mask = matrix.get("baselineMask") or []
+        weights = [0.0 if (idx < len(baseline_mask) and baseline_mask[idx]) else w for idx, w in enumerate(demand_weights)]
+        try:
+            skill_result = self.container.skills.execute(
+                "optimization.solve_mclp",
+                {
+                    "weights": weights,
+                    "covering": matrix["covering"],
+                    "k": int(k),
+                    "timeLimitSeconds": float(time_limit),
+                    "candidateCount": len(pool),
+                },
+                container=self.container,
+                preconditions={},
+            )
+            self._audit_skill(task_id, "run_optimization_network", skill_result)
+            if not skill_result.success or not isinstance(skill_result.output, dict):
+                raise AppError("NETWORK_MCLP_FAILED", f"网络 MCLP 求解工具失败：{(skill_result.error or {}).get('message', '未知错误')}", {"skill": "optimization.solve_mclp"}, status_code=422)
+            summary = skill_result.output["solution"]
+            selected_pool_positions = [int(v) for v in summary.get("selectedIndices", [])]
+            selected_cand_indices = [int(pool[i]) for i in selected_pool_positions if 0 <= i < len(pool)]
+            selected_ids = [cands[i].candidateId for i in selected_cand_indices]
+            total_weight = float(sum(demand_weights))
+            baseline_weight = float(sum(w for idx, w in enumerate(demand_weights) if idx < len(baseline_mask) and baseline_mask[idx]))
+            covered = {idx for idx, flag in enumerate(baseline_mask) if flag}
+            for pos in selected_pool_positions:
+                if 0 <= pos < len(matrix["coveredByCandidate"]):
+                    covered.update(matrix["coveredByCandidate"][pos])
+            after_weight = float(sum(demand_weights[i] for i in covered if i < len(demand_weights)))
+            network_access["optimization"] = {
+                "available": True,
+                "status": str(summary.get("status")),
+                "hasSolution": bool(summary.get("hasSolution")),
+                "objectiveValue": summary.get("objectiveValue"),
+                "selectedCandidateIndices": selected_cand_indices,
+                "selectedCandidateIds": selected_ids,
+                "selectedCount": len(selected_ids),
+                "k": k,
+                "gap": summary.get("gap"),
+                "solveTimeMs": summary.get("solveTimeMs"),
+                "candidatePoolCount": len(pool),
+                "candidatePoolLimit": pool_limit,
+                "demandSnapRatio": matrix.get("demandSnapRatio"),
+                "candidateSnapRatio": matrix.get("candidateSnapRatio"),
+                "baselineNetworkCoverageRatio": round(baseline_weight / total_weight, 6) if total_weight > 0 else 0.0,
+                "networkCoverageRatio": round(after_weight / total_weight, 6) if total_weight > 0 else 0.0,
+                "networkImprovement": round((after_weight - baseline_weight) / total_weight, 6) if total_weight > 0 else 0.0,
+                "message": str(summary.get("message") or ""),
+                "warnings": matrix.get("warnings") or [],
+                "model": "NETWORK_INCREMENTAL_MCLP_CP_SAT",
+                "note": "网络 MCLP 以道路最短路径长度≤服务半径判定覆盖；权重为需求代理权重（非人口）；候选池最多前 40 个单点评分候选（含主解），是辅助对照模型，主推荐仍为欧氏主解。",
+            }
+        except Exception as exc:  # noqa: BLE001 - 辅助模型失败不阻断主流程，显式披露
+            logger.warning("网络 MCLP 求解失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
+            network_access["optimization"] = {"available": False, "status": "NETWORK_MCLP_FAILED", "message": f"{type(exc).__name__}: {exc}"}
+        ws.network_access = network_access
 
     def _audit_skill(self, task_id: str, stage: str, result: Any) -> None:
         """阶段 15：为任务图中经 SkillRegistry 实际执行的工具追加 task audit `skill_call` 记录。"""
@@ -742,6 +891,15 @@ class WorkflowNodes:
         ws.demand_grid = demand_grid
         self._checkpoint(task_id)
         k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
+        # 阶段 22：生成需求代理网格后，用真实 OSM 道路几何计算现状网络最短路径可达性（k=0 也保留）
+        self._compute_network_access(
+            task_id,
+            ws,
+            threshold=threshold,
+            epsg=epsg,
+            existing_xy=_to_metric_points(facilities, epsg),
+            data_mode=str(state.get("effective_data_mode") or "REAL"),
+        )
 
         if k == 0:
             # 仅分析现状（newFacilityCount=0）：生成需求代理基线，但不生成候选点、不做单点评分与 MCLP
@@ -1028,6 +1186,31 @@ class WorkflowNodes:
         else:
             selection_method = "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED"
 
+        # 阶段 22：对选定解（及现状基线）计算真实 OSM 道路最短路径口径的网络覆盖
+        candidate_xy = np.asarray([(c.x, c.y) for c in cands_by_index], dtype=float) if cands_by_index else np.empty((0, 2), dtype=float)
+        self._compute_network_access(
+            task_id,
+            ws,
+            threshold=threshold,
+            epsg=epsg,
+            existing_xy=existing_xy,
+            candidate_xy=candidate_xy,
+            selected_indices=[int(i) for i in solution.selected_indices] if solution.has_solution else [],
+            data_mode=str(state.get("effective_data_mode") or "REAL"),
+        )
+        self._solve_network_mclp(
+            task_id,
+            ws,
+            threshold=threshold,
+            epsg=epsg,
+            existing_xy=existing_xy,
+            candidate_result=candidate_result,
+            primary_solution=solution,
+            k=k,
+            time_limit=time_limit,
+            data_mode=str(state.get("effective_data_mode") or "REAL"),
+        )
+
         # What-if：同一数据快照、候选集、需求代理权重与算法版本下比较不同设施数量
         scenarios: list[dict[str, Any]] = []
         if cands_by_index:
@@ -1256,7 +1439,8 @@ class WorkflowNodes:
             if item not in limitations:
                 limitations.append(item)
         extras = [
-            f"本次覆盖采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径；网络距离覆盖未启用，不代表真实道路可达性、步行时间或实际消费行为。",
+            f"主覆盖与 MCLP 采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径，不代表步行/驾车时间或实际消费行为；"
+            "真实 OSM 道路最短路径可达性作为辅助指标单独披露于 metrics.networkAccessibility，不替换主解。",
             environment.get("bridgeEvidenceNote", ""),
             environment.get("networkCoverageNote", ""),
             "需求代理网格不是人口数据；面积覆盖率与需求加权（代理）覆盖率分母不同，不得混用。",
@@ -1271,6 +1455,17 @@ class WorkflowNodes:
             extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
         if ws.scenarios:
             extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
+        network_access = ws.network_access or {}
+        if network_access:
+            if network_access.get("available"):
+                extras.append(
+                    "网络可达性=基于 OSM 道路几何构网的最短路径长度（米）与需求代理权重口径；"
+                    "未建模道路等级限速、单行、拥堵、步行时间，且只覆盖可吸附到道路节点的需求点；不替换欧氏 MCLP 主解。"
+                )
+                for item in network_access.get("warnings") or []:
+                    extras.append(str(item))
+            else:
+                extras.append("网络可达性辅助指标不可用：" + "；".join(str(w) for w in (network_access.get("warnings") or [])))
         for item in extras:
             if item and item not in limitations:
                 limitations.append(item)
@@ -1375,6 +1570,7 @@ class WorkflowNodes:
             "demandProxy": ws.candidate_payload["demandGrid"],
             "optimization": optimization_payload,
             "whatIf": ws.scenarios,
+            "networkAccessibility": ws.network_access or {"available": False, "status": "NOT_AVAILABLE"},
         }
         top_candidates = (
             [

@@ -48,28 +48,38 @@ class TaskExecutor:
             self._shutdown = True
         self._pool.shutdown(wait=wait, cancel_futures=True)
 
+    def recover_tasks(self) -> dict[str, int]:
+        """阶段 19：启动恢复。
+
+        - QUEUED：重新提交执行；
+        - RUNNING：上次进程中断，重置为 QUEUED（清理旧运行输出，保留配置/审计）并重新执行；
+        - WAITING_CLARIFICATION/终态：不动（澄清恢复由用户提交 clarification 触发）。
+        多实例同时启动时，各实例都可以 submit；真正执行由 store.claim_queued_task 原子领取保证唯一。
+        """
+        counts = {"queuedSubmitted": 0, "interruptedRequeued": 0}
+        for task in self.store.list_tasks():
+            task_id = task.taskId
+            if task.status == TaskStatus.RUNNING:
+                if not self.store.requeue_interrupted_task(task_id):
+                    continue
+                counts["interruptedRequeued"] += 1
+                self.submit(task_id)
+                counts["queuedSubmitted"] += 1
+            elif task.status == TaskStatus.QUEUED:
+                self.submit(task_id)
+                counts["queuedSubmitted"] += 1
+        if counts["queuedSubmitted"] or counts["interruptedRequeued"]:
+            logger.warning("task executor recovery: %s", counts)
+        return counts
+
     # ------------------------------------------------------------------ runner
     def _run(self, task_id: str) -> None:
         store = self.store
         started_monotonic = time.perf_counter()
         try:
-            with store.lock:
-                task = store.get_task(task_id)
-                if task is None or task.status != TaskStatus.QUEUED:
-                    return
-                task = store.set_task_status(
-                    task_id,
-                    TaskStatus.RUNNING,
-                    startedAt=utc_now_iso(),
-                    finishedAt=None,
-                    currentStage="PARSING_INTENT",
-                    progress=None,
-                    error=None,
-                    clarification=None,
-                    warnings=[],
-                    dataModeFallback=None,
-                    effectiveDataMode=None,
-                )
+            task = store.claim_queued_task(task_id, utc_now_iso())
+            if task is None:
+                return
         except Exception:  # noqa: BLE001
             logger.exception("failed to start task %s", task_id)
             return

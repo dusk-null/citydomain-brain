@@ -24,6 +24,7 @@ class TaskWorkspace:
     demand_grid: DemandGrid | None = None
     candidate_result: CandidateGenerationResult | None = None
     optimization: McplpSolution | None = None
+    network_access: dict[str, Any] | None = None
     scenarios: list[dict[str, Any]] = field(default_factory=list)
     selection_method: str = ""
     candidate_payload: dict[str, Any] | None = None

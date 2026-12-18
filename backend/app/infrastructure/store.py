@@ -30,6 +30,7 @@ class InMemoryStore:
         self._auto_configs: dict[str, dict[str, Any]] = {}
         self._audit_logs: dict[str, list[dict[str, Any]]] = {}
         self.cancel_flags: set[str] = set()
+        self._agent_sessions: dict[str, dict[str, Any]] = {}
 
     # ---------------------------------------------------------------- regions
     def add_region(self, region: RegionRecord) -> None:
@@ -79,6 +80,54 @@ class InMemoryStore:
     def get_auto_config(self, task_id: str) -> dict[str, Any]:
         with self.lock:
             return copy.deepcopy(self._auto_configs.get(task_id, {}))
+
+    def claim_queued_task(self, task_id: str, started_at: str) -> TaskRecord | None:
+        """原子领取 QUEUED 任务并置 RUNNING；多实例/多线程下只有一个执行者能领取成功。"""
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None or task.status != TaskStatus.QUEUED:
+                return None
+            task = self.set_task_status(
+                task_id,
+                TaskStatus.RUNNING,
+                startedAt=started_at,
+                finishedAt=None,
+                currentStage="PARSING_INTENT",
+                progress=None,
+                error=None,
+                clarification=None,
+                warnings=[],
+                dataModeFallback=None,
+                effectiveDataMode=None,
+            )
+            return task
+
+    def list_tasks(self) -> list[TaskRecord]:
+        with self.lock:
+            return [task.model_copy(deep=True) for task in self._tasks.values()]
+
+    def requeue_interrupted_task(self, task_id: str) -> bool:
+        """重启恢复：把上次进程中断时仍为 RUNNING 的任务重置为 QUEUED，清理旧运行输出，保留审计/配置。"""
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None or task.status != TaskStatus.RUNNING:
+                return False
+            task.status = TaskStatus.QUEUED
+            task.currentStage = "QUEUED"
+            task.progress = None
+            task.error = None
+            task.startedAt = None
+            task.finishedAt = None
+            task.effectiveDataMode = None
+            task.dataModeFallback = None
+            task.warnings = []
+            task.updatedAt = utc_now_iso()
+            self._events[task_id] = []
+            self._results.pop(task_id, None)
+            self._candidates.pop(task_id, None)
+            self._layers.pop(task_id, None)
+            self.cancel_flags.discard(task_id)
+            return True
 
     # ---------------------------------------------------------------- audit log
     def append_audit(self, task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -193,6 +242,20 @@ class InMemoryStore:
         with self.lock:
             layer = self._layers.get(task_id, {}).get(layer_id)
             return copy.deepcopy(layer) if layer is not None else None
+
+    # --------------------------------------------------------- agent sessions
+    def get_agent_session(self, session_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            session = self._agent_sessions.get(session_id)
+            return copy.deepcopy(session) if session is not None else None
+
+    def mutate_agent_session(self, session_id: str, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """在存储锁内读-改-写整个会话记忆（草稿、聊天历史、审计）；返回修改后的副本。"""
+        with self.lock:
+            session = copy.deepcopy(self._agent_sessions.get(session_id) or {})
+            mutator(session)
+            self._agent_sessions[session_id] = copy.deepcopy(session)
+            return copy.deepcopy(session)
 
     # ------------------------------------------------------------ introspection
     def stats(self) -> dict[str, int]:

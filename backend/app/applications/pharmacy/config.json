@@ -35,7 +35,7 @@
     "minDistanceToExistingMeters": 80.0,
     "waterExclusionBufferMeters": 30.0,
     "roadScoreDecayMeters": 300.0,
-    "demandAnchorKeywords": ["住宅小区"],
+    "demandAnchorKeywords": ["住宅小区", "住宅区", "公寓"],
     "demandAnchorInfluenceRadiusMeters": 800.0,
     "demandWeightFloor": 0.25,
     "bufferResolution": 16,

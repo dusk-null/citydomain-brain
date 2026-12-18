@@ -1,0 +1,53 @@
+{
+  "version": "1.0.0",
+  "description": "LLM 自主 tool-calling Agent 循环金标集：意图路由/工具选择/多步循环/任务查询比较/真实数据模式披露。",
+  "cases": [
+    {
+      "id": "meta_identity",
+      "kind": "chat",
+      "prompt": "你是谁",
+      "expect": {"parseSourceIn": ["LLM_CHAT", "SMALL_TALK"], "noRegionError": true, "noTask": true, "maxToolCalls": 0, "replyIncludesAny": ["城域智脑"]}
+    },
+    {
+      "id": "meta_capabilities",
+      "kind": "chat",
+      "prompt": "那你能做什么",
+      "expect": {"parseSourceIn": ["LLM_CHAT", "SMALL_TALK"], "noRegionError": true, "noTask": true, "maxToolCalls": 0, "replyNonEmpty": true}
+    },
+    {
+      "id": "analysis_current_auto",
+      "kind": "analysis_auto",
+      "setup": "draft_region",
+      "prompt": "分析当前选中的区域药店覆盖",
+      "expect": {"parseSourceNot": ["LLM_CHAT", "SMALL_TALK", "LLM_AGENT"], "toolsInclude": ["analysis_run_workflow"], "minToolCalls": 1, "taskCreated": true, "taskCompleted": true, "autoCountSource": "AUTO_ESTIMATED", "noRegionError": true}
+    },
+    {
+      "id": "analysis_current_explicit",
+      "kind": "analysis_explicit",
+      "setup": "draft_region",
+      "prompt": "分析当前选中的区域药店覆盖，推荐 2 家，服务半径 800 米",
+      "expect": {"parseSourceNot": ["LLM_CHAT", "SMALL_TALK", "LLM_AGENT"], "toolsInclude": ["analysis_run_workflow"], "minToolCalls": 1, "taskCreated": false, "canConfirm": true, "noRegionError": true}
+    },
+    {
+      "id": "task_status_query",
+      "kind": "query",
+      "setup": "completed_task",
+      "prompt": "查看最近任务的状态和结果摘要，告诉我覆盖率和优化状态",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_result_summary", "get_task_status", "list_recent_tasks"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    },
+    {
+      "id": "task_compare_whatif",
+      "kind": "query",
+      "setup": "completed_task",
+      "prompt": "比较一下刚才那个任务的 what-if 方案，新增 1、2、3 家的覆盖提升分别是多少？",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_what_if_scenarios", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    },
+    {
+      "id": "task_compare_two",
+      "kind": "query",
+      "setup": "two_completed_tasks",
+      "prompt": "对比我最近两个已完成任务，哪个面积覆盖率更高？",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_analysis_tasks", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    }
+  ]
+}

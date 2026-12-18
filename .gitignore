@@ -11,6 +11,9 @@ backend/data/osm/*.osm.pbf
 backend/data/osm/*.pbf
 backend/data/cache/
 backend/data/tmp/
+backend/data/*.sqlite3
+backend/data/*.sqlite3-wal
+backend/data/*.sqlite3-shm
 
 # Frontend
 frontend/node_modules/

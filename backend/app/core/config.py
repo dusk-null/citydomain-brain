@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     agent_turn_timeout_seconds: float = 60.0
     agent_max_tokens_per_turn: int = 8000
     agent_max_tool_calls: int = 4
+    # 阶段 21：LLM 自主多工具循环（function calling）；测试默认关闭，仅走确定性兼容路径
+    agent_loop_enabled: bool = True
+    agent_loop_max_steps: int = 6
     agent_max_clarification_rounds: int = 6
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True
@@ -67,7 +70,8 @@ class Settings(BaseSettings):
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True
 
-    database_url: str = ""
+    # 阶段 19：默认 SQLite 持久化（重启恢复/多实例共享）；空字符串可显式切回进程内存（测试/临时演示）
+    database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'citydomain.sqlite3').as_posix()}"
     redis_url: str = ""
 
     task_max_workers: int = 2

@@ -21,6 +21,7 @@ from app.applications.registry import ApplicationRegistry
 from app.core.config import Settings
 from app.infrastructure.events import EventPublisher
 from app.infrastructure.executor import TaskExecutor
+from app.infrastructure.sqlite_store import SqliteStore
 from app.infrastructure.store import InMemoryStore
 from app.providers.amap.client import AmapProvider
 from app.providers.mock.provider import MockDataProvider
@@ -30,7 +31,9 @@ from app.providers.osm.client import OsmProvider
 class Container:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.store = InMemoryStore()
+        database_url = (getattr(settings, "database_url", "") or "").strip()
+        self.persistent_store = database_url.startswith("sqlite:///")
+        self.store = SqliteStore(database_url) if self.persistent_store else InMemoryStore()
         self.publisher = EventPublisher(self.store)
 
         self.amap = AmapProvider(settings)
@@ -66,6 +69,9 @@ class Container:
         self.graph, self.nodes = build_workflow(self)
         self.executor = TaskExecutor(self)
         self.task_service.executor = self.executor
+        # 阶段 19：启动恢复——QUEUED 重新排队；上次进程中断的 RUNNING 重置为 QUEUED 并重跑。
+        # 在响应请求前完成提交；实际执行在后台线程池，跨实例通过 SQLite 原子 claim 保证只执行一次。
+        self.recovery = self.executor.recover_tasks() if hasattr(self.executor, "recover_tasks") else {}
 
     def create_workspace(self, task_id: str) -> TaskWorkspace:
         with self._workspaces_lock:

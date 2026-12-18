@@ -116,7 +116,7 @@ def generate_demand_grid(
             counts[i : i + 500] = np.sum(dist_sq <= radius_sq, axis=1)
     max_count = int(counts.max()) if len(counts) else 0
     basis = BASIS_ANCHOR if anchor_count > 0 else BASIS_UNIFORM
-    basis_label = "需求锚点 POI 密度代理（住宅小区等居住类 POI，非人口数据）" if anchor_count > 0 else "均匀代理网格（无需求/人口数据，不代表真实人口分布）"
+    basis_label = "真实 AMap 居住类 POI 密度代理（住宅小区/住宅区/公寓等，非人口数据）" if anchor_count > 0 else "均匀代理网格（无需求/人口数据，不代表真实人口分布）"
 
     warnings: list[str] = []
     if anchor_count == 0:
