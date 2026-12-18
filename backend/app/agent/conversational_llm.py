@@ -14,6 +14,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
+
 logger = logging.getLogger(__name__)
 
 CHIT_CHAT_PROMPT_VERSION = "agent_chat_gate_v2.0.0"
@@ -41,17 +43,18 @@ class ConversationalGate:
 
     def __init__(self, settings: Any) -> None:
         self.settings = settings
+        self.llm_guard = LLMGuard(settings)
         self.llm_available = bool(
             getattr(settings, "agent_llm_enabled", False) and getattr(settings, "deepseek_api_key", "")
         )
 
-    def _build_llm(self):
+    def _build_llm(self, model: str | None = None):
         from langchain_openai import ChatOpenAI
 
         kwargs: dict[str, Any] = {
             "api_key": self.settings.deepseek_api_key,
             "base_url": self.settings.deepseek_base_url,
-            "model": self.settings.deepseek_model,
+            "model": model or self.settings.deepseek_model,
             "temperature": CHIT_CHAT_TEMPERATURE,
             "timeout": min(float(getattr(self.settings, "deepseek_timeout_seconds", 45.0)), 25.0),
             "max_retries": 1,
@@ -85,7 +88,6 @@ class ConversationalGate:
         raw_output: str | None = None
         token_usage: dict[str, Any] | None = None
         try:
-            llm = self._build_llm()
             messages: list[Any] = [SystemMessage(content=_SYSTEM_PROMPT)]
             for item in (history or [])[-8:]:
                 role = str(item.get("role") or "").lower()
@@ -97,14 +99,21 @@ class ConversationalGate:
                 elif role == "assistant":
                     messages.append(AIMessage(content=content))
             messages.append(HumanMessage(content=message))
-            raw_message = llm.invoke(messages)
+            def invoke(model: str, is_primary: bool):
+                llm = self._build_llm() if is_primary else self._build_llm(model)
+                return llm.invoke(messages)
+
+            raw_message, used_model, used_fallback = run_with_llm_fallback(self.settings, self.llm_guard, invoke)
             raw_text, usage = _message_text_and_usage(raw_message)
             raw_output, token_usage = raw_text, usage
             text = (raw_text or "").strip()
             if not text:
                 raise ValueError("LLM 返回了空回复")
             decision = ChatGateDecision(kind="CHIT_CHAT", reply=text[:4000])
-            return decision, self._audit(raw_output=text, token_usage=token_usage, status="PASSED")
+            audit = self._audit(raw_output=text, token_usage=token_usage, status="PASSED")
+            audit["model"] = used_model
+            audit["fallbackUsed"] = used_fallback
+            return decision, audit
         except Exception as exc:  # noqa: BLE001
             logger.warning("LLM 对话入口判断失败（回退确定性流程）：%s: %s", type(exc).__name__, exc)
             return ChatGateDecision(kind="UNCLEAR", reply=""), self._audit(

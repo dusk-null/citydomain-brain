@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
+    deepseek_fallback_model: str = ""
     deepseek_timeout_seconds: float = 45.0
     # 可选的生成 seed（写入审计元数据；默认 None 表示不向 Provider 传递，由 Provider 默认策略决定）
     deepseek_seed: int | None = None
@@ -42,6 +43,11 @@ class Settings(BaseSettings):
     agent_loop_enabled: bool = True
     agent_loop_max_steps: int = 6
     agent_loop_semantic_verifier: bool = True
+    # 阶段 30：LLM 韧性（每模型熔断/有限重试/可选同 provider fallback 模型）
+    llm_max_attempts: int = 2
+    llm_retry_backoff_seconds: float = 0.5
+    llm_circuit_fail_threshold: int = 3
+    llm_circuit_reset_seconds: float = 30.0
     agent_max_clarification_rounds: int = 6
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True

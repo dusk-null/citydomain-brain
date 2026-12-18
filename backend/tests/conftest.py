@@ -20,6 +20,7 @@ def make_settings(**overrides: Any) -> Settings:
         "deepseek_api_key": "",
         "agent_llm_enabled": False,
         "agent_loop_enabled": False,
+        "llm_retry_backoff_seconds": 0.0,
         "agent_explanation_enabled": False,
         "amap_web_service_key": "",
         "amap_request_interval_seconds": 0.0,

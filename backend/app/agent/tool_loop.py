@@ -23,6 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agent.llm import _merge_token_usage, _message_text_and_usage
+from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
 from app.agent.security import screen_tool_output
 from app.agent.verification import AnswerVerifier
 from app.domain.events import utc_now_iso
@@ -144,14 +145,15 @@ class AgentToolLoop:
             and getattr(self.settings, "deepseek_api_key", "")
         )
         self._verifier = AnswerVerifier(self.settings)
+        self.llm_guard = LLMGuard(self.settings)
 
-    def _build_llm(self):
+    def _build_llm(self, model: str | None = None):
         from langchain_openai import ChatOpenAI
 
         kwargs: dict[str, Any] = {
             "api_key": self.settings.deepseek_api_key,
             "base_url": self.settings.deepseek_base_url,
-            "model": self.settings.deepseek_model,
+            "model": model or self.settings.deepseek_model,
             "temperature": AGENT_LOOP_TEMPERATURE,
             "timeout": min(float(getattr(self.settings, "deepseek_timeout_seconds", 45.0)), 25.0),
             "max_retries": 1,
@@ -607,7 +609,7 @@ class AgentToolLoop:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
         from langchain_core.tools import StructuredTool
 
-        state: dict[str, Any] = {"pipeline_response": None, "pipeline_summary": None, "resolved_region_id": None, "tool_evidence": []}
+        state: dict[str, Any] = {"pipeline_response": None, "pipeline_summary": None, "resolved_region_id": None, "tool_evidence": [], "used_fallback": False}
         trace: list[dict[str, Any]] = []
         executed_tools = 0
         max_steps = max(1, int(getattr(self.settings, "agent_loop_max_steps", 6)))
@@ -786,11 +788,16 @@ class AgentToolLoop:
         semantic_attempts = 0
         verification: dict[str, Any] | None = None
         try:
-            llm = self._build_llm()
-            bound = llm.bind_tools(tools)
             for step_index in range(1, max_steps + 1):
                 started = time.perf_counter()
-                ai = bound.invoke(messages)
+                def invoke_ai(model: str, is_primary: bool):
+                    llm = self._build_llm() if is_primary else self._build_llm(model)
+                    return llm.bind_tools(tools).invoke(messages)
+
+                ai, _used_model, used_fallback = run_with_llm_fallback(self.settings, self.llm_guard, invoke_ai)
+                state["last_model"] = _used_model
+                if used_fallback:
+                    state["used_fallback"] = True
                 steps += 1
                 text, usage = _message_text_and_usage(ai)
                 token_usage = _merge_token_usage(token_usage, usage) or token_usage
@@ -899,6 +906,9 @@ class AgentToolLoop:
             final_text = str(state["pipeline_response"].get("reply") or "")
         status = "PASSED" if final_text else "INCOMPLETE"
         audit = self._audit(raw_output=final_text or None, token_usage=token_usage, steps=steps, status=status, fallback_reason=None if final_text else "LOOP_MAX_STEPS_OR_EMPTY_FINAL")
+        audit["fallbackUsed"] = bool(state.get("used_fallback"))
+        if state.get("last_model"):
+            audit["model"] = state["last_model"]
         return AgentLoopOutcome(
             final_text=final_text,
             pipeline_response=state["pipeline_response"],

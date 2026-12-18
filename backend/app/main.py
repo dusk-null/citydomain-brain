@@ -98,13 +98,21 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.get("/metrics", tags=["meta"])
     def metrics_endpoint(request: Request) -> dict:
-        """阶段 29：进程内基础指标（请求/状态/耗时/鉴权失败/限流）+ 存储计数。需 admin 角色（启用 auth 时）。"""
+        """阶段 29/30：基础指标 + LLM 熔断状态 + 存储计数；启用 auth 时需 admin。"""
+        llm_circuit: dict[str, dict | None] = {}
+        for name, component in (
+            ("chatGate", getattr(container.agent_chat, "chat_gate", None)),
+            ("agentLoop", getattr(container.agent_chat, "agent_loop", None)),
+        ):
+            guard = getattr(component, "llm_guard", None)
+            llm_circuit[name] = guard.snapshot() if guard is not None else None
         snapshot = metrics.snapshot(
             {
                 "service": "citydomain-brain",
                 "version": __version__,
                 "store": container.store.stats(),
                 "recovery": getattr(container, "recovery", {}),
+                "llmCircuit": llm_circuit,
             }
         )
         return {"success": True, "data": snapshot, "requestId": getattr(request.state, "request_id", "")}
