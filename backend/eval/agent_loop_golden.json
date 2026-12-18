@@ -33,35 +33,49 @@
       "kind": "query",
       "setup": "completed_task",
       "prompt": "查看最近任务的状态和结果摘要，告诉我覆盖率和优化状态",
-      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_result_summary", "get_task_status", "list_recent_tasks"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_result_summary", "get_task_status", "list_recent_tasks"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
     },
     {
       "id": "task_compare_whatif",
       "kind": "query",
       "setup": "completed_task",
       "prompt": "比较一下刚才那个任务的 what-if 方案，新增 1、2、3 家的覆盖提升分别是多少？",
-      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_what_if_scenarios", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_what_if_scenarios", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
     },
     {
       "id": "task_compare_two",
       "kind": "query",
       "setup": "two_completed_tasks",
       "prompt": "对比我最近两个已完成任务，哪个面积覆盖率更高？",
-      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_analysis_tasks", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_analysis_tasks", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
     },
     {
       "id": "task_export_report",
       "kind": "query",
       "setup": "completed_task",
       "prompt": "把最近那个已完成任务的结果导出为 Markdown 报告文件。",
-      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["export_analysis_report"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["export_analysis_report"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
     },
     {
       "id": "task_audit_summary",
       "kind": "query",
       "setup": "completed_task",
       "prompt": "查看最近那个已完成任务的审计摘要，看看它调用了哪些技能、有没有 LLM 回退。",
-      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_audit_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_audit_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
+    },
+    {
+      "id": "memory_remember",
+      "kind": "query",
+      "userId": "eval_loop_memory_user_v1",
+      "prompt": "请记住我以后默认要求服务半径 1000 米，偏好长期保留。",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["remember_user_preference"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    },
+    {
+      "id": "memory_recall",
+      "kind": "query",
+      "userId": "eval_loop_memory_user_v1",
+      "prompt": "请回顾一下我以前让你记住的长期偏好，特别是服务半径。",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "replyIncludesAny": ["1000"], "noRegionError": true, "noTask": true, "replyNonEmpty": true, "verificationStatusIn": ["PASSED"]}
     }
   ]
 }

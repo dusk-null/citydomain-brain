@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     # 阶段 21：LLM 自主多工具循环（function calling）；测试默认关闭，仅走确定性兼容路径
     agent_loop_enabled: bool = True
     agent_loop_max_steps: int = 6
+    agent_loop_semantic_verifier: bool = True
     agent_max_clarification_rounds: int = 6
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True

@@ -116,6 +116,9 @@ def _check_case(data: dict[str, Any], case: dict[str, Any], task_final: dict[str
         check("minToolCalls", int(trace.get("toolCalls") or 0) >= int(expect["minToolCalls"]), trace.get("toolCalls"))
     if "maxToolCalls" in expect:
         check("maxToolCalls", int(trace.get("toolCalls") or 0) <= int(expect["maxToolCalls"]), trace.get("toolCalls"))
+    if "verificationStatusIn" in expect:
+        actual_verification = (trace.get("verification") or {}).get("status")
+        check("verificationStatusIn", actual_verification in expect["verificationStatusIn"], actual_verification)
     if expect.get("replyNonEmpty"):
         check("replyNonEmpty", bool(str(data.get("reply") or "").strip()), str(data.get("reply") or "")[:160])
     if "replyIncludesAny" in expect:
@@ -151,6 +154,8 @@ def main() -> int:
         for case in cases:
             sid = f"eval_loop_{case['id']}_{int(time.time() * 1000)}"
             body: dict[str, Any] = {"sessionId": sid, "message": case["prompt"], "dataMode": "MOCK"}
+            if case.get("userId"):
+                body["userId"] = case["userId"]
             setup = case.get("setup")
             if setup in ("draft_region", "completed_task", "two_completed_tasks"):
                 body["currentRegionId"] = base_region_id
@@ -184,6 +189,9 @@ def main() -> int:
                 "taskStatus": task_final.get("status") if task_final else None,
                 "toolCalls": trace.get("toolCalls"),
                 "tools": [c.get("tool") for c in (trace.get("calls") or [])],
+                "verificationStatus": (trace.get("verification") or {}).get("status"),
+                "reflections": trace.get("reflections"),
+                "securityFlags": [flag for call in (trace.get("calls") or []) for flag in (call.get("securityFlags") or [])],
                 "checks": checks,
             }
             report["cases"].append(item)

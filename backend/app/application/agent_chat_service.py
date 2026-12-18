@@ -636,6 +636,7 @@ class AgentChatService:
             "fallbackReason": outcome.llm_audit.get("fallbackReason"),
             "calls": outcome.tool_trace,
             "llm": outcome.llm_audit,
+            "verification": outcome.verification,
         }
         turn_audit = response.setdefault("turnAudit", {})
         turn_audit["agentLoop"] = trace
