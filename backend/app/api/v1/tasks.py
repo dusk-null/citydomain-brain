@@ -91,6 +91,13 @@ def cancel_task(task_id: str, request: Request) -> dict:
     return ok(request, result)
 
 
+@router.post("/{task_id}/retry")
+def retry_task(task_id: str, request: Request) -> dict:
+    """阶段 24：重试 FAILED/CANCELLED 任务（保留 taskId/配置/审计，重跑任务图）。"""
+    task = container_of(request).task_service.retry_task(task_id)
+    return ok(request, task.api_dump())
+
+
 @router.get("/{task_id}/result")
 def get_result(task_id: str, request: Request) -> dict:
     return ok(request, container_of(request).task_service.get_result(task_id))

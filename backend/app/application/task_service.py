@@ -120,6 +120,32 @@ class TaskService:
         return self.require_task(task_id)
 
     # ---------------------------------------------------------------- cancel
+    def retry_task(self, task_id: str) -> TaskRecord:
+        """阶段 24：Agent 行动工具——仅允许重试 FAILED/CANCELLED 任务。
+
+        保留原任务 ID、配置、区域与审计；清理旧运行输出（事件/结果/候选/图层）后重新排队执行。
+        """
+        with self.store.lock:
+            task = self.require_task(task_id)
+            if task.status not in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+                raise AppError(
+                    "TASK_NOT_RETRYABLE",
+                    "仅 FAILED/CANCELLED 任务可以重试；运行中、等待澄清或已完成任务不重复执行",
+                    {"taskId": task_id, "status": task.status.value},
+                    status_code=409,
+                )
+            updated = self.store.reset_task_for_retry(task_id)
+            if updated is None:
+                raise AppError(
+                    "TASK_NOT_RETRYABLE",
+                    "任务状态不允许重试",
+                    {"taskId": task_id, "status": task.status.value},
+                    status_code=409,
+                )
+        if self.executor is not None:
+            self.executor.submit(task_id)
+        return updated
+
     def cancel_task(self, task_id: str) -> dict[str, Any]:
         with self.store.lock:
             task = self.store.get_task(task_id)

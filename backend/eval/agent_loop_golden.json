@@ -48,6 +48,20 @@
       "setup": "two_completed_tasks",
       "prompt": "对比我最近两个已完成任务，哪个面积覆盖率更高？",
       "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["compare_analysis_tasks", "get_task_result_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    },
+    {
+      "id": "task_export_report",
+      "kind": "query",
+      "setup": "completed_task",
+      "prompt": "把最近那个已完成任务的结果导出为 Markdown 报告文件。",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["export_analysis_report"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
+    },
+    {
+      "id": "task_audit_summary",
+      "kind": "query",
+      "setup": "completed_task",
+      "prompt": "查看最近那个已完成任务的审计摘要，看看它调用了哪些技能、有没有 LLM 回退。",
+      "expect": {"parseSourceIn": ["LLM_AGENT"], "toolsAny": ["get_task_audit_summary"], "minToolCalls": 1, "noRegionError": true, "noTask": true, "replyNonEmpty": true}
     }
   ]
 }

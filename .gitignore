@@ -11,6 +11,7 @@ backend/data/osm/*.osm.pbf
 backend/data/osm/*.pbf
 backend/data/cache/
 backend/data/tmp/
+backend/data/exports/
 backend/data/*.sqlite3
 backend/data/*.sqlite3-wal
 backend/data/*.sqlite3-shm

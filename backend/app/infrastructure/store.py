@@ -129,6 +129,30 @@ class InMemoryStore:
             self.cancel_flags.discard(task_id)
             return True
 
+    def reset_task_for_retry(self, task_id: str) -> TaskRecord | None:
+        """任务重试：仅 FAILED/CANCELLED 可重置为 QUEUED，清理旧运行输出，保留配置与审计。"""
+        with self.lock:
+            task = self._tasks.get(task_id)
+            if task is None or task.status not in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+                return None
+            task.status = TaskStatus.QUEUED
+            task.currentStage = "QUEUED"
+            task.progress = None
+            task.error = None
+            task.startedAt = None
+            task.finishedAt = None
+            task.clarification = None
+            task.effectiveDataMode = None
+            task.dataModeFallback = None
+            task.warnings = []
+            task.updatedAt = utc_now_iso()
+            self._events[task_id] = []
+            self._results.pop(task_id, None)
+            self._candidates.pop(task_id, None)
+            self._layers.pop(task_id, None)
+            self.cancel_flags.discard(task_id)
+            return task.model_copy(deep=True)
+
     # ---------------------------------------------------------------- audit log
     def append_audit(self, task_id: str, entry: dict[str, Any]) -> dict[str, Any]:
         """追加一条任务审计记录（LLM 原始输出/模型参数/token/校验结果）；只追加不覆盖。"""

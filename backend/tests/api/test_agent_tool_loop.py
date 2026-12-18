@@ -124,3 +124,29 @@ def test_task_query_and_compare_tools_return_deterministic_persisted_evidence(cl
     assert all("facilityCount" in s and "coverageRatioAfter" in s for s in what_if["scenarios"])
     missing = loop._result_summary("task_missing")  # noqa: SLF001
     assert missing["ok"] is False and missing["error"] == "TASK_NOT_FOUND"
+
+
+def test_llm_loop_reflection_verifier_rejects_fabricated_task_id_and_gets_corrected(client):
+    container = client.app.state.container
+
+    class FabricatingBound(_BoundBase):
+        def _next(self, messages):
+            tools = _tool_messages(messages)
+            if len(tools) == 0:
+                return AIMessage(content="", tool_calls=[{"name": "list_recent_tasks", "args": {"limit": 5}, "id": "call_list_bad", "type": "tool_call"}])
+            reflected = any(
+                getattr(m, "type", "") == "system" and "自检发现问题" in str(getattr(m, "content", ""))
+                for m in messages
+            )
+            if reflected:
+                return AIMessage(content="更正：当前没有可引用的真实任务 ID，不能编造任务。")
+            return AIMessage(content="任务 task_fake999 已完成，覆盖率 99%。")
+
+    bound = FabricatingBound()
+    _install_fake_loop(container, bound)
+    data = _chat(client, sessionId="loop_reflection", message="查看最近任务的结果")
+    assert data["parseSource"] == "LLM_AGENT"
+    assert "没有可引用" in data["reply"] and "task_fake999" not in data["reply"]
+    trace = data["turnAudit"]["agentLoop"]
+    assert trace["reflections"] == 1 and trace["steps"] == 3
+    assert trace["toolCalls"] == 1

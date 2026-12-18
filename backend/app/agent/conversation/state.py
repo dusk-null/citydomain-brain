@@ -18,6 +18,8 @@ class AgentConversationState(TypedDict, total=False):
     current_region_id: str | None
     context_region_id: str | None
     base_region_id: str | None
+    # 阶段 24：LLM 直接调用 Region Skill 后，把已解析 regionId 强制交给后续工作流复用
+    region_override_id: str | None
     updated_at: str
 
     # ---- 失败模式/预算（阶段 6）：全部可 JSON 序列化

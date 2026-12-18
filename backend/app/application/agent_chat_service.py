@@ -626,9 +626,10 @@ class AgentChatService:
     @staticmethod
     def _attach_agent_loop(response: dict[str, Any], outcome: AgentLoopOutcome) -> None:
         trace = {
-            "traceVersion": "agent_loop_v1.0.0",
+            "traceVersion": outcome.llm_audit.get("promptVersion") or "agent_loop_v2.0.0",
             "steps": outcome.steps,
             "toolCalls": outcome.tool_calls,
+            "reflections": outcome.reflections,
             "status": outcome.llm_audit.get("validation", {}).get("status"),
             "fallbackReason": outcome.llm_audit.get("fallbackReason"),
             "calls": outcome.tool_trace,
@@ -652,7 +653,18 @@ class AgentChatService:
         session = self._get_session(prepared["session_id"])
         history = list(session.get("chatHistory") or [])
 
-        def run_workflow() -> dict[str, Any]:
+        def run_workflow(region_id: str | None = None) -> dict[str, Any]:
+            if region_id:
+                # 阶段 24：LLM 直接调用 Region Skill 后，把 regionId 作为后续分析工作流的区域覆盖，
+                # 走既有 region.use_current_drawing Skill 校验存在性；不重复地理编码、不绕过 SkillRegistry。
+                override = copy.deepcopy(prepared)
+                state_override = override["initial_state"]
+                state_override["base_region_id"] = region_id
+                state_override["context_region_id"] = region_id
+                state_override["current_region_id"] = region_id
+                state_override["region_intent"] = {"type": "DRAWING_REFERENCE"}
+                state_override["region_override_id"] = region_id
+                return self._run_deterministic_chat(override)
             return self._run_deterministic_chat(prepared)
 
         try:

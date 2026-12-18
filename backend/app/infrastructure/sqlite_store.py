@@ -319,6 +319,33 @@ class SqliteStore:
             conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
             return True
 
+    def reset_task_for_retry(self, task_id: str) -> TaskRecord | None:
+        """任务重试：仅 FAILED/CANCELLED 可重置为 QUEUED，清理旧运行输出，保留配置与审计。"""
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            task = TaskRecord.model_validate(_loads(row["payload"]))
+            if task.status not in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+                return None
+            task.status = TaskStatus.QUEUED
+            task.currentStage = "QUEUED"
+            task.progress = None
+            task.error = None
+            task.startedAt = None
+            task.finishedAt = None
+            task.clarification = None
+            task.effectiveDataMode = None
+            task.dataModeFallback = None
+            task.warnings = []
+            task.updatedAt = utc_now_iso()
+            conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            conn.execute("DELETE FROM events WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM results WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM candidates WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
+            return task.model_copy(deep=True)
+
     def is_cancel_requested(self, task_id: str) -> bool:
         with self.lock, closing(self._connect()) as conn:
             row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()

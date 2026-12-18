@@ -277,8 +277,15 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("supported") is False:
             return {}
-        intent = RegionIntent.model_validate(state.get("region_intent") or {})
         base_region_id = state.get("base_region_id")
+        override_region_id = state.get("region_override_id")
+        if override_region_id:
+            # 阶段 24：LLM tool loop 已实际调用 Region Skill 并返回 regionId；
+            # 本工作流强制用该区域走 region.use_current_drawing 校验，不重新地理编码/改用户参数解析结果。
+            intent = RegionIntent(type="DRAWING_REFERENCE")
+            base_region_id = override_region_id
+        else:
+            intent = RegionIntent.model_validate(state.get("region_intent") or {})
         preconditions = {
             "application_supported": True,
             "current_region_available": bool(base_region_id),

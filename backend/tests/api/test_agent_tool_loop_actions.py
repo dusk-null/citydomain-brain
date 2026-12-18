@@ -1,0 +1,131 @@
+"""阶段 24：直接 Region Skill 工具、任务行动工具（cancel/retry/export/audit）与权限门。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from langchain_core.messages import AIMessage
+
+from app.domain.enums import DataMode, TaskStatus
+from app.domain.task import TaskRecord
+from tests.api.test_agent_chat import _fake_district
+from tests.api.test_agent_tool_loop import _BoundBase, _install_fake_loop, _tool_messages
+from tests.conftest import create_task, draw_region, wait_task
+
+
+def _chat(client, **body):
+    resp = client.post("/api/v1/agent/chat", json=body)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]
+
+
+class _DirectRegionBound(_BoundBase):
+    def __init__(self):
+        super().__init__()
+        self.region_id: str | None = None
+
+    def _next(self, messages):
+        tools = _tool_messages(messages)
+        if len(tools) == 0:
+            return AIMessage(content="", tool_calls=[{"name": "region_resolve_administrative", "args": {"name": "深圳市南山区", "level": "DISTRICT"}, "id": "call_region", "type": "tool_call"}])
+        if len(tools) == 1:
+            payload = json.loads(tools[-1].content)
+            assert payload["ok"] is True and payload["skill"] == "region.resolve_administrative"
+            self.region_id = payload["regionId"]
+            return AIMessage(content="", tool_calls=[{"name": "analysis_run_workflow", "args": {"region_id": self.region_id, "reason": "复用刚解析的区域"}, "id": "call_flow", "type": "tool_call"}])
+        payload = json.loads(tools[-1].content)
+        assert payload["ok"] is True and payload["taskId"]
+        return AIMessage(content=f"已复用 {self.region_id} 直接开始分析。")
+
+
+def test_llm_can_call_region_skill_directly_then_pass_region_id_to_workflow(client):
+    container = client.app.state.container
+    _fake_district(container)
+    bound = _DirectRegionBound()
+    _install_fake_loop(container, bound)
+    data = _chat(client, sessionId="loop_direct_region", message="分析深圳市南山区药店覆盖", dataMode="MOCK")
+    task = data["taskCreated"]
+    assert task is not None and task["taskId"].startswith("task_")
+    assert bound.region_id and data["regionResolved"]["regionId"] == bound.region_id
+    trace = data["turnAudit"]["agentLoop"]
+    assert [c["tool"] for c in trace["calls"]] == ["region_resolve_administrative", "analysis_run_workflow"]
+    assert all(c["status"] == "SUCCESS" for c in trace["calls"])
+    # 复用已解析区域走 region.use_current_drawing（原 Region Skill），而不是重复高德行政区/地址解析
+    assert any(call.get("name") == "region.use_current_drawing" for call in data.get("skillCalls", []))
+    final = wait_task(client, task["taskId"], timeout=30)
+    assert final["status"] == "COMPLETED", final.get("error")
+    assert final["regionId"] == bound.region_id
+
+
+def test_action_tools_permission_gate_export_audit_and_retry(client):
+    container = client.app.state.container
+    loop = container.agent_chat.agent_loop
+    region_id = draw_region(client)
+    task_id = create_task(client, region_id, prompt="行动工具测试任务，推荐 2 家，半径 800 米", data_mode="MOCK", analysis_config={"newFacilityCount": {"value": 2, "source": "USER_EXPLICIT"}})
+    assert wait_task(client, task_id, timeout=30)["status"] == "COMPLETED"
+
+    # 没有明确取消意图 → 权限门拒绝，任务不被误取消
+    denied = loop._cancel_task(task_id, "这个任务现在怎么样")  # noqa: SLF001
+    assert denied["ok"] is False and denied["error"] == "CONFIRMATION_REQUIRED"
+    assert container.store.get_task(task_id).status == TaskStatus.COMPLETED
+
+    # 手动构造一个 QUEUED 任务（未提交执行器），有明确取消意图时可被行动工具取消
+    queued = TaskRecord(
+        taskId="task_action_cancel_queued",
+        sessionId="action_session",
+        threadId="action_thread",
+        status=TaskStatus.QUEUED,
+        regionId=region_id,
+        userPrompt="等待取消测试",
+        requestedDataMode=DataMode.MOCK,
+    )
+    container.store.create_task(queued, {}, {"newFacilityCount": 0, "serviceThresholdMeters": 800}, {})
+    cancelled = loop._cancel_task(queued.taskId, "取消那个排队的任务")  # noqa: SLF001
+    assert cancelled["ok"] is True and cancelled["status"] == "CANCELLED"
+    assert container.store.get_task(queued.taskId).status == TaskStatus.CANCELLED
+
+    # 导出报告：真实写 Markdown 文件，返回路径/内容预览
+    exported = loop._export_report(task_id)  # noqa: SLF001
+    assert exported["ok"] is True and exported["format"] == "markdown"
+    path = Path(exported["filePath"])
+    assert path.is_file() and path.name == f"{task_id}.md"
+    content = path.read_text(encoding="utf-8")
+    assert task_id in content and "城域智脑分析报告" in content and "限制与披露" in content
+    assert exported["byteLength"] == len(content.encode("utf-8"))
+
+    # 审计摘要：能读到 skill_call 与阶段/LLM 计数
+    audit = loop._task_audit_summary(task_id)  # noqa: SLF001
+    assert audit["ok"] is True and audit["count"] > 0
+    assert audit["kindCounts"].get("skill_call", 0) > 0
+    assert any(c.get("skill") == "optimization.solve_mclp" for c in audit["skillCalls"])
+
+    # 重试权限门：无明确重试意图拒绝；有明确意图才重置并重跑
+    container.store.update_task(task_id, lambda t: setattr(t, "status", TaskStatus.FAILED))
+    denied_retry = loop._retry_task(task_id, "帮我看下这个任务")  # noqa: SLF001
+    assert denied_retry["ok"] is False and denied_retry["error"] == "CONFIRMATION_REQUIRED"
+    assert container.store.get_task(task_id).status == TaskStatus.FAILED
+    retried = loop._retry_task(task_id, "重试这个失败任务")  # noqa: SLF001
+    assert retried["ok"] is True and retried["status"] == "QUEUED"
+    final = wait_task(client, task_id, timeout=30)
+    assert final["status"] == "COMPLETED", final.get("error")
+    assert client.get(f"/api/v1/tasks/{task_id}/result").json()["data"]["taskId"] == task_id
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def test_retry_api_rejects_completed_and_accepts_failed_task(client):
+    region_id = draw_region(client)
+    task_id = create_task(client, region_id, data_mode="MOCK", analysis_config={"newFacilityCount": {"value": 1, "source": "USER_EXPLICIT"}})
+    assert wait_task(client, task_id, timeout=30)["status"] == "COMPLETED"
+    bad = client.post(f"/api/v1/tasks/{task_id}/retry")
+    assert bad.status_code == 409 and bad.json()["code"] == "TASK_NOT_RETRYABLE"
+    container = client.app.state.container
+    container.store.update_task(task_id, lambda t: setattr(t, "status", TaskStatus.FAILED))
+    good = client.post(f"/api/v1/tasks/{task_id}/retry")
+    assert good.status_code == 200, good.text
+    data = good.json()["data"]
+    assert data["taskId"] == task_id and data["status"] == "QUEUED"
+    assert wait_task(client, task_id, timeout=30)["status"] == "COMPLETED"
