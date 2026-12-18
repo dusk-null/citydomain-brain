@@ -45,6 +45,7 @@ class AgentChatRequest(BaseModel):
     message: str = Field("", max_length=4000, description="用户本轮自然语言输入；confirm=true 时可为空")
     current_region_id: str | None = Field(default=None, alias="currentRegionId", max_length=100, description="当前地图 regionStore 中的区域 ID")
     context: AgentParseContext | None = Field(default=None, description="前端会话草稿（可选）；不传时沿用服务端 sessionId 草稿")
+    user_id: str | None = Field(default=None, alias="userId", max_length=128, description="可选匿名长期记忆键；缺省使用 sessionId")
     confirm: bool = Field(default=False, description="用户点击「开始分析」确认按钮时为 true：跳过重新解析，按会话草稿确认并创建任务")
     data_mode: Literal["REAL", "MOCK", "AUTO"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
 

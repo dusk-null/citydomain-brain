@@ -129,3 +129,51 @@ def test_retry_api_rejects_completed_and_accepts_failed_task(client):
     data = good.json()["data"]
     assert data["taskId"] == task_id and data["status"] == "QUEUED"
     assert wait_task(client, task_id, timeout=30)["status"] == "COMPLETED"
+
+
+def test_llm_long_term_memory_tools_and_user_id_context_across_sessions(client):
+    container = client.app.state.container
+    user_id = "anon_memory_test_user"
+
+    class RememberBound(_BoundBase):
+        def _next(self, messages):
+            tools = _tool_messages(messages)
+            if len(tools) == 0:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "remember_user_preference", "args": {"key": "serviceThresholdMeters", "value": "1000", "note": "用户默认偏好"}, "id": "call_remember", "type": "tool_call"}],
+                )
+            payload = json.loads(tools[-1].content)
+            assert payload["ok"] is True and payload["memoryKey"] == user_id
+            return AIMessage(content="已记住：以后默认服务半径 1000 米。")
+
+    _install_fake_loop(container, RememberBound())
+    first = _chat(client, sessionId="memory_session_1", userId=user_id, message="记住我以后默认服务半径1000米")
+    assert first["parseSource"] == "LLM_AGENT" and "已记住" in first["reply"]
+    memory = container.store.get_agent_memory(user_id)
+    assert memory["preferences"]["serviceThresholdMeters"]["value"] == "1000"
+    assert memory["preferences"]["serviceThresholdMeters"]["note"] == "用户默认偏好"
+
+    # 新会话（不同 sessionId）但相同 userId：loop 的 system context 带出长期偏好，LLM 也可显式 recall
+    class RecallBound(_BoundBase):
+        def _next(self, messages):
+            system_text = " ".join(str(getattr(m, "content", "")) for m in messages if getattr(m, "type", "") == "system")
+            assert "longTermPreferences" in system_text and "1000" in system_text
+            tools = _tool_messages(messages)
+            if len(tools) == 0:
+                return AIMessage(content="", tool_calls=[{"name": "recall_user_preferences", "args": {}, "id": "call_recall", "type": "tool_call"}])
+            payload = json.loads(tools[-1].content)
+            assert payload["ok"] is True and payload["preferences"]["serviceThresholdMeters"]["value"] == "1000"
+            return AIMessage(content="你的长期偏好是服务半径 1000 米。")
+
+    _install_fake_loop(container, RecallBound())
+    second = _chat(client, sessionId="memory_session_2", userId=user_id, message="我的长期偏好是什么")
+    assert second["parseSource"] == "LLM_AGENT" and "1000" in second["reply"]
+    trace = second["turnAudit"]["agentLoop"]
+    assert trace["calls"][0]["tool"] == "recall_user_preferences"
+
+    # 无明确“记住/以后/默认/偏好”意图时，记忆工具受权限门拒绝写入
+    loop = container.agent_chat.agent_loop
+    denied = loop._remember_preference("anon_other", "serviceThresholdMeters", "800", "", "随便聊聊")  # noqa: SLF001
+    assert denied["ok"] is False and denied["error"] == "CONFIRMATION_REQUIRED"
+    assert container.store.get_agent_memory("anon_other") == {}

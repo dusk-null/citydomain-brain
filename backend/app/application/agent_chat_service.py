@@ -271,6 +271,7 @@ class AgentChatService:
             "turn_id": turn_id,
             "updated_at": updated_at,
             "prompt": prompt,
+            "memory_key": (getattr(req, "user_id", None) or "").strip() or session_id,
             "previous_last_message": previous_last_message,
             "confirmation_requested": confirmation_requested,
             "previous_clarification_rounds": int(previous.get("clarificationRounds", 0)),
@@ -587,6 +588,7 @@ class AgentChatService:
     # ------------------------------------------------------------------ chat
     _LOOP_QUERY_HINTS = (
         "任务", "结果", "报告", "对比", "比较", "方案", "进度", "状态", "怎么样", "已创建", "刚刚", "what-if", "whatif",
+        "记住", "偏好", "默认", "长期", "习惯", "下次", "remember",
     )
 
     def _should_use_agent_loop(self, prepared: dict[str, Any]) -> bool:
@@ -652,6 +654,11 @@ class AgentChatService:
             return None
         session = self._get_session(prepared["session_id"])
         history = list(session.get("chatHistory") or [])
+        memory_key = str(prepared.get("memory_key") or prepared["session_id"])
+        memory = self.container.store.get_agent_memory(memory_key)
+        loop_context = self._loop_session_context(session)
+        if memory.get("preferences"):
+            loop_context += "; longTermPreferences=" + json.dumps(memory["preferences"], ensure_ascii=False)
 
         def run_workflow(region_id: str | None = None) -> dict[str, Any]:
             if region_id:
@@ -671,8 +678,9 @@ class AgentChatService:
             outcome = self.agent_loop.run(
                 prompt=str(prepared.get("prompt") or ""),
                 history=history,
-                session_context=self._loop_session_context(session),
+                session_context=loop_context,
                 run_workflow=run_workflow,
+                memory_key=memory_key,
             )
         except Exception:  # noqa: BLE001
             logger.exception("LLM agent tool loop failed; falling back to deterministic workflow")

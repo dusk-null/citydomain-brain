@@ -35,6 +35,21 @@ export interface AgentDraft {
 }
 
 const SESSION_STORAGE_KEY = 'cdb_agent_session_v1'
+const USER_MEMORY_KEY = 'cdb_agent_user_memory_v1'
+
+function memoryUserId(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'anonymous-browser'
+    let value = window.localStorage.getItem(USER_MEMORY_KEY)
+    if (!value) {
+      value = `anon_${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`
+      window.localStorage.setItem(USER_MEMORY_KEY, value)
+    }
+    return value
+  } catch {
+    return 'anonymous-browser'
+  }
+}
 const PARAM_LABELS: Record<string, string> = {
   newFacilityCount: '推荐新增药店数量',
   serviceThresholdMeters: '药店服务半径',
@@ -222,6 +237,7 @@ export const useAgentStore = defineStore('agent', () => {
       const context = buildContext()
       const payload: AgentChatPayload = {
         sessionId: sessionId.value,
+        userId: memoryUserId(),
         message: trimmed,
         dataMode: dataMode.value,
         currentRegionId: options.currentRegionId ?? regionStore.current?.regionId ?? null,
@@ -399,6 +415,7 @@ export const useAgentStore = defineStore('agent', () => {
       const resp = await chatWithAgentStream(
         {
           sessionId: sessionId.value,
+          userId: memoryUserId(),
           confirm: true,
           dataMode: dataMode.value,
           ...(context ? { context } : {}),

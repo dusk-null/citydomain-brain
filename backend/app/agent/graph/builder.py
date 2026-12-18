@@ -6,6 +6,7 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.graph.checkpoint import wrap_checkpoint_node
 from app.agent.graph.nodes import WorkflowNodes
 from app.agent.graph.state import AnalysisState
 
@@ -23,17 +24,20 @@ def build_workflow(container: Any):
     graph.add_node("validate_parameters", nodes.validate_parameters)
     graph.add_node("check_clarification", nodes.check_clarification)
     graph.add_node("plan_capabilities", nodes.plan_capabilities)
-    graph.add_node("acquire_region_data", nodes.acquire_region_data)
-    graph.add_node("normalize_spatial_data", nodes.normalize_spatial_data)
+    for checkpoint_node, fn in (
+        ("acquire_region_data", nodes.acquire_region_data),
+        ("normalize_spatial_data", nodes.normalize_spatial_data),
+        ("run_coverage_analysis", nodes.run_coverage_analysis),
+        ("generate_candidates", nodes.generate_candidates),
+        ("run_optimization", nodes.run_optimization),
+        ("build_evidence", nodes.build_evidence),
+        ("generate_explanation", nodes.generate_explanation),
+        ("post_validate", nodes.post_validate),
+        ("persist_result", nodes.persist_result),
+    ):
+        graph.add_node(checkpoint_node, wrap_checkpoint_node(container, checkpoint_node, fn))
     graph.add_node("detect_environment", nodes.detect_environment)
     graph.add_node("select_algorithm", nodes.select_algorithm)
-    graph.add_node("run_coverage_analysis", nodes.run_coverage_analysis)
-    graph.add_node("generate_candidates", nodes.generate_candidates)
-    graph.add_node("run_optimization", nodes.run_optimization)
-    graph.add_node("build_evidence", nodes.build_evidence)
-    graph.add_node("generate_explanation", nodes.generate_explanation)
-    graph.add_node("post_validate", nodes.post_validate)
-    graph.add_node("persist_result", nodes.persist_result)
 
     graph.add_edge(START, "parse_intent")
     graph.add_edge("parse_intent", "extract_parameters")

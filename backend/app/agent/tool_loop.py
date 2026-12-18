@@ -23,6 +23,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agent.llm import _merge_token_usage, _message_text_and_usage
+from app.domain.events import utc_now_iso
 
 AGENT_LOOP_PROMPT_VERSION = "agent_loop_v2.0.0"
 AGENT_LOOP_TEMPERATURE = 0.1
@@ -43,6 +44,8 @@ _SYSTEM_PROMPT = """你是“城域智脑 CityDomain Brain”的 Agent 调度器
 - retry_task：重试一个 FAILED/CANCELLED 任务（仅当用户本轮明确说“重试/重新执行/再跑一次”时调用，否则工具会拒绝）。
 - export_analysis_report：把已完成任务结果导出为 Markdown 报告文件并返回路径（只读结果 + 写导出文件）。
 - get_task_audit_summary：读取任务审计摘要（skill 调用/LLM 回退/阶段），用于解释任务过程。
+- remember_user_preference：仅在用户本轮明确说“记住/以后/之后/默认/偏好/长期/习惯/下次/remember”等时，把用户长期偏好保存到该用户长期记忆（key/value/note）。
+- recall_user_preferences：读取该用户已保存的长期偏好（系统上下文也会带出少量偏好提示，可显式查询全部）。
 
 使用规则：
 1. 用户要开始/修改空间分析时，必须调用 analysis_run_workflow（可先 list_recent_tasks/get_task_status 查上下文，但不能凭空说“已开始/已完成”）；不要自己计算 GIS、覆盖、优化或编造数字。
@@ -70,6 +73,12 @@ class ResolveAddressArgs(BaseModel):
     address: str = Field(..., min_length=1, max_length=500, description="地址或地标名称，如 河南师范大学")
     city: str | None = Field(default=None, max_length=100, description="可选上级城市，用于消歧")
     radius_m: float = Field(..., gt=0, le=50000, description="地址周边分析区域半径（米），不是药店服务半径")
+
+
+class RememberPreferenceArgs(BaseModel):
+    key: str = Field(..., min_length=1, max_length=80, description="偏好键，例如 serviceThresholdMeters / newFacilityCount / preferredRegion")
+    value: str = Field(..., min_length=1, max_length=300, description="偏好值（字符串，例如 1000 或 深圳大学附近2km）")
+    note: str = Field(default="", max_length=500, description="可选说明/适用条件")
 
 
 class ListTasksArgs(BaseModel):
@@ -543,6 +552,38 @@ class AgentToolLoop:
             "note": "这是任务审计摘要（任务级）；Agent 工具循环 trace 在本次 turnAudit.agentLoop 中。",
         }
 
+    # ----------------------------------------------------- long-term user memory
+    def _recall_preferences(self, memory_key: str) -> dict[str, Any]:
+        memory = self.container.store.get_agent_memory(memory_key or "anonymous")
+        return {"ok": True, "memoryKey": memory_key or "anonymous", "preferences": memory.get("preferences") or {}, "updatedAt": memory.get("updatedAt")}
+
+    def _remember_preference(self, memory_key: str, key: str, value: str, note: str, prompt: str) -> dict[str, Any]:
+        denied = self._permission_gate(
+            prompt=prompt,
+            words=("记住", "以后", "之后", "默认", "偏好", "长期", "习惯", "下次", "remember"),
+            action="保存长期用户偏好",
+        )
+        if denied is not None:
+            return denied
+        actual_key = (memory_key or "anonymous").strip() or "anonymous"
+        now = utc_now_iso()
+        pref = {"key": key.strip(), "value": value.strip(), "note": (note or "").strip(), "updatedAt": now}
+
+        def mutate(memory: dict[str, Any]) -> None:
+            preferences = dict(memory.get("preferences") or {})
+            preferences[pref["key"]] = pref
+            memory["preferences"] = preferences
+            memory["updatedAt"] = now
+
+        self.container.store.mutate_agent_memory(actual_key, mutate)
+        return {
+            "ok": True,
+            "action": "remember_user_preference",
+            "memoryKey": actual_key,
+            "preference": pref,
+            "message": "已保存到该用户的长期记忆；后续会话（同一 userId）会带出该偏好。不会自动覆盖用户本轮明确指定的参数。",
+        }
+
     # ------------------------------------------------------------------ loop
     def run(
         self,
@@ -551,6 +592,7 @@ class AgentToolLoop:
         history: list[dict[str, str]],
         session_context: str = "",
         run_workflow: Callable[[str | None], dict[str, Any]],
+        memory_key: str = "",
     ) -> AgentLoopOutcome | None:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
         from langchain_core.tools import StructuredTool
@@ -618,6 +660,12 @@ class AgentToolLoop:
 
         def audit_tool(task_id: str) -> str:
             return _json(self._task_audit_summary(task_id))
+
+        def recall_preferences_tool() -> str:
+            return _json(self._recall_preferences(memory_key))
+
+        def remember_preference_tool(key: str, value: str, note: str = "") -> str:
+            return _json(self._remember_preference(memory_key, key, value, note, prompt))
 
         tools = [
             StructuredTool.from_function(
@@ -691,6 +739,18 @@ class AgentToolLoop:
                 name="get_task_audit_summary",
                 description="读取任务审计摘要：skill 调用、阶段、LLM 回退计数、最近条目；不返回巨型原始输出。",
                 args_schema=TaskIdArgs,
+            ),
+            StructuredTool.from_function(
+                func=remember_preference_tool,
+                name="remember_user_preference",
+                description="仅在用户明确说记住/以后/默认/偏好/长期等时，保存长期用户偏好（key/value/note）。",
+                args_schema=RememberPreferenceArgs,
+            ),
+            StructuredTool.from_function(
+                func=recall_preferences_tool,
+                name="recall_user_preferences",
+                description="读取该用户长期偏好（同一 userId 跨会话、跨重启保留）。",
+                args_schema=NoArgs,
             ),
         ]
         tool_map = {tool.name: tool for tool in tools}

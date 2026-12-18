@@ -197,6 +197,9 @@ def test_startup_recovery_skips_running_task_with_active_lease_and_reclaims_afte
     with make_client(settings) as c3:
         final = wait_task(c3, task_id, timeout=40)
         assert final["status"] == "COMPLETED", final.get("error")
+        deadline = time.time() + 3
+        while time.time() < deadline and c3.app.state.container.store.get_task_lease(task_id) is not None:
+            time.sleep(0.05)
         assert c3.app.state.container.store.get_task_lease(task_id) is None
 
 
@@ -211,3 +214,17 @@ def test_executor_completion_releases_lease(tmp_path):
         while time.time() < deadline and store.get_task_lease(task_id) is not None:
             time.sleep(0.05)
         assert store.get_task_lease(task_id) is None
+
+
+def test_agent_long_term_memory_persists_in_sqlite_across_restart(tmp_path):
+    settings = make_settings(database_url=_db_url(tmp_path), data_mode="MOCK")
+
+    def write_pref(memory: dict) -> None:
+        memory["preferences"] = {"serviceThresholdMeters": {"key": "serviceThresholdMeters", "value": "1000", "note": "用户默认", "updatedAt": utc_now_iso()}}
+
+    with make_client(settings) as c1:
+        c1.app.state.container.store.mutate_agent_memory("anon_user_memory_persist", write_pref)
+    with make_client(settings) as c2:
+        memory = c2.app.state.container.store.get_agent_memory("anon_user_memory_persist")
+        assert memory["preferences"]["serviceThresholdMeters"]["value"] == "1000"
+        assert c2.app.state.container.store.get_agent_memory("other_user") == {}

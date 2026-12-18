@@ -100,6 +100,18 @@ CREATE TABLE IF NOT EXISTS task_leases (
     expires_at REAL NOT NULL,
     heartbeat_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_checkpoints (
+    task_id TEXT PRIMARY KEY,
+    node TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    workspace_blob BLOB NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_memories (
+    memory_key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -325,6 +337,26 @@ class SqliteStore:
                 return None
             return {"taskId": row["task_id"], "ownerId": row["owner_id"], "expiresAt": float(row["expires_at"]), "heartbeatAt": row["heartbeat_at"], "active": float(row["expires_at"]) > time.time()}
 
+    # ----------------------------------------------------- task resume checkpoints
+    def save_task_checkpoint(self, task_id: str, node: str, state: dict[str, Any], workspace_blob: bytes) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO task_checkpoints(task_id, node, state_json, workspace_blob, created_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(task_id) DO UPDATE SET node=excluded.node, state_json=excluded.state_json, workspace_blob=excluded.workspace_blob, created_at=excluded.created_at",
+                (task_id, node, _dumps(state), sqlite3.Binary(workspace_blob), utc_now_iso()),
+            )
+
+    def get_task_checkpoint(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT node, state_json, workspace_blob, created_at FROM task_checkpoints WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            return {"node": row["node"], "state": _loads(row["state_json"]), "workspaceBlob": bytes(row["workspace_blob"]), "createdAt": row["created_at"]}
+
+    def delete_task_checkpoint(self, task_id: str) -> None:
+        with self._write() as conn:
+            conn.execute("DELETE FROM task_checkpoints WHERE task_id=?", (task_id,))
+
     def release_task_lease(self, task_id: str, owner_id: str) -> bool:
         with self._write() as conn:
             cur = conn.execute("DELETE FROM task_leases WHERE task_id=? AND owner_id=?", (task_id, owner_id))
@@ -387,6 +419,7 @@ class SqliteStore:
             conn.execute("DELETE FROM candidates WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM task_leases WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM task_checkpoints WHERE task_id=?", (task_id,))
             return task.model_copy(deep=True)
 
     def is_cancel_requested(self, task_id: str) -> bool:
@@ -499,6 +532,24 @@ class SqliteStore:
                 (session_id, _dumps(session), utc_now_iso()),
             )
             return copy.deepcopy(session)
+
+    # ---------------------------------------------------- long-term user memory
+    def get_agent_memory(self, memory_key: str) -> dict[str, Any]:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT payload FROM agent_memories WHERE memory_key=?", (memory_key,)).fetchone()
+            return _loads(row["payload"]) if row is not None else {}
+
+    def mutate_agent_memory(self, memory_key: str, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        with self._write() as conn:
+            row = conn.execute("SELECT payload FROM agent_memories WHERE memory_key=?", (memory_key,)).fetchone()
+            memory = copy.deepcopy(_loads(row["payload"])) if row is not None else {}
+            mutator(memory)
+            conn.execute(
+                "INSERT INTO agent_memories(memory_key, payload, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(memory_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at",
+                (memory_key, _dumps(memory), utc_now_iso()),
+            )
+            return copy.deepcopy(memory)
 
     # ------------------------------------------------------------ introspection
     def stats(self) -> dict[str, int]:

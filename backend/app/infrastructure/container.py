@@ -83,6 +83,10 @@ class Container:
         with self._workspaces_lock:
             return self.workspaces[task_id]
 
+    def restore_workspace(self, task_id: str, workspace: TaskWorkspace) -> None:
+        with self._workspaces_lock:
+            self.workspaces[task_id] = workspace
+
     def remove_workspace(self, task_id: str) -> None:
         with self._workspaces_lock:
             self.workspaces.pop(task_id, None)

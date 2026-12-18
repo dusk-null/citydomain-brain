@@ -33,6 +33,8 @@ class InMemoryStore:
         self.cancel_flags: set[str] = set()
         self._agent_sessions: dict[str, dict[str, Any]] = {}
         self._leases: dict[str, dict[str, Any]] = {}
+        self._task_checkpoints: dict[str, dict[str, Any]] = {}
+        self._agent_memories: dict[str, dict[str, Any]] = {}
 
     # ---------------------------------------------------------------- regions
     def add_region(self, region: RegionRecord) -> None:
@@ -132,6 +134,29 @@ class InMemoryStore:
             self._leases.pop(task_id, None)
             return True
 
+    # ----------------------------------------------------- task resume checkpoints
+    def save_task_checkpoint(self, task_id: str, node: str, state: dict[str, Any], workspace_blob: bytes) -> None:
+        with self.lock:
+            self._task_checkpoints[task_id] = {
+                "node": node,
+                "state": copy.deepcopy(state),
+                "workspaceBlob": bytes(workspace_blob),
+                "createdAt": utc_now_iso(),
+            }
+
+    def get_task_checkpoint(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            checkpoint = self._task_checkpoints.get(task_id)
+            if checkpoint is None:
+                return None
+            out = copy.deepcopy(checkpoint)
+            out["workspaceBlob"] = bytes(checkpoint["workspaceBlob"])
+            return out
+
+    def delete_task_checkpoint(self, task_id: str) -> None:
+        with self.lock:
+            self._task_checkpoints.pop(task_id, None)
+
     def list_tasks(self) -> list[TaskRecord]:
         with self.lock:
             return [task.model_copy(deep=True) for task in self._tasks.values()]
@@ -185,6 +210,7 @@ class InMemoryStore:
             self._candidates.pop(task_id, None)
             self._layers.pop(task_id, None)
             self._leases.pop(task_id, None)
+            self._task_checkpoints.pop(task_id, None)
             self.cancel_flags.discard(task_id)
             return task.model_copy(deep=True)
 
@@ -315,6 +341,18 @@ class InMemoryStore:
             mutator(session)
             self._agent_sessions[session_id] = copy.deepcopy(session)
             return copy.deepcopy(session)
+
+    # ---------------------------------------------------- long-term user memory
+    def get_agent_memory(self, memory_key: str) -> dict[str, Any]:
+        with self.lock:
+            return copy.deepcopy(self._agent_memories.get(memory_key) or {})
+
+    def mutate_agent_memory(self, memory_key: str, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        with self.lock:
+            memory = copy.deepcopy(self._agent_memories.get(memory_key) or {})
+            mutator(memory)
+            self._agent_memories[memory_key] = copy.deepcopy(memory)
+            return copy.deepcopy(memory)
 
     # ------------------------------------------------------------ introspection
     def stats(self) -> dict[str, int]:

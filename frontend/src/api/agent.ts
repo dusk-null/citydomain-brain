@@ -117,6 +117,8 @@ export interface AgentSkillCall {
 
 export interface AgentChatPayload {
   sessionId?: string
+  /** 可选匿名长期记忆键（浏览器本地持久 userId，不含个人信息） */
+  userId?: string
   message?: string
   currentRegionId?: string | null
   context?: AgentParseContext
