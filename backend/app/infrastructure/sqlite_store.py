@@ -13,6 +13,7 @@ import copy
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -92,6 +93,12 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     session_id TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_leases (
+    task_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    heartbeat_at TEXT NOT NULL
 );
 """
 
@@ -270,7 +277,7 @@ class SqliteStore:
             conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
             return task.model_copy(deep=True)
 
-    def claim_queued_task(self, task_id: str, started_at: str) -> TaskRecord | None:
+    def claim_queued_task(self, task_id: str, started_at: str, *, owner_id: str = "local", lease_seconds: float = 60.0) -> TaskRecord | None:
         """BEGIN IMMEDIATE 原子领取；跨实例只有一个能成功。"""
         with self._write() as conn:
             row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
@@ -291,16 +298,50 @@ class SqliteStore:
             task.effectiveDataMode = None
             task.updatedAt = utc_now_iso()
             conn.execute("UPDATE tasks SET payload=? WHERE task_id=?", (_dumps(task.model_dump(mode="json")), task_id))
+            now = time.time()
+            conn.execute(
+                "INSERT INTO task_leases(task_id, owner_id, expires_at, heartbeat_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(task_id) DO UPDATE SET owner_id=excluded.owner_id, expires_at=excluded.expires_at, heartbeat_at=excluded.heartbeat_at",
+                (task_id, owner_id, now + max(1.0, float(lease_seconds)), utc_now_iso()),
+            )
             return task.model_copy(deep=True)
 
+    def heartbeat_task_lease(self, task_id: str, owner_id: str, lease_seconds: float = 60.0) -> bool:
+        """续租：只有当前 lease owner 能续租；租约已过期但 owner 仍相同的进程只要还活着也允许续上。"""
+        with self._write() as conn:
+            row = conn.execute("SELECT owner_id FROM task_leases WHERE task_id=?", (task_id,)).fetchone()
+            if row is None or row["owner_id"] != owner_id:
+                return False
+            conn.execute(
+                "UPDATE task_leases SET expires_at=?, heartbeat_at=? WHERE task_id=? AND owner_id=?",
+                (time.time() + max(1.0, float(lease_seconds)), utc_now_iso(), task_id, owner_id),
+            )
+            return True
+
+    def get_task_lease(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock, closing(self._connect()) as conn:
+            row = conn.execute("SELECT task_id, owner_id, expires_at, heartbeat_at FROM task_leases WHERE task_id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            return {"taskId": row["task_id"], "ownerId": row["owner_id"], "expiresAt": float(row["expires_at"]), "heartbeatAt": row["heartbeat_at"], "active": float(row["expires_at"]) > time.time()}
+
+    def release_task_lease(self, task_id: str, owner_id: str) -> bool:
+        with self._write() as conn:
+            cur = conn.execute("DELETE FROM task_leases WHERE task_id=? AND owner_id=?", (task_id, owner_id))
+            return cur.rowcount > 0
+
     def requeue_interrupted_task(self, task_id: str) -> bool:
-        """重启恢复：把 RUNNING 中断任务重置为 QUEUED 并清掉旧运行输出；保留配置与审计日志。"""
+        """重启恢复：仅当 RUNNING 任务没有有效租约（崩溃/租约过期）时重置为 QUEUED 并清旧输出。"""
         with self._write() as conn:
             row = conn.execute("SELECT payload FROM tasks WHERE task_id=?", (task_id,)).fetchone()
             if row is None:
                 return False
             task = TaskRecord.model_validate(_loads(row["payload"]))
             if task.status != TaskStatus.RUNNING:
+                return False
+            lease = conn.execute("SELECT owner_id, expires_at FROM task_leases WHERE task_id=?", (task_id,)).fetchone()
+            if lease is not None and float(lease["expires_at"]) > time.time():
+                # 另一个实例的 executor 仍在心跳持有该任务：不能重置，避免重复执行。
                 return False
             task.status = TaskStatus.QUEUED
             task.currentStage = "QUEUED"
@@ -317,6 +358,7 @@ class SqliteStore:
             conn.execute("DELETE FROM results WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM candidates WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM task_leases WHERE task_id=?", (task_id,))
             return True
 
     def reset_task_for_retry(self, task_id: str) -> TaskRecord | None:
@@ -344,6 +386,7 @@ class SqliteStore:
             conn.execute("DELETE FROM results WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM candidates WHERE task_id=?", (task_id,))
             conn.execute("DELETE FROM layers WHERE task_id=?", (task_id,))
+            conn.execute("DELETE FROM task_leases WHERE task_id=?", (task_id,))
             return task.model_copy(deep=True)
 
     def is_cancel_requested(self, task_id: str) -> bool:

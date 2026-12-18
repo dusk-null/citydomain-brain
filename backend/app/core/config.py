@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     redis_url: str = ""
 
     task_max_workers: int = 2
+    # 阶段 26：多实例任务租约/心跳（秒）；进程崩溃后最多等待租约过期，新实例才回收 RUNNING 任务
+    task_lease_seconds: float = 60.0
+    task_heartbeat_seconds: float = 15.0
     sse_poll_interval_seconds: float = 0.15
     sse_heartbeat_seconds: float = 15.0
     mclp_time_limit_seconds: float = 5.0

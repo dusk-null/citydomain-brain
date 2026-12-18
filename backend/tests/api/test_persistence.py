@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
+import time
 
 from app.domain.enums import DataMode, TaskStatus
 from app.domain.events import utc_now_iso
 from app.domain.task import TaskRecord
-from app.infrastructure.sqlite_store import SqliteStore
+from app.infrastructure.sqlite_store import SqliteStore, sqlite_path_from_url
 from tests.api.test_agent_chat import _fake_district
-from tests.conftest import draw_region, make_client, make_settings, wait_task
+from tests.conftest import create_task, draw_region, make_client, make_settings, wait_task
 
 
 def _db_url(tmp_path) -> str:
@@ -128,3 +130,84 @@ def test_sqlite_claim_queued_task_is_atomic_across_two_instances(tmp_path):
     # 同一任务再次 claim/不同实例重复提交都被拒绝
     assert store_a.claim_queued_task(task.taskId, utc_now_iso()) is None
     assert store_b.claim_queued_task(task.taskId, utc_now_iso()) is None
+
+
+def test_sqlite_lease_prevents_active_running_task_reclaim_until_expiry(tmp_path):
+    store_a = SqliteStore(_db_url(tmp_path))
+    store_b = SqliteStore(_db_url(tmp_path))
+    task = TaskRecord(
+        taskId="task_lease_guard",
+        sessionId="lease_session",
+        threadId="lease_thread",
+        status=TaskStatus.QUEUED,
+        regionId="region_x",
+        userPrompt="lease test",
+        requestedDataMode=DataMode.MOCK,
+    )
+    store_a.create_task(task, {}, {"newFacilityCount": 0}, {})
+    claimed = store_a.claim_queued_task(task.taskId, utc_now_iso(), owner_id="old_worker", lease_seconds=30)
+    assert claimed is not None
+    lease = store_b.get_task_lease(task.taskId)
+    assert lease and lease["ownerId"] == "old_worker" and lease["active"] is True
+    # 另一实例启动恢复：旧实例心跳租约仍有效 → 不能回收 RUNNING
+    assert store_b.requeue_interrupted_task(task.taskId) is False
+    assert store_b.get_task(task.taskId).status == TaskStatus.RUNNING
+    # 只有当前 owner 可以续租；续租后仍阻止回收
+    assert store_b.heartbeat_task_lease(task.taskId, "wrong_owner") is False
+    assert store_a.heartbeat_task_lease(task.taskId, "old_worker", 30) is True
+    assert store_b.requeue_interrupted_task(task.taskId) is False
+
+    # 模拟进程崩溃后心跳停止、租约过期：现在可以被新实例安全回收
+    conn = sqlite3.connect(str(sqlite_path_from_url(_db_url(tmp_path))))
+    conn.execute("UPDATE task_leases SET expires_at=? WHERE task_id=?", (time.time() - 1, task.taskId))
+    conn.commit()
+    conn.close()
+    assert store_b.get_task_lease(task.taskId)["active"] is False
+    assert store_b.requeue_interrupted_task(task.taskId) is True
+    assert store_b.get_task(task.taskId).status == TaskStatus.QUEUED
+    assert store_b.get_task_lease(task.taskId) is None
+
+
+def test_startup_recovery_skips_running_task_with_active_lease_and_reclaims_after_expiry(tmp_path):
+    settings = make_settings(database_url=_db_url(tmp_path), data_mode="MOCK")
+    task_id = "task_active_lease_recovery"
+    with make_client(settings) as c1:
+        region_id = draw_region(c1)
+        store = c1.app.state.container.store
+        task = TaskRecord(
+            taskId=task_id,
+            sessionId="lease_recovery_session",
+            threadId="lease_recovery_thread",
+            status=TaskStatus.QUEUED,
+            regionId=region_id,
+            userPrompt="活跃租约恢复测试，推荐 1 家，半径 800 米",
+            requestedDataMode=DataMode.MOCK,
+        )
+        store.create_task(task, {}, {"newFacilityCount": 1, "serviceThresholdMeters": 800}, {})
+        claimed = store.claim_queued_task(task_id, utc_now_iso(), owner_id="live_worker_elsewhere", lease_seconds=300)
+        assert claimed is not None
+    with make_client(settings) as c2:
+        assert c2.app.state.container.recovery["activeLeaseSkipped"] >= 1
+        assert c2.app.state.container.store.get_task(task_id).status == TaskStatus.RUNNING
+    # 租约过期后再启动：安全回收并重跑完成
+    conn = sqlite3.connect(str(sqlite_path_from_url(_db_url(tmp_path))))
+    conn.execute("UPDATE task_leases SET expires_at=? WHERE task_id=?", (time.time() - 1, task_id))
+    conn.commit()
+    conn.close()
+    with make_client(settings) as c3:
+        final = wait_task(c3, task_id, timeout=40)
+        assert final["status"] == "COMPLETED", final.get("error")
+        assert c3.app.state.container.store.get_task_lease(task_id) is None
+
+
+def test_executor_completion_releases_lease(tmp_path):
+    settings = make_settings(database_url=_db_url(tmp_path), data_mode="MOCK")
+    with make_client(settings) as client:
+        region_id = draw_region(client)
+        task_id = create_task(client, region_id, data_mode="MOCK", analysis_config={"newFacilityCount": {"value": 1, "source": "USER_EXPLICIT"}})
+        assert wait_task(client, task_id, timeout=30)["status"] == "COMPLETED"
+        store = client.app.state.container.store
+        deadline = time.time() + 3
+        while time.time() < deadline and store.get_task_lease(task_id) is not None:
+            time.sleep(0.05)
+        assert store.get_task_lease(task_id) is None

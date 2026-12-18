@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -34,6 +35,9 @@ class TaskExecutor:
         )
         self._shutdown = False
         self._state_lock = threading.Lock()
+        self.owner_id = f"worker_{uuid.uuid4().hex[:12]}"
+        self.lease_seconds = max(3.0, float(getattr(self.settings, "task_lease_seconds", 60.0)))
+        self.heartbeat_interval = max(1.0, min(float(getattr(self.settings, "task_heartbeat_seconds", 15.0)), self.lease_seconds / 3.0))
 
     def submit(self, task_id: str) -> None:
         with self._state_lock:
@@ -56,11 +60,14 @@ class TaskExecutor:
         - WAITING_CLARIFICATION/终态：不动（澄清恢复由用户提交 clarification 触发）。
         多实例同时启动时，各实例都可以 submit；真正执行由 store.claim_queued_task 原子领取保证唯一。
         """
-        counts = {"queuedSubmitted": 0, "interruptedRequeued": 0}
+        counts = {"queuedSubmitted": 0, "interruptedRequeued": 0, "activeLeaseSkipped": 0}
         for task in self.store.list_tasks():
             task_id = task.taskId
             if task.status == TaskStatus.RUNNING:
                 if not self.store.requeue_interrupted_task(task_id):
+                    lease = self.store.get_task_lease(task_id) if hasattr(self.store, "get_task_lease") else None
+                    if lease and lease.get("active"):
+                        counts["activeLeaseSkipped"] += 1
                     continue
                 counts["interruptedRequeued"] += 1
                 self.submit(task_id)
@@ -77,12 +84,30 @@ class TaskExecutor:
         store = self.store
         started_monotonic = time.perf_counter()
         try:
-            task = store.claim_queued_task(task_id, utc_now_iso())
+            task = store.claim_queued_task(task_id, utc_now_iso(), owner_id=self.owner_id, lease_seconds=self.lease_seconds)
             if task is None:
                 return
         except Exception:  # noqa: BLE001
             logger.exception("failed to start task %s", task_id)
             return
+
+        stop_heartbeat = threading.Event()
+        heartbeat_thread: threading.Thread | None = None
+
+        def heartbeat_loop() -> None:
+            while not stop_heartbeat.wait(self.heartbeat_interval):
+                try:
+                    if not store.heartbeat_task_lease(task_id, self.owner_id, self.lease_seconds):
+                        logger.warning("task lease lost task=%s owner=%s；执行器将继续到检查点，但恢复可能被其他实例接管", task_id, self.owner_id)
+                        return
+                except Exception:  # noqa: BLE001 - 心跳失败记录但不直接杀业务任务
+                    logger.warning("task lease heartbeat failed task=%s owner=%s", task_id, self.owner_id, exc_info=True)
+
+        try:
+            heartbeat_thread = threading.Thread(target=heartbeat_loop, name=f"cdb-heartbeat-{task_id}", daemon=True)
+            heartbeat_thread.start()
+        except Exception:  # noqa: BLE001
+            logger.warning("failed to start lease heartbeat thread task=%s", task_id)
 
         try:
             self.publisher.publish(
@@ -123,6 +148,13 @@ class TaskExecutor:
             logger.exception("task %s failed unexpectedly: %s", task_id, exc)
             self._finish_failure(task_id, "INTERNAL_ERROR", "任务执行发生未预期错误", {}, started_monotonic)
         finally:
+            stop_heartbeat.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=1.0)
+            try:
+                store.release_task_lease(task_id, self.owner_id)
+            except Exception:  # noqa: BLE001
+                logger.warning("failed to release task lease task=%s owner=%s", task_id, self.owner_id, exc_info=True)
             self.container.remove_workspace(task_id)
 
     def _finish_success(self, task_id: str, final_state: dict[str, Any], started: float) -> None:

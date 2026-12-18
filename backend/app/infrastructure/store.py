@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +32,7 @@ class InMemoryStore:
         self._audit_logs: dict[str, list[dict[str, Any]]] = {}
         self.cancel_flags: set[str] = set()
         self._agent_sessions: dict[str, dict[str, Any]] = {}
+        self._leases: dict[str, dict[str, Any]] = {}
 
     # ---------------------------------------------------------------- regions
     def add_region(self, region: RegionRecord) -> None:
@@ -81,7 +83,7 @@ class InMemoryStore:
         with self.lock:
             return copy.deepcopy(self._auto_configs.get(task_id, {}))
 
-    def claim_queued_task(self, task_id: str, started_at: str) -> TaskRecord | None:
+    def claim_queued_task(self, task_id: str, started_at: str, *, owner_id: str = "local", lease_seconds: float = 60.0) -> TaskRecord | None:
         """原子领取 QUEUED 任务并置 RUNNING；多实例/多线程下只有一个执行者能领取成功。"""
         with self.lock:
             task = self._tasks.get(task_id)
@@ -100,7 +102,35 @@ class InMemoryStore:
                 dataModeFallback=None,
                 effectiveDataMode=None,
             )
+            self._leases[task_id] = {"ownerId": owner_id, "expiresAt": time.time() + max(1.0, float(lease_seconds)), "heartbeatAt": started_at}
             return task
+
+    def heartbeat_task_lease(self, task_id: str, owner_id: str, lease_seconds: float = 60.0) -> bool:
+        with self.lock:
+            lease = self._leases.get(task_id)
+            if lease is None or lease.get("ownerId") != owner_id:
+                return False
+            lease["expiresAt"] = time.time() + max(1.0, float(lease_seconds))
+            lease["heartbeatAt"] = utc_now_iso()
+            return True
+
+    def get_task_lease(self, task_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            lease = self._leases.get(task_id)
+            if lease is None:
+                return None
+            out = copy.deepcopy(lease)
+            out["taskId"] = task_id
+            out["active"] = float(out.get("expiresAt") or 0.0) > time.time()
+            return out
+
+    def release_task_lease(self, task_id: str, owner_id: str) -> bool:
+        with self.lock:
+            lease = self._leases.get(task_id)
+            if lease is None or lease.get("ownerId") != owner_id:
+                return False
+            self._leases.pop(task_id, None)
+            return True
 
     def list_tasks(self) -> list[TaskRecord]:
         with self.lock:
@@ -111,6 +141,9 @@ class InMemoryStore:
         with self.lock:
             task = self._tasks.get(task_id)
             if task is None or task.status != TaskStatus.RUNNING:
+                return False
+            lease = self._leases.get(task_id)
+            if lease is not None and float(lease.get("expiresAt") or 0.0) > time.time():
                 return False
             task.status = TaskStatus.QUEUED
             task.currentStage = "QUEUED"
@@ -126,6 +159,7 @@ class InMemoryStore:
             self._results.pop(task_id, None)
             self._candidates.pop(task_id, None)
             self._layers.pop(task_id, None)
+            self._leases.pop(task_id, None)
             self.cancel_flags.discard(task_id)
             return True
 
@@ -150,6 +184,7 @@ class InMemoryStore:
             self._results.pop(task_id, None)
             self._candidates.pop(task_id, None)
             self._layers.pop(task_id, None)
+            self._leases.pop(task_id, None)
             self.cancel_flags.discard(task_id)
             return task.model_copy(deep=True)
 
