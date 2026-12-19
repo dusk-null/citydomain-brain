@@ -109,7 +109,9 @@ class OsmProvider:
         self.overpass_timeout = float(getattr(settings, "osm_overpass_timeout_seconds", 25.0))
         self.overpass_max_attempts = max(1, int(getattr(settings, "osm_overpass_max_attempts", 2)))
         self.online_max_bbox_area = float(getattr(settings, "osm_online_max_bbox_area_degrees", 0.2))
-        self._online_cache: dict[tuple[float, float, float, float], dict[str, UnifiedDataset]] = {}
+        self.cache_ttl_seconds = max(0.0, float(getattr(settings, "osm_cache_ttl_seconds", 900.0)))
+        self.cache_max_entries = max(1, int(getattr(settings, "osm_cache_max_entries", 32)))
+        self._online_cache: dict[tuple[float, float, float, float], tuple[float, dict[str, UnifiedDataset]]] = {}
         self._lock = threading.Lock()
 
     def available(self) -> bool:
@@ -125,6 +127,31 @@ class OsmProvider:
                 {"provider": "OSM"},
                 503,
             )
+
+    def _cache_get(self, cache_key: tuple[float, float, float, float]) -> dict[str, UnifiedDataset] | None:
+        if self.cache_ttl_seconds <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            cached = self._online_cache.get(cache_key)
+            if cached is None:
+                return None
+            stored_at, result = cached
+            if now - stored_at > self.cache_ttl_seconds:
+                self._online_cache.pop(cache_key, None)
+                return None
+            return result
+
+    def _cache_set(self, cache_key: tuple[float, float, float, float], result: dict[str, UnifiedDataset]) -> None:
+        if self.cache_ttl_seconds <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._online_cache.pop(cache_key, None)
+            self._online_cache[cache_key] = (now, result)
+            while len(self._online_cache) > self.cache_max_entries:
+                oldest = next(iter(self._online_cache))
+                self._online_cache.pop(oldest, None)
 
     def fetch_bundle(self, bbox_wgs84: tuple[float, float, float, float]) -> dict[str, UnifiedDataset]:
         """实时拉取真实 OSM 道路/水系/桥隧（Overpass 优先，OSM API 0.6 备用；不读取本地 PBF）。"""
@@ -211,8 +238,7 @@ class OsmProvider:
                 status_code=422,
             )
         cache_key = (min_lon, min_lat, max_lon, max_lat)
-        with self._lock:
-            cached = self._online_cache.get(cache_key)
+        cached = self._cache_get(cache_key)
         if cached is not None:
             return cached
         query = (
@@ -484,8 +510,7 @@ class OsmProvider:
                 raw_reference=retrieval,
             ),
         }
-        with self._lock:
-            self._online_cache[cache_key] = result
+        self._cache_set(cache_key, result)
         return result
 
     # ------------------------------------------------------- online OSM API fallback
@@ -510,8 +535,7 @@ class OsmProvider:
                 status_code=422,
             )
         cache_key = (min_lon, min_lat, max_lon, max_lat)
-        with self._lock:
-            cached = self._online_cache.get(cache_key)
+        cached = self._cache_get(cache_key)
         if cached is not None:
             return cached
         remaining = self._online_cooldown_until - time.monotonic()
@@ -669,8 +693,7 @@ class OsmProvider:
                 raw_reference=retrieval,
             ),
         }
-        with self._lock:
-            self._online_cache[cache_key] = online_result
+        self._cache_set(cache_key, online_result)
         return online_result
 
     def _dataset(

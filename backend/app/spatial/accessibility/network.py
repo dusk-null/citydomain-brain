@@ -242,15 +242,25 @@ def build_network_covering_matrix(
         warnings.append(f"网络 MCLP：需求网格点未吸附到道路节点比例较高（已吸附 {int(d_valid.sum())}/{len(demand_arr)}）")
     if len(pool) and float(c_valid[pool].mean()) < 0.8:
         warnings.append("网络 MCLP：部分候选点无法吸附到道路节点，网络口径下无覆盖")
+    snapped_candidates = int(sum(1 for idx in pool if c_valid[idx]))
+    link_count = int(sum(len(row) for row in covering))
+    available = bool(pool and snapped_candidates > 0 and link_count > 0)
+    status = "OK" if available else ("NO_SNAPPED_CANDIDATE" if pool and snapped_candidates == 0 else "NO_COVERAGE_LINK")
+    if not available:
+        warnings.append(
+            "网络 MCLP：候选点无法吸附到道路节点" if snapped_candidates == 0 else "网络 MCLP：在服务阈值内没有候选点可到达的需求节点，网络覆盖增益不可计算"
+        )
     return {
-        "available": bool(pool and covered_for_candidate),
-        "status": "OK" if pool else "EMPTY_POOL",
+        "available": available,
+        "status": status if pool else "EMPTY_POOL",
         "covering": covering,
         "coveredByCandidate": covered_for_candidate,
         "baselineMask": baseline_mask,
         "poolIndices": pool,
         "demandSnapRatio": round(float(d_valid.mean()), 6) if len(demand_arr) else 0.0,
         "candidateSnapRatio": round(float(c_valid[pool].mean()), 6) if len(pool) else 0.0,
+        "snappedCandidateCount": snapped_candidates,
+        "coverLinkCount": link_count,
         "warnings": warnings,
     }
 

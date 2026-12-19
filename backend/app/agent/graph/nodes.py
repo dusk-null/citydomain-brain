@@ -917,6 +917,7 @@ class WorkflowNodes(FinalizationNodesMixin):
         anchors = _dataset_points(ws.datasets.get("demand_anchors"))
         region_geom = shape_from_geojson(region.geometry)
         threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
+        effective_mode = str(state.get("effective_data_mode") or "REAL")
 
         demand_grid = generate_demand_grid(
             region_geom,
@@ -925,6 +926,7 @@ class WorkflowNodes(FinalizationNodesMixin):
             anchors_lnglat=anchors if anchors else None,
             anchor_influence_radius_meters=float(internal.get("demandAnchorInfluenceRadiusMeters", 800.0)),
             weight_floor=float(internal.get("demandWeightFloor", 0.25)),
+            anchor_source_label=("MOCK 演示需求锚点密度代理（模拟生成，非真实数据、非人口数据）" if effective_mode == "MOCK" else None),
             epsg=epsg,
             check_cancel=lambda: self._checkpoint(task_id),
         )
@@ -1482,6 +1484,18 @@ class WorkflowNodes(FinalizationNodesMixin):
             [w for ds in ws.datasets.values() for w in ds.warnings],
             environment.get("warnings"),
         )
+        network_access = ws.network_access or {}
+        network_available = bool(network_access.get("available"))
+        network_check = {
+            "name": "networkCoverage",
+            "status": "AVAILABLE_AUXILIARY" if network_available else "NOT_AVAILABLE",
+            "note": (
+                f"真实 OSM 路网最短路径可达性已作为辅助指标计算（阈值 {network_access.get('thresholdMeters')} 米，"
+                "非步行时间/非主优化口径）；主覆盖指标仍是欧氏距离缓冲区覆盖率。"
+                if network_available
+                else "网络最短路径可达性不可用（无可用路网或吸附失败）；主覆盖指标为欧氏距离缓冲区覆盖率，不代表真实道路可达性。"
+            ),
+        }
         overall = "GOOD"
         if effective_mode == "MOCK":
             overall = "DEGRADED"
@@ -1524,11 +1538,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                     "name": "networkDiagnostics",
                     "status": (environment.get("network") or {}).get("status", "NOT_AVAILABLE"),
                 },
-                {
-                    "name": "networkCoverage",
-                    "status": "NOT_ENABLED",
-                    "note": "网络距离覆盖未启用，覆盖指标为欧氏距离口径",
-                },
+                network_check,
                 {
                     "name": "populationData",
                     "status": "NOT_AVAILABLE",

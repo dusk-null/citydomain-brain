@@ -73,13 +73,16 @@ def test_mock_analysis_full_chain_and_contract(client):
     assert demand["anchorCount"] > 0 and demand["totalDemandWeight"] > 0
     assert demand["basis"] == "ANCHOR_POI_DENSITY_PROXY"  # MOCK 也提供需求锚点
     assert "非人口" in demand["basisLabel"] or "非真实人口" in demand["basisLabel"]
+    assert "MOCK" in demand["basisLabel"]
     assert data["dataMode"]["requestedDataMode"] == "MOCK"
     assert data["dataMode"]["effectiveDataMode"] == "MOCK"
     assert data["dataQuality"]["isMock"] is True
     assert data["dataQuality"]["overallStatus"] == "DEGRADED"
     assert all(ds["dataMode"] == "MOCK" and ds["provider"] == "MOCK" for ds in data["datasets"])
     assert data["dataQuality"]["checks"]
-    assert any(c["name"] == "networkCoverage" and c["status"] == "NOT_ENABLED" for c in data["dataQuality"]["checks"])
+    network_check = next(c for c in data["dataQuality"]["checks"] if c["name"] == "networkCoverage")
+    assert network_check["status"] in ("AVAILABLE_AUXILIARY", "NOT_AVAILABLE")
+    assert "欧氏" in network_check["note"]
     assert any(c["name"] == "populationData" and c["status"] == "NOT_AVAILABLE" for c in data["dataQuality"]["checks"])
     assert any("并非真实人口" in lim or "不是真实人口" in lim for lim in data["limitations"])
     assert any("可建设地块" in lim for lim in data["limitations"])

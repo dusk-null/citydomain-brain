@@ -63,6 +63,45 @@ class MapDataService:
         """高德水体风险近似兜底 POI 查询（供水系不完整时由工作流调用；不直连具体 Provider）。"""
         return self.amap.fetch_pois(keyword, bbox_gcj02, dataset_type="WATER_RISK_POI", max_pages=max_pages)
 
+    @staticmethod
+    def _merge_poi_datasets(
+        datasets: list[UnifiedDataset],
+        *,
+        dataset_type: str,
+        features: list[dict[str, Any]] | None = None,
+        force_degraded: bool = False,
+    ) -> UnifiedDataset:
+        """合并多关键词/多页 POI 数据集并保留最差来源质量，避免首个来源 GOOD 掩盖后续截断/降级。"""
+        if not datasets:
+            raise ValueError("datasets must not be empty")
+        first = datasets[0]
+        merged_features = list(features) if features is not None else [feature for ds in datasets for feature in ((ds.geojson or {}).get("features", []) or [])]
+        warnings: list[str] = []
+        for ds in datasets:
+            for warning in ds.warnings:
+                if warning not in warnings:
+                    warnings.append(warning)
+        degraded = force_degraded or any(ds.quality_status != "GOOD" or bool(ds.warnings) for ds in datasets)
+        truncated_any = any(bool((ds.meta or {}).get("truncated")) for ds in datasets)
+        quality = "DEGRADED" if (degraded or truncated_any) else first.quality_status
+        meta = {
+            **dict(first.meta),
+            "sourceDatasetIds": [ds.dataset_id for ds in datasets],
+            "sourceQualities": [ds.quality_status for ds in datasets],
+            "sourceFeatureCounts": [ds.feature_count for ds in datasets],
+            "truncatedAny": truncated_any,
+        }
+        return first.model_copy(
+            update={
+                "dataset_type": dataset_type,
+                "geojson": {"type": "FeatureCollection", "features": merged_features},
+                "feature_count": len(merged_features),
+                "warnings": warnings,
+                "quality_status": quality,
+                "meta": meta,
+            }
+        )
+
     def acquire(self, region: RegionRecord, requested_mode: DataMode, strategy: Any) -> AcquisitionOutcome:
         if requested_mode == DataMode.MOCK:
             return self._acquire_mock(region, requested_mode=DataMode.MOCK)
@@ -137,18 +176,10 @@ class MapDataService:
                 {"keywords": keywords_list, "provider": "AMAP"},
                 status_code=422,
             )
-        pharmacies = pharmacy_datasets[0]
         if len(pharmacy_datasets) > 1:
-            merged_features: list[dict[str, Any]] = []
-            for ds in pharmacy_datasets:
-                merged_features.extend((ds.geojson or {}).get("features", []))
-            pharmacies = pharmacies.model_copy(
-                update={
-                    "geojson": {"type": "FeatureCollection", "features": merged_features},
-                    "feature_count": len(merged_features),
-                    "warnings": [w for ds in pharmacy_datasets for w in ds.warnings],
-                }
-            )
+            pharmacies = self._merge_poi_datasets(pharmacy_datasets, dataset_type="PHARMACY_POI")
+        else:
+            pharmacies = pharmacy_datasets[0]
         if pharmacies.feature_count < 3:
             warnings.append(f"区域内仅检索到 {pharmacies.feature_count} 家{strategy.facilityLabel}，样本量偏少，覆盖结论代表性有限")
             if pharmacies.quality_status == "GOOD":
@@ -161,6 +192,7 @@ class MapDataService:
         if anchor_keywords:
             t0 = time.perf_counter()
             anchor_datasets: list[UnifiedDataset] = []
+            anchor_failures = 0
             for keyword in anchor_keywords:
                 try:
                     ds = self.amap.fetch_pois(
@@ -174,6 +206,7 @@ class MapDataService:
                     else:
                         warnings.append(f"需求锚点 POI（{keyword}）检索为空")
                 except AppError as exc:
+                    anchor_failures += 1
                     warnings.append(f"需求锚点 POI（{keyword}）获取失败（{exc.code}: {exc.message}）")
             if anchor_datasets:
                 # 阶段 22：多关键词真实 AMap 居住类 POI 合并（住宅小区/住宅区/公寓等），按名称+坐标去重
@@ -192,13 +225,14 @@ class MapDataService:
                             continue
                         seen_anchors.add(key)
                         merged_features.append(feature)
-                anchors = anchor_datasets[0].model_copy(
-                    update={
-                        "geojson": {"type": "FeatureCollection", "features": merged_features},
-                        "feature_count": len(merged_features),
-                        "warnings": [w for ds in anchor_datasets for w in ds.warnings],
-                    }
+                anchors = self._merge_poi_datasets(
+                    anchor_datasets,
+                    dataset_type="DEMAND_ANCHOR_POI",
+                    features=merged_features,
+                    force_degraded=anchor_failures > 0,
                 )
+                if anchor_failures:
+                    anchors.warnings = [*anchors.warnings, f"需求锚点 POI 有 {anchor_failures} 个关键词获取失败，需求代理完整性下降"]
                 datasets["demand_anchors"] = anchors
             else:
                 warnings.append("需求锚点 POI（" + "、".join(str(k) for k in anchor_keywords) + "）均未获取到：需求代理退化为均匀网格，不代表真实人口分布")

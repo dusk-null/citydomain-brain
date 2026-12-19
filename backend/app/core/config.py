@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     osm_overpass_api_url: str = "https://overpass.openstreetmap.fr/api/interpreter"
     osm_overpass_timeout_seconds: float = 25.0
     osm_overpass_max_attempts: int = 2
+    # 实时 Provider 进程内缓存：TTL + 上限，避免长期陈旧/无界增长（不引入 Redis）
+    osm_cache_ttl_seconds: float = 900.0
+    osm_cache_max_entries: int = 32
     # OSM API map 单次 bbox 面积上限（平方度）；2km 半径缓冲区约 0.0016，远小于该值
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True

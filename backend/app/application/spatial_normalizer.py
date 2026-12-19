@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -100,6 +101,9 @@ class SpatialNormalizer:
             except TypeError, ValueError:
                 invalid += 1
                 continue
+            if not (math.isfinite(lng) and math.isfinite(lat)) or not (-180.0 <= lng <= 180.0 and -90.0 <= lat <= 90.0):
+                invalid += 1
+                continue
             input_count += 1
             if source_cs == "GCJ02":
                 lng, lat = gcj02_to_wgs84(lng, lat)
@@ -171,6 +175,7 @@ class SpatialNormalizer:
         input_count = 0
         removed = 0
         invalid = 0
+        repaired_invalid = 0
         for feature in (ds.geojson or {}).get("features", []):
             input_count += 1
             geom_dict = feature.get("geometry")
@@ -192,6 +197,7 @@ class SpatialNormalizer:
                     from shapely.validation import make_valid
 
                     geom = make_valid(geom)
+                    repaired_invalid += 1
                 clipped = geom.intersection(region_geom)
             except Exception:  # noqa: BLE001
                 invalid += 1
@@ -222,6 +228,9 @@ class SpatialNormalizer:
             notes.append(f"区域裁剪移除 {removed} 个区域外/无交集要素")
         if invalid:
             notes.append(f"跳过 {invalid} 个无效几何要素")
+        if repaired_invalid:
+            notes.append(f"make_valid 修复 {repaired_invalid} 个无效几何要素（修复后参与区域裁剪）")
+            ds.warnings = [*ds.warnings, "部分空间数据几何无效，已按 make_valid 修复；修复可能改变局部边界，请核对地图结果"]
         if notes:
             ds.warnings = [*ds.warnings, *notes]
         if ds.feature_count == 0:
@@ -231,5 +240,6 @@ class SpatialNormalizer:
             "inputFeatureCount": input_count,
             "removedByClip": removed,
             "skippedInvalid": invalid,
+            "repairedInvalidGeometry": repaired_invalid,
         }
         return ds
