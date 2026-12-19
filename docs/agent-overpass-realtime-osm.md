@@ -1,5 +1,7 @@
 # 实时拉取 OSM：Overpass API 兜底（不再只依赖广东本地 PBF）
 
+> 阶段 33 更新：此后已**完全移除本地 PBF**（删除 `guangdong-261207.osm.pbf`/`OSM_PBF_PATH`；`fetch_bundle` 始终实时 Overpass，步行网络诊断改 NOT_AVAILABLE）。最新说明见 [agent-realtime-only-osm.md](agent-realtime-only-osm.md)；下文保留为实现过程记录（“本地 PBF 优先”已不再适用）。
+
 用户问：“你不能实时拉取吗 非要本地 OSM 吗”。结论：**现在可以实时拉取真实 OSM 道路/水系/桥隧数据**；本地 PBF 只是速度优先的缓存，不是唯一来源。
 
 ## 之前的限制

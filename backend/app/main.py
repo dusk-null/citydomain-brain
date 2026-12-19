@@ -75,7 +75,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                     "agentLlmConfigured": bool(settings.agent_llm_enabled and settings.deepseek_api_key),
                     "amapConfigured": bool(settings.amap_web_service_key),
                     "amapJsKeyConfigured": bool(settings.amap_js_key),
-                    "osmPbfConfigured": bool(settings.osm_enabled),
+                    "osmRealtimeConfigured": bool(settings.osm_enabled and settings.osm_online_fallback_enabled),
                 },
                 "runtimeLimits": {
                     "singleWorkerOnly": not persistent,

@@ -66,7 +66,6 @@ class Settings(BaseSettings):
 
     data_mode: str = "REAL"
     osm_enabled: bool = True
-    osm_pbf_path: str = str(BACKEND_DIR / "data" / "osm" / "guangdong-261207.osm.pbf")
     # 本地 PBF 不覆盖分析区域（如广东省外）时，使用真实 OSM API 0.6 map 在线兜底（不使用 MOCK/假数据）
     osm_online_fallback_enabled: bool = True
     osm_online_api_url: str = "https://api.openstreetmap.org/api/0.6/map"

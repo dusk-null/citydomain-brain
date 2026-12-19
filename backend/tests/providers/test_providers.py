@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 from shapely.geometry import Point, Polygon, shape
@@ -206,8 +205,8 @@ def test_mock_environment_differs_for_different_regions():
     assert a.geojson["features"][0]["geometry"]["coordinates"] != b.geojson["features"][0]["geometry"]["coordinates"]
 
 
-def test_osm_provider_missing_pbf_fails_explicitly():
-    provider = OsmProvider(make_settings(osm_pbf_path="definitely-missing.pbf", osm_enabled=True))
+def test_osm_provider_requires_realtime_online_source():
+    provider = OsmProvider(make_settings(osm_enabled=True, osm_online_fallback_enabled=False))
     with pytest.raises(AppError) as info:
         provider.fetch_bundle((113.9, 22.5, 113.95, 22.55))
     assert info.value.code == "DATA_PROVIDER_ERROR"
@@ -215,19 +214,18 @@ def test_osm_provider_missing_pbf_fails_explicitly():
 
 @pytest.mark.skipif(
     os.environ.get("RUN_OSM_INTEGRATION") != "1",
-    reason="本地 PBF 集成测试较慢，设置 RUN_OSM_INTEGRATION=1 后运行",
+    reason="实时 Overpass 集成测试较慢，设置 RUN_OSM_INTEGRATION=1 后运行",
 )
-def test_osm_local_pbf_integration_small_bbox():
+def test_osm_realtime_overpass_integration_small_bbox():
     from app.core.config import Settings
 
     settings = Settings()
-    assert Path(settings.osm_pbf_path).exists()
     provider = OsmProvider(settings)
-    bundle = provider.fetch_bundle((113.92, 22.52, 113.93, 22.525))
+    bundle = provider.fetch_bundle((114.04998039, 35.29003063, 114.07195463, 35.30804536))
     assert bundle["roads"].feature_count > 0
     assert bundle["roads"].source_coordinate_system == "WGS84"
     assert bundle["roads"].license_metadata.get("name") == "ODbL 1.0"
+    assert bundle["roads"].meta.get("retrievalMethod") in ("OSM_OVERPASS_LIVE", "OSM_API_MAP_FALLBACK")
     assert bundle["waterways"].geojson["type"] == "FeatureCollection"
-    stats = provider.fetch_walking_network_stats((113.92, 22.52, 113.93, 22.525))
-    assert stats.get("available") is True
-    assert stats["nodeCount"] > 0
+    stats = provider.fetch_walking_network_stats((114.04998039, 35.29003063, 114.07195463, 35.30804536))
+    assert stats.get("available") is False and stats.get("status") == "NOT_AVAILABLE"

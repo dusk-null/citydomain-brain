@@ -15,7 +15,7 @@
 |---|---|
 | 三种区域输入：行政区 / 地址+半径 / 地图绘制（矩形、多边形） | 已实现并测试（含真实高德行政区与地址缓冲实测） |
 | 坐标体系：GCJ-02 ↔ WGS84 专用偏移纠正、WGS84→UTM 米制投影、不重复偏移 | 已实现并测试 |
-| 数据接入：高德 POI（polygon 分页检索、限流退避）、本地 OSM PBF（道路/水系/桥隧）、确定性 MOCK | 已实现；REAL 与 MOCK 全链路实测 |
+| 数据接入：高德 POI（polygon 分页检索、限流退避）、实时 OSM Overpass（道路/水系/桥隧，无需本地 PBF）、确定性 MOCK | 已实现；REAL 与 MOCK 全链路实测 |
 | 数据模式：REAL 失败不降级 / MOCK 全链路标识 / AUTO 仅显式允许时降级并披露 | 已实现并测试（含事件、元数据、界面警告） |
 | 欧氏距离覆盖、未覆盖区、需求代理网格（锚点 POI 密度代理 / 均匀，非人口） | 已实现并测试 |
 | 候选点生成、硬约束过滤、可解释单点评分（权重外置、缺失维度处理） | 已实现并测试 |
@@ -74,7 +74,7 @@ citydomain-brain/
 │  ├─ tests/            # 225 项测试（空间/领域/Provider/API/Agent 55 条固定请求/契约同步/对话解析与仅现状/agent chat 阶段 1–2）
 │  ├─ scripts/          # stage0/00–10、benchmark.py、eval_agent_live.py
 │  ├─ docs/stage0-report.md
-│  ├─ data/osm/guangdong-261207.osm.pbf   # 本地 PBF 快照（体积大，不提交 Git；按需放置）
+│  （无本地 OSM PBF：OSM 数据全部实时从 Overpass 拉取；已删除 168.5MB PBF 文件）
 │  ├─ requirements.txt / requirements-lock.txt / pyproject.toml / .env.example
 └─ frontend/
    ├─ src/{api,stores,utils,composables,components/{chat,map,analysis},views,router,assets}
@@ -88,7 +88,7 @@ citydomain-brain/
 ### 4.1 环境要求
 
 - Windows 11 x64、Python 3.14.x 64 位（本机 3.14.10）、Node.js 24.x（本机 24.15.0）、npm 11.x、Google Chrome（仅 E2E 截图脚本可选）。
-- 仓库工作区已含 `backend/.venv`（依赖已安装）与本地 PBF `backend/data/osm/guangdong-261207.osm.pbf`；全新 clone 需要重建虚拟环境并放置 PBF（或仅使用 MOCK 模式）。
+- 仓库工作区已含 `backend/.venv`（依赖已安装）；**不再包含/要求本地 PBF**，OSM 道路/水系/桥隧从 Overpass 实时拉取（默认 openstreetmap.fr 镜像，也可配置 `OSM_OVERPASS_API_URL`）。
 
 ### 4.2 后端
 
@@ -115,7 +115,7 @@ cd backend
 | `AMAP_POI_MAX_PAGES` / `AMAP_DEMAND_POI_MAX_PAGES` | 药店/需求锚点分页上限（每页 25），超限会 DEGRADED 警告而不冒充全量 |
 | `DATA_MODE` | `REAL`（默认） / `MOCK` / `AUTO` |
 | `ALLOW_AUTO_MOCK_FALLBACK` | 默认 `false`；只有 true 才允许 AUTO 整批降级并全链路披露 |
-| `OSM_PBF_PATH` / `OSM_ENABLED` / `NETWORK_DIAGNOSTICS_ENABLED` | 本地 PBF 与步行路网诊断开关 |
+| `OSM_ENABLED` / `OSM_ONLINE_FALLBACK_ENABLED` / `OSM_OVERPASS_ENABLED` / `OSM_OVERPASS_API_URL` / `NETWORK_DIAGNOSTICS_ENABLED` | OSM 实时数据源开关/镜像；不再有本地 PBF；实时模式不提供 pyrosm 步行路网诊断 |
 | `MCLP_TIME_LIMIT_SECONDS` | CP-SAT 单次求解时间上限，默认 5s |
 
 ### 4.3 前端
@@ -160,7 +160,7 @@ npm run dev
 - **AUTO** 仅当 `ALLOW_AUTO_MOCK_FALLBACK=true` 且真实失败时整批降级，发布 `data_mode_fallback` 并记录 `dataModeFallback{requested,effective,reason,failedCode}`；关闭时明确失败并给出 `fallbackAllowed=false`。
 - 真实数据元数据记录：`provider`、`fetchedAt`、`dataMode`、`sourceCrs/sourceCoordinateSystem/internalCrs/transformationApplied`、`featureCount`、`qualityStatus(GOOD/DEGRADED/INSUFFICIENT)`、`warnings`、`licenseMetadata`（高德条款/署名；OSM ODbL © OpenStreetMap contributors）。界面的「数据与口径」完整展示。
 - 高德正式使用 `/v3/place/polygon` 分页检索 + 区域 `covers` 精确过滤 + poiId 去重（避免 place/text 同名异地混入）；默认药店最多 10 页、需求锚点（住宅小区）最多 4 页；达到上限会警告截断并标记 DEGRADED。
-- OSM 正式读取本地 PBF（Overpass 阶段 0 实测不可用）：道路 5665 / 水系 78 / bridge+tunnel 标签 640（真实任务示例）。OSM 数据为 WGS84，ODbL 署名。
+- OSM 数据实时从 Overpass 拉取（`OSM_OVERPASS_LIVE`，默认 openstreetmap.fr 镜像）：道路/水系/桥隧；本地 PBF 已删除。OSM 数据为 WGS84，ODbL 署名。真实新乡任务 `task_561f01e0236e471b` 实时拉取 39 道路/27.12 km、4 水系、2 桥隧。
 
 ### 5.3 覆盖与需求代理
 
@@ -224,8 +224,8 @@ npm run dev
 .\.venv\Scripts\python.exe -m pytest tests -q
 .\.venv\Scripts\python.exe -m ruff check app tests scripts\benchmark.py scripts\eval_agent_live.py
 .\.venv\Scripts\python.exe -m pip check
-# 可选：本地 PBF 集成测试（默认 skipped）
-$env:RUN_OSM_INTEGRATION='1'; .\.venv\Scripts\python.exe -m pytest tests\providers\test_providers.py::test_osm_local_pbf_integration_small_bbox -q
+# 可选：实时 Overpass 集成测试（默认 skipped）
+$env:RUN_OSM_INTEGRATION='1'; .\.venv\Scripts\python.exe -m pytest tests\providers\test_providers.py::test_osm_realtime_overpass_integration_small_bbox -q
 # 可选基准 / 在线 LLM 回归（后者消耗模型调用）
 .\.venv\Scripts\python.exe scripts\benchmark.py
 .\.venv\Scripts\python.exe scripts\eval_agent_live.py
@@ -239,12 +239,12 @@ npm run build
 # 浏览器 E2E（先启动后端单 Worker 与前端 dev；需要本机 Chrome）
 node scripts/e2e-mock.mjs             # 对话主流程：行政区 → 抽屉改半径 → 确认 → MOCK → 道路 → 改成只分析现状
 node scripts/e2e-chat-regions.mjs     # 地址+半径澄清卡 → “开始分析”确认；地图绘制自动同步；对话地址+半径（精准设置已移除）
-node scripts/e2e-real-chat.mjs        # 可选：真实 DeepSeek + 高德 + OSM PBF + REAL 数据模式（约 13–30s）
+node scripts/e2e-real-chat.mjs        # 可选：真实 DeepSeek + 高德 + 实时 OSM Overpass + REAL 数据模式（约 13–30s）
 # 可选：打开已有 REAL 任务截图
 $env:E2E_TASK_ID='task_xxx'; node scripts/e2e-real-view.mjs
 ```
 
-- 后端 **313 passed, 1 skipped**（新增 **OSM Overpass 实时拉取：本地 PBF 无覆盖时优先实时查询真实道路/水系/桥隧（默认 openstreetmap.fr 镜像），`test_osm_amap_real_fallbacks.py` +1 项**；另含 **候选点合理标注：地图仅显示 MCLP 选中点、候选上限 80→24；OSM 水系缺失时用高德公园/湖泊 POI 250m 缓冲近似排除湖面/公园候选**；另含 **OSM 道路缺失显式退化：REAL 继续欧氏覆盖并标 DEGRADED，不切 MOCK；在线 OSM 超时/重试/冷却优化，`test_osm_road_degradation.py`**；另含 **当前位置/我的位置按浏览器 WGS84 定位解析为缓冲区（USER_LOCATION，region.resolve_user_location Skill），不再复用旧会话/默认深圳；`test_agent_user_location.py` 3 项**；另含 **UI 精简第二轮：移除快捷提示词/底部开始分析按钮/提示文案/前端数据模式选择器，后端移除 AUTO 优先真实与自动降级；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；另含 **第一轮 UI 精简：移除精准设置前后端 + 地图右键取消选中；`test_regions.py` 新增移除路由 404 用例**；另含 **阶段 31：`/metrics/prometheus` Prometheus 文本指标 + 最终回归、阶段 30：LLM 熔断/退避/fallback 模型路由，`test_llm_resilience.py` 3 项**；另含 **阶段 29：可选 API Key/角色/限流 + /metrics，`test_api_security_metrics.py` 3 项**；另含 **阶段 28：独立语义校验器 + 工具输出 Prompt Injection 防护 + 扩大评测，`test_agent_verification_security.py` 4 项**；另含 **阶段 27：任务 checkpoint 中途恢复 1 项 + 长期用户记忆 `userId` 跨会话/跨重启测试 2 项**；另含 **阶段 26：任务租约/心跳与多实例 RUNNING 安全回收 `test_persistence.py` +3 项**；另含 **阶段 24–25：`tests/api/test_agent_tool_loop_actions.py` 3 项（直接 Region Skill→regionId 复用分析工作流；取消/重试/导出/审计工具与权限门；retry API）+ `test_agent_tool_loop.py` 反思 verifier 1 项**；另含 **阶段 19–23：`tests/api/test_persistence.py` 3 项（SQLite 重启恢复/多实例/原子 claim）+ `tests/api/test_agent_tool_loop.py` 3 项（LLM 自主 tool-calling 多步循环/任务查询比较）+ `tests/spatial/test_network_accessibility.py` 4 项（真实 OSM 道路最短路径可达性/网络 MCLP）**；另含 **阶段 18 `tests/api/test_agent_chat_conversation_gate.py` 10 项**（LLM 对话入口：`你是谁`/`那你能做什么` 自然回复、历史上下文、不误入区域解析、保留草稿、流式/回退、OSM 瞬时 SSL 重试 1 项）；**阶段 17 `tests/api/test_agent_auto_count.py` 5 项 + `tests/providers/test_osm_amap_real_fallbacks.py` 3 项**；说明：阶段 19–23 已接入真实 LLM `bind_tools` 多步工具循环（`app/agent/tool_loop.py::AgentToolLoop`），LLM 可自主选择 `analysis_run_workflow` 与任务查询/比较工具并观察 ToolMessage 继续决策（金标集 7/7 PASS）；原始 GIS Skill 仍通过 `analysis_run_workflow` 内部的确定性 LangGraph/SkillRegistry 执行；后续第 1 步已扩到 12 个工具（直接 Region Skill、cancel/retry/export/audit 权限门、轻量自检反思），金标集 9/9 PASS，详见 `docs/agent-step24-25-direct-tools-actions-reflection.md` 与 `docs/agent-phase19-23-gap-closure.md`；阶段 17 真实场景“分析河南师范大学附近2km的药店”已验证：REAL、自动评估 3 家、OSM 道路 316 条、任务 COMPLETED/OPTIMAL，详见 `docs/agent-chat-phase17-auto-k-real-data.md`）、**阶段 17 `tests/api/test_agent_auto_count.py` 5 项 + `tests/providers/test_osm_amap_real_fallbacks.py` 2 项**（未指定新增数量自动评估 AUTO_ESTIMATED、分析指令自动开始、显式数量不覆盖仍确认；AMap 粗粒度 geocode→POI 文本搜索纠偏；本地 PBF 外→真实 OSM API 在线兜底）；真实场景“分析河南师范大学附近2km的药店”已验证：REAL、自动评估 3 家、OSM 道路 316 条、任务 COMPLETED/OPTIMAL，详见 `docs/agent-chat-phase17-auto-k-real-data.md`）、**`tests/api/test_agent_chat_small_talk.py` 3 项**（hello/你好友好回复、不改既有草稿、流式无错误；Enter 发送修复见 `docs/agent-chat-greeting-enter-fix.md`）、**阶段 10 `tests/api/test_agent_chat_planner.py` 4 项**（Registry 驱动 toolPlan 11 步/缺工具拒绝确认/仅现状跳过候选与 MCLP/前端计划摘要）、**阶段 8–16 `tests/agent/test_analysis_skills.py` 9 项**（白名单注册表 14 工具/自描述 HTTP、map.locate_region、data.fetch_* MOCK+缓存、spatial.normalize→environment.detect 链、coverage.euclidean（含任务图重建 CoverageResult）、candidate.generate_and_score、optimization.solve_mclp、explanation.compose、任务图经 Registry 调 map.locate_region/spatial.normalize/coverage.euclidean/environment.detect/optimization.solve_mclp/explanation.compose）、**阶段 1–2 `tests/api/test_agent_chat.py` 16 项**、**阶段 4 `tests/agent/test_audit_post_validation.py` 6 项**（解析有限重试/回退元数据、解释元数据、任务审计结果/审计接口、post_validate 解释回退模板、纯函数禁用表述/数值校验）、**阶段 5 `tests/api/test_agent_chat_stream.py` 3 项**（普通流式进度/最终完整结果、确认流复用会话/节点顺序/任务完成、前后端事件名契约同步）、**阶段 6 `tests/api/test_agent_chat_failures.py` 6 项**（澄清轮次上限、Token 预算、耗时预算、工具调用上限、非法 State 兜底、流式 agent_error 失败事件）、**阶段 7 `tests/api/test_agent_chat_turn_audit.py` 4 项**（回合审计响应/会话查询/LLM 元数据/确认轮 skipped）；及：对话图 8 节点、4 个白名单 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务；新增确认后 `task.create_analysis` → `TaskService.create_task` 异步任务完成且来源保留、`confirm:true` 无 message 按钮路径、缺参确认不建任务、无草稿确认不建任务、任务创建失败显式 error_card 不伪造成功）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
+- 后端 **313 passed, 1 skipped**（新增 **OSM 实时化：完全移除本地 PBF/`OSM_PBF_PATH` 与 168.5MB 文件，`fetch_bundle` 始终优先 Overpass 实时拉取真实道路/水系/桥隧（默认 openstreetmap.fr 镜像，OSM API 备用），步行网络诊断改为 NOT_AVAILABLE，`test_osm_amap_real_fallbacks.py` +1 项；真实新乡任务 `task_561f01e0236e471b` COMPLETED 12.9s / 39道路/4水系/2桥隧实时**；另含 **候选点合理标注：地图仅显示 MCLP 选中点、候选上限 80→24；OSM 水系缺失时用高德公园/湖泊 POI 250m 缓冲近似排除湖面/公园候选**；另含 **OSM 道路缺失显式退化：REAL 继续欧氏覆盖并标 DEGRADED，不切 MOCK；在线 OSM 超时/重试/冷却优化，`test_osm_road_degradation.py`**；另含 **当前位置/我的位置按浏览器 WGS84 定位解析为缓冲区（USER_LOCATION，region.resolve_user_location Skill），不再复用旧会话/默认深圳；`test_agent_user_location.py` 3 项**；另含 **UI 精简第二轮：移除快捷提示词/底部开始分析按钮/提示文案/前端数据模式选择器，后端移除 AUTO 优先真实与自动降级；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；另含 **第一轮 UI 精简：移除精准设置前后端 + 地图右键取消选中；`test_regions.py` 新增移除路由 404 用例**；另含 **阶段 31：`/metrics/prometheus` Prometheus 文本指标 + 最终回归、阶段 30：LLM 熔断/退避/fallback 模型路由，`test_llm_resilience.py` 3 项**；另含 **阶段 29：可选 API Key/角色/限流 + /metrics，`test_api_security_metrics.py` 3 项**；另含 **阶段 28：独立语义校验器 + 工具输出 Prompt Injection 防护 + 扩大评测，`test_agent_verification_security.py` 4 项**；另含 **阶段 27：任务 checkpoint 中途恢复 1 项 + 长期用户记忆 `userId` 跨会话/跨重启测试 2 项**；另含 **阶段 26：任务租约/心跳与多实例 RUNNING 安全回收 `test_persistence.py` +3 项**；另含 **阶段 24–25：`tests/api/test_agent_tool_loop_actions.py` 3 项（直接 Region Skill→regionId 复用分析工作流；取消/重试/导出/审计工具与权限门；retry API）+ `test_agent_tool_loop.py` 反思 verifier 1 项**；另含 **阶段 19–23：`tests/api/test_persistence.py` 3 项（SQLite 重启恢复/多实例/原子 claim）+ `tests/api/test_agent_tool_loop.py` 3 项（LLM 自主 tool-calling 多步循环/任务查询比较）+ `tests/spatial/test_network_accessibility.py` 4 项（真实 OSM 道路最短路径可达性/网络 MCLP）**；另含 **阶段 18 `tests/api/test_agent_chat_conversation_gate.py` 10 项**（LLM 对话入口：`你是谁`/`那你能做什么` 自然回复、历史上下文、不误入区域解析、保留草稿、流式/回退、OSM 瞬时 SSL 重试 1 项）；**阶段 17 `tests/api/test_agent_auto_count.py` 5 项 + `tests/providers/test_osm_amap_real_fallbacks.py` 3 项**；说明：阶段 19–23 已接入真实 LLM `bind_tools` 多步工具循环（`app/agent/tool_loop.py::AgentToolLoop`），LLM 可自主选择 `analysis_run_workflow` 与任务查询/比较工具并观察 ToolMessage 继续决策（金标集 7/7 PASS）；原始 GIS Skill 仍通过 `analysis_run_workflow` 内部的确定性 LangGraph/SkillRegistry 执行；后续第 1 步已扩到 12 个工具（直接 Region Skill、cancel/retry/export/audit 权限门、轻量自检反思），金标集 9/9 PASS，详见 `docs/agent-step24-25-direct-tools-actions-reflection.md` 与 `docs/agent-phase19-23-gap-closure.md`；阶段 17 真实场景“分析河南师范大学附近2km的药店”已验证：REAL、自动评估 3 家、OSM 道路 316 条、任务 COMPLETED/OPTIMAL，详见 `docs/agent-chat-phase17-auto-k-real-data.md`）、**阶段 17 `tests/api/test_agent_auto_count.py` 5 项 + `tests/providers/test_osm_amap_real_fallbacks.py` 2 项**（未指定新增数量自动评估 AUTO_ESTIMATED、分析指令自动开始、显式数量不覆盖仍确认；AMap 粗粒度 geocode→POI 文本搜索纠偏；本地 PBF 外→真实 OSM API 在线兜底）；真实场景“分析河南师范大学附近2km的药店”已验证：REAL、自动评估 3 家、OSM 道路 316 条、任务 COMPLETED/OPTIMAL，详见 `docs/agent-chat-phase17-auto-k-real-data.md`）、**`tests/api/test_agent_chat_small_talk.py` 3 项**（hello/你好友好回复、不改既有草稿、流式无错误；Enter 发送修复见 `docs/agent-chat-greeting-enter-fix.md`）、**阶段 10 `tests/api/test_agent_chat_planner.py` 4 项**（Registry 驱动 toolPlan 11 步/缺工具拒绝确认/仅现状跳过候选与 MCLP/前端计划摘要）、**阶段 8–16 `tests/agent/test_analysis_skills.py` 9 项**（白名单注册表 14 工具/自描述 HTTP、map.locate_region、data.fetch_* MOCK+缓存、spatial.normalize→environment.detect 链、coverage.euclidean（含任务图重建 CoverageResult）、candidate.generate_and_score、optimization.solve_mclp、explanation.compose、任务图经 Registry 调 map.locate_region/spatial.normalize/coverage.euclidean/environment.detect/optimization.solve_mclp/explanation.compose）、**阶段 1–2 `tests/api/test_agent_chat.py` 16 项**、**阶段 4 `tests/agent/test_audit_post_validation.py` 6 项**（解析有限重试/回退元数据、解释元数据、任务审计结果/审计接口、post_validate 解释回退模板、纯函数禁用表述/数值校验）、**阶段 5 `tests/api/test_agent_chat_stream.py` 3 项**（普通流式进度/最终完整结果、确认流复用会话/节点顺序/任务完成、前后端事件名契约同步）、**阶段 6 `tests/api/test_agent_chat_failures.py` 6 项**（澄清轮次上限、Token 预算、耗时预算、工具调用上限、非法 State 兜底、流式 agent_error 失败事件）、**阶段 7 `tests/api/test_agent_chat_turn_audit.py` 4 项**（回合审计响应/会话查询/LLM 元数据/确认轮 skipped）；及：对话图 8 节点、4 个白名单 Skill、白名单/前置条件/schema 校验、行政区重名澄清、地址+半径、多轮沿用草稿/“改成只分析现状”/“推荐2家、半径1000米”、绘制指代、非法参数不静默默认、不支持行业不调用 Skill/不建任务；新增确认后 `task.create_analysis` → `TaskService.create_task` 异步任务完成且来源保留、`confirm:true` 无 message 按钮路径、缺参确认不建任务、无草稿确认不建任务、任务创建失败显式 error_card 不伪造成功）；原有坐标、几何、覆盖、需求代理、MCLP 与暴力枚举对照、路网/桥梁/断路、参数优先级、状态机、取消、SSE 契约、REAL/MOCK/AUTO、图层、Agent 55 条固定请求等测试全部通过。
 - 前端：**typecheck / ESLint(0 warnings) / Node 测试 10 项（SSE 解析 5 + 前端 GCJ/WGS 坐标转换 5） / 生产构建**全部通过；Chrome E2E 通过（AMap 底图 + Agent 对话主入口：行政区/地址+半径/绘制解析并自动定位、区域确认卡/澄清卡、`开始分析` 文本确认、抽屉改参回显、来源保留、仅现状覆盖、道路懒加载、候选标记点击、刷新恢复）；内置矢量地图空 Key 兜底独立验证通过。
 - 真实数据实测快照与在线评估：[real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[agent-live-eval.json](docs/samples/agent-live-eval.json)（复跑：55 条全部调用成功；类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55=83.6%，差异逐条复核见测试报告）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)。
@@ -276,12 +276,12 @@ location /api/ {
 2. **MVP 内存状态**：单 Worker、内存 `InMemoryStore`/线程池；重启丢任务/区域/结果/事件/**对话会话草稿**；`/agent/chat` 会话草稿按 `sessionId` 仅存进程内，多实例不共享；无任务历史 `/history` 持久化、无多租户/RBAC。
 3. **网络距离覆盖未启用**：只提供欧氏距离覆盖；步行路网仅做连通性诊断供环境摘要与披露，不能宣称真实步行时间/可达性。p-median/p-center 未实现。
 4. **需求代理非人口**：均匀网格或住宅小区等 POI 密度代理，不是人口/真实需求；UI/结果/图层处处标注；不使用“真实人口覆盖率”表述。
-5. **数据不完整披露**：高德分页上限可能截断（真实实测需求锚点 100/599，DEGRADED 警告）；OSM PBF 为本地快照（桥梁/隧道标签按 way 计数，缺失不等于现实无桥）；时效性未验证；少数环境 POI 可能因分页上限缺失。
+5. **数据不完整披露**：高德分页上限可能截断（真实实测需求锚点 100/599，DEGRADED 警告）；OSM 为 Overpass 实时拉取（公共镜像可能限流/延迟；桥梁/隧道标签按 way 计数，缺失不等于现实无桥）；实时模式不提供步行路网连通性诊断；少数环境 POI 可能因分页上限缺失。
 6. **MOCK 非现实**：仅用于演示流程与可复现测试；不能用于任何现实决策。
 7. **LLM 解析歧义**：最新在线评估 46/55（83.6%）三字段精确一致（相对规则期望；较上轮 44/55 改善，A07/A19 已对齐）；剩余差异多为不支持行业句中也抽出数字/行业归类歧义；所有 LLM 值均被参数 Spec 与业务约束二次校验，且 LLM 从不生成覆盖率/距离/评分/优化解数字；解释润色仅接受证据中存在的数字。新 `regionIntent` 不在旧 55 条统计范围内，另由 `test_agent_parse.py` 与浏览器对话 E2E 验证。
 8. **澄清恢复方式**：任务级澄清仍是同一 taskId 重新入队重跑，不是 LangGraph interrupt/checkpoint 就地恢复（MVP 允许边界，已披露）。对话主入口的缺参澄清在 `/agent/chat` 阶段以 `needsClarification=true` + 对话内 `AgentClarificationCard` 完成，此时**尚未创建任务**；只有参数完整且用户确认（`confirm:true` 或“开始分析”文本）后，由 `task.create_analysis` Skill 调用 `TaskService.create_task` 创建任务。`newFacilityCount=0` 仅现状覆盖是显式合法值（`min=0`），任务完成但优化状态为 `SKIPPED_COVERAGE_ONLY`，不提供候选推荐；旧的任务级 `WAITING_CLARIFICATION` 仍由 API/旧路径及执行器节点支持。
 9. **未实现/后续**：人口栅格、建筑/用地/规划/产权数据、多行业策略（仅 PHARMACY，新增需新策略与配置）、生产级持久化/认证/多实例、前端组件级单测与移动真机 E2E、Nginx 生产反代实测。
-10. **测试依赖告警**：pytest 的 539 条 warnings 来自第三方库 DeprecationWarning；非失败。默认跳过的 1 项本地 PBF 集成测试需 `RUN_OSM_INTEGRATION=1` 单独运行（本次已单独通过并在 REAL 任务中使用）。
+10. **测试依赖告警**：pytest 的 539 条 warnings 来自第三方库 DeprecationWarning；非失败。默认跳过的 1 项实时 Overpass 集成测试需 `RUN_OSM_INTEGRATION=1` 单独运行（已做真实任务验证）。
 
 ## 9. 原始设计文档
 

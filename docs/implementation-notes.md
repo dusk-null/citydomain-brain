@@ -4,7 +4,7 @@
 
 ## 1. 版本与环境事实
 
-- 后端：Python 3.14.10 x64 / FastAPI 0.165.2 / Pydantic 2.14.4 / LangGraph 1.2.25 / LangChain 1.5.2 / OR-Tools 9.15.6755 / GeoPandas 1.2.1 / Shapely 2.2.0 / PyProj 3.8.0 / pyrosm 0.29.1（直接依赖，正式 OSM PBF Provider）。
+- 后端：Python 3.14.10 x64 / FastAPI 0.165.2 / Pydantic 2.14.4 / LangGraph 1.2.25 / LangChain 1.5.2 / OR-Tools 9.15.6755 / GeoPandas 1.2.1 / Shapely 2.2.0 / PyProj 3.8.0 / pyrosm 0.29.1（历史阶段依赖；阶段 33 起 OSM Provider 已改为全程实时 Overpass/OSM API，不再读取本地 PBF）。
 - 前端：Vue 3.5 / TypeScript 5.9 / Vite 7.3 / Pinia 3 / Vue Router 4 / Axios 1 / ECharts 6 / ESLint 9 + Prettier 3；精确版本见 `frontend/package-lock.json`。
 - 依赖锁定：`backend/requirements.txt` 维护直接依赖固定版本，`backend/requirements-lock.txt` 由 `pip freeze` 重新生成；`pip check` 无冲突。
 
@@ -53,7 +53,7 @@
 
 ### 4.3 OSM Provider 与路网诊断
 
-- 正式实现只读本地 PBF（`OSM_PBF_PATH`，默认 `backend/data/osm/guangdong-261207.osm.pbf`），不依赖公共 Overpass（阶段 0 实测不可用）。
+- 阶段 33 起 OSM Provider 实时拉取：`fetch_bundle` 始终优先 Overpass API（默认 `https://overpass.openstreetmap.fr/api/interpreter`，`OSM_OVERPASS_LIVE`），失败再用 OSM API 0.6 备用，最终空结果走显式道路缺失 degrade；**已删除本地 PBF 文件与 `OSM_PBF_PATH` 配置**。
 - 一次 `fetch_bundle` 提取：`highway` 道路、`natural=water` + `waterway` 水系、`bridge` / `tunnel` 标签要素；源坐标 WGS84；ODbL 署名写入每个数据集的 `licenseMetadata`。
 - `NETWORK_DIAGNOSTICS_ENABLED=true` 时使用 pyrosm `get_network(network_type="walking")` + `to_graph(networkx)` 做**连通性诊断**：节点/边数、连通分量数、最大分量占比、悬挂节点占比、孤立节点数；真实运行失败仅降级为 `available=false` 警告，不阻断欧氏覆盖主流程。
 - **网络距离覆盖没有启用**：能力注册表中 `network_coverage.enabled=false`，并有明确 `disabledReason`。覆盖指标始终是 `distanceType=EUCLIDEAN`；环境摘要与限制中给出“网络覆盖未启用”的显著说明。桥梁/隧道数为 OSM 带标签的 way 数，不是独立座数；缺失标签仅能说明证据不足。
@@ -151,5 +151,5 @@
 - 未实现 p-median/p-center、人口栅格、建筑/用地/规划数据、网络距离覆盖（仅诊断）、实时交通、多行业策略（仅 PHARMACY）。`applications/pharmacy/config.json` 已把药店阈值/权重/标签外置，新增行业需新增策略与配置。**仅现状覆盖（newFacilityCount=0）**：不生成候选点、不做单点评分/组合优化/What-if，结果中优化状态 `SKIPPED_COVERAGE_ONLY`、候选为空；若要推荐，须显式改为 1–12 家重新确认。行政区名称若未给上级城市且跨市重名，会对话式要求用户补充城市/完整名称，绝不猜测默认城市（“深圳市南山区”等完整表达可直接解析）。
 - 前端静态资源（含 ECharts 与地图双引擎）打包体积约 1.42 MB（gzip ~484 KB），未做路由级代码分割；真实图层 5665 条道路在 AMap 引擎以 Polyline overlay 懒加载可用（Vector 回退引擎以约 5724 条 SVG path 渲染），超大数据量后续可进一步换矢量瓦片/WebGL。
 - 高德 JS API 2.0 依赖浏览器端 Key/安全密钥/域名白名单与公网脚本/瓦片服务；本机已验证，但部署域名变化时必须同步更新白名单；离线/无 Key 时自动回退内置矢量地图（已披露的设计行为，不是失败）。
-- 真实数据受外部配额、许可与时效影响：高德 POI 分页上限可能截断，需求锚点可能不完整，OSM PBF 为本地快照；所有限制均在结果 warnings/limitations 中显式可见。
+- 真实数据受外部配额、许可与时效影响：高德 POI 分页上限可能截断，需求锚点可能不完整，OSM 为 Overpass 实时拉取（公共镜像可能限流/延迟；仅解析 way，大湖 relation 可能不完整）；所有限制均在结果 warnings/limitations 中显式可见。
 - `/docs`（FastAPI OpenAPI）可直接查看接口 schema；生产部署不启用 `--reload`，Nginx 反代 SSE 必须 `proxy_buffering off`、`proxy_read_timeout` 足够长。

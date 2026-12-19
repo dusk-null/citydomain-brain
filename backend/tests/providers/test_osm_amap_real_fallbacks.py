@@ -72,7 +72,7 @@ def test_osm_online_fallback_parses_real_osm_xml_roads_waterways_bridges_and_cac
         return _Resp()
 
     monkeypatch.setattr(requests, "get", fake_get)
-    settings = make_settings(osm_pbf_path="nonexistent-test.pbf", osm_online_fallback_enabled=True, osm_online_timeout_seconds=12.0)
+    settings = make_settings(osm_online_fallback_enabled=True, osm_online_timeout_seconds=12.0)
     provider = OsmProvider(settings)
     bbox = (113.89, 35.29, 113.92, 35.32)
     bundle = provider._fetch_online_bundle(bbox)  # noqa: SLF001
@@ -127,7 +127,7 @@ def test_osm_online_fallback_retries_transient_ssl_failure(monkeypatch):
 
     monkeypatch.setattr(requests, "get", flaky_get)
     monkeypatch.setattr("app.providers.osm.client.time.sleep", lambda _: None)
-    settings = make_settings(osm_pbf_path="nonexistent-test.pbf", osm_online_fallback_enabled=True, osm_online_max_attempts=3)
+    settings = make_settings(osm_online_fallback_enabled=True, osm_online_max_attempts=3)
     provider = OsmProvider(settings)
     bundle = provider._fetch_online_bundle((113.89, 35.29, 113.92, 35.32))  # noqa: SLF001
     assert bundle["roads"].feature_count == 1
@@ -161,7 +161,7 @@ def test_overpass_realtime_fallback_parses_roads_waterways_bridges_and_caches(mo
         return _Resp()
 
     monkeypatch.setattr(requests, "post", fake_post)
-    settings = make_settings(osm_pbf_path="nonexistent-test.pbf", osm_online_fallback_enabled=True, osm_overpass_timeout_seconds=20.0)
+    settings = make_settings(osm_online_fallback_enabled=True, osm_overpass_timeout_seconds=20.0)
     provider = OsmProvider(settings)
     bbox = (113.89, 35.29, 113.92, 35.32)
     bundle = provider._fetch_overpass_bundle(bbox)  # noqa: SLF001

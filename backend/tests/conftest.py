@@ -27,7 +27,6 @@ def make_settings(**overrides: Any) -> Settings:
         "amap_max_retries": 0,
         "data_mode": "MOCK",
         "osm_enabled": True,
-        "osm_pbf_path": "nonexistent-test.pbf",
         "osm_online_fallback_enabled": False,
         "network_diagnostics_enabled": False,
         "task_max_workers": 1,

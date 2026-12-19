@@ -399,7 +399,7 @@ def test_cancel_running_task_is_cooperative_and_terminal_state_is_kept(client, m
 
 # --------------------------------------------------------------------- data modes
 def test_real_failure_never_silently_falls_back_to_mock():
-    settings = make_settings(data_mode="MOCK", amap_web_service_key="", osm_pbf_path="missing.pbf")
+    settings = make_settings(data_mode="MOCK", amap_web_service_key="")
     with make_client(settings) as c:
         rid = draw_region(c)
         tid = create_task(c, rid, data_mode="REAL")
