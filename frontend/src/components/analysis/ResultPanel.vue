@@ -127,7 +127,10 @@ async function retry() {
               <div><span>桥梁 / 隧道标签</span><b>{{ result.environment.bridgeCount }} / {{ result.environment.tunnelCount }} 个 way</b></div>
             </div>
             <div class="info-box">
-              <b>网络距离覆盖未启用。</b>{{ result.environment.networkCoverageNote }}
+              <b>覆盖主口径是欧氏距离缓冲区。</b>{{ result.environment.networkCoverageNote }}
+              <template v-if="result.metrics.networkAccessibility?.available">
+                真实 OSM 路网最短路径可达性仅作为辅助指标单独披露，不等于真实步行时间，也不替换主优化解。
+              </template>
             </div>
           </section>
 

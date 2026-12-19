@@ -11,8 +11,8 @@ const demand = computed(() => props.result.metrics.demandProxy)
 const optimization = computed(() => props.result.optimization)
 const isCoverageOnly = computed(
   () =>
-    props.result.optimization?.status === 'SKIPPED_COVERAGE_ONLY' ||
-    props.result.optimization?.selectionMethod === 'NONE_COVERAGE_ONLY' ||
+    optimization.value?.status === 'SKIPPED_COVERAGE_ONLY' ||
+    optimization.value?.selectionMethod === 'NONE_COVERAGE_ONLY' ||
     props.result.parameters.newFacilityCount?.effectiveValue === 0,
 )
 const selectedCount = computed(() => props.result.selectedCandidateIds?.length ?? 0)
@@ -26,28 +26,7 @@ const improvementPoints = computed(() => {
   if (afterRatio.value === null) return null
   return (afterRatio.value - demand.value.baselineCoverageRatio) * 100
 })
-const modeBanner = computed(() => {
-  const fallback = props.result.dataMode.fallback
-  if (fallback?.fallbackApplied) {
-    return {
-      kind: 'amber',
-      title: '数据模式已降级为 MOCK（已全链路披露）',
-      text: `请求模式，真实数据获取失败：${fallback.reason}。当前生效数据模式 MOCK，所有空间数据为模拟生成，仅用于演示。`,
-    }
-  }
-  if (props.result.dataMode.effectiveDataMode === 'MOCK') {
-    return {
-      kind: 'orange',
-      title: '模拟数据 MOCK · 仅供功能演示',
-      text: '本次空间数据由程序生成，不代表任何真实药店、道路、水系、住宅或人口分布，不得用于现实决策。',
-    }
-  }
-  return {
-    kind: 'green',
-    title: '真实数据 REAL',
-    text: `请求与生效数据模式均为 REAL；真实数据获取失败时任务会明确失败，不会静默改用模拟数据。`,
-  }
-})
+const isMock = computed(() => props.result.dataMode.effectiveDataMode === 'MOCK')
 const scoreLabel = computed(() =>
   isCoverageOnly.value ? '仅分析现状，未启用选址优化' : optimization.value.hasSolution ? '选中候选点' : '未得到可行解',
 )
@@ -55,51 +34,51 @@ const scoreLabel = computed(() =>
 
 <template>
   <div class="metric-summary">
-    <div class="mode-banner" :class="`mode-${modeBanner.kind}`">
-      <div class="mode-title">{{ modeBanner.title }}</div>
-      <div class="mode-text">{{ modeBanner.text }}</div>
+    <div class="mode-banner" :class="isMock ? 'mode-mock' : 'mode-real'">
+      <span class="mode-stamp">{{ isMock ? 'MOCK / 模拟数据' : 'REAL / 真实数据' }}</span>
+      <span class="mode-text">
+        {{ isMock
+          ? '本次空间数据由程序生成，不代表真实药店、道路、水系、住宅或人口分布，仅用于功能演示。'
+          : '请求与生效模式均为 REAL；真实数据获取失败会明确失败，不静默切换模拟数据。' }}
+      </span>
     </div>
 
-    <div class="metric-grid">
-      <div class="metric-card">
-        <div class="metric-label">现状面积覆盖率</div>
-        <div class="metric-value">{{ formatPercent(coverage.areaCoverageRatio) }}</div>
-        <div class="metric-sub">
-          覆盖 {{ formatAreaSquareMeters(coverage.coveredAreaSquareMeters) }} / 区域 {{ formatAreaSquareMeters(coverage.regionAreaSquareMeters) }}
-        </div>
+    <div class="summary-ledger">
+      <div class="ledger-row">
+        <div class="ledger-label">现状面积覆盖率 <small>欧氏缓冲区</small></div>
+        <div class="ledger-value">{{ formatPercent(coverage.areaCoverageRatio) }}</div>
+        <div class="ledger-note">覆盖 {{ formatAreaSquareMeters(coverage.coveredAreaSquareMeters) }} / 区域 {{ formatAreaSquareMeters(coverage.regionAreaSquareMeters) }}</div>
       </div>
-      <div class="metric-card metric-orange">
-        <div class="metric-label">未覆盖薄弱面积</div>
-        <div class="metric-value">{{ formatAreaSquareMeters(coverage.uncoveredAreaSquareMeters) }}</div>
-        <div class="metric-sub">服务半径 {{ formatNumber(coverage.thresholdMeters, 0) }} m · 欧氏距离</div>
+      <div class="ledger-row">
+        <div class="ledger-label">未覆盖薄弱面积</div>
+        <div class="ledger-value">{{ formatAreaSquareMeters(coverage.uncoveredAreaSquareMeters) }}</div>
+        <div class="ledger-note">服务半径 {{ formatNumber(coverage.thresholdMeters, 0) }} m · 欧氏距离，不是步行可达范围</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-label">现有药店 POI</div>
-        <div class="metric-value">{{ coverage.facilityCount }} <small>家</small></div>
-        <div class="metric-sub">{{ result.dataMode.effectiveDataMode === 'MOCK' ? '模拟点位' : '高德 POI，已过滤到区域' }}</div>
+      <div class="ledger-row">
+        <div class="ledger-label">现有药店 POI</div>
+        <div class="ledger-value">{{ coverage.facilityCount }} <small>家</small></div>
+        <div class="ledger-note">{{ isMock ? '模拟点位' : '高德 POI，已转换坐标并过滤到区域' }}</div>
       </div>
-      <div class="metric-card metric-purple">
-        <div class="metric-label">需求代理基线覆盖率</div>
-        <div class="metric-value">{{ formatPercent(demand.baselineCoverageRatio) }}</div>
-        <div class="metric-sub">代理估计，非真实人口口径</div>
+      <div class="ledger-row">
+        <div class="ledger-label">需求代理基线覆盖率</div>
+        <div class="ledger-value">{{ formatPercent(demand.baselineCoverageRatio) }}</div>
+        <div class="ledger-note">代理估计，非真实人口口径</div>
       </div>
-      <div class="metric-card" :class="isCoverageOnly ? 'metric-blue' : optimization.hasSolution ? 'metric-green' : 'metric-red'">
-        <div class="metric-label">{{ isCoverageOnly ? '选址优化' : 'MCLP 组合优化推荐' }}</div>
+      <div class="ledger-row" :class="isCoverageOnly ? '' : optimization.hasSolution ? 'row-accent' : 'row-warn'">
+        <div class="ledger-label">{{ isCoverageOnly ? '选址优化' : 'MCLP 组合优化推荐' }}</div>
         <template v-if="isCoverageOnly">
-          <div class="metric-value"><small>未启用</small></div>
-          <div class="metric-sub">仅分析现状（newFacilityCount=0），未生成候选点、未运行组合优化</div>
+          <div class="ledger-value"><small>未启用</small></div>
+          <div class="ledger-note">仅分析现状（newFacilityCount=0），未生成候选点、未运行组合优化</div>
         </template>
         <template v-else>
-          <div class="metric-value">
-            {{ selectedCount }} <small>/ {{ k }} 家</small>
-          </div>
-          <div class="metric-sub">{{ scoreLabel }} · 状态 {{ optimization.status }}</div>
+          <div class="ledger-value">{{ selectedCount }} <small>/ {{ k }} 家</small></div>
+          <div class="ledger-note">{{ scoreLabel }} · 求解状态 {{ optimization.status }}</div>
         </template>
       </div>
-      <div class="metric-card metric-green">
-        <div class="metric-label">新增后需求代理覆盖率（模型）</div>
-        <div class="metric-value">{{ afterRatio === null ? '—' : formatPercent(afterRatio) }}</div>
-        <div class="metric-sub">
+      <div class="ledger-row">
+        <div class="ledger-label">新增后需求代理覆盖率（模型）</div>
+        <div class="ledger-value">{{ afterRatio === null ? '—' : formatPercent(afterRatio) }}</div>
+        <div class="ledger-note">
           <template v-if="isCoverageOnly">仅分析现状，未生成新增设施情景</template>
           <template v-else-if="improvementPoints !== null">较基线 {{ improvementPoints >= 0 ? '+' : '' }}{{ improvementPoints.toFixed(1) }} 个百分点（假设情景）</template>
           <template v-else>组合优化未得到可行解，不能推算提升</template>
@@ -108,7 +87,8 @@ const scoreLabel = computed(() =>
     </div>
 
     <div class="caliber-line">
-      <b>指标口径：</b>面积覆盖率 = 覆盖区面积 ÷ 分析区域面积（{{ coverage.denominator }}）。{{ coverage.method }}。
+      <b>指标口径</b>
+      面积覆盖率 = 覆盖区面积 ÷ 分析区域面积（{{ coverage.denominator }}）。{{ coverage.method }}。
       需求代理覆盖率使用{{ demand.basisLabel }}；两类覆盖率分母不同，不得混用。
     </div>
 
@@ -126,145 +106,28 @@ const scoreLabel = computed(() =>
 </template>
 
 <style scoped>
-.metric-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.mode-banner {
-  border-radius: 10px;
-  padding: 9px 11px;
-  border: 1px solid transparent;
-}
-.mode-title {
-  font-size: 12px;
-  font-weight: 700;
-}
-.mode-text {
-  margin-top: 2px;
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-.mode-orange {
-  background: #fff7ed;
-  border-color: #fdba74;
-  color: #9a3412;
-}
-.mode-amber {
-  background: #fffbeb;
-  border-color: #fcd34d;
-  color: #92400e;
-}
-.mode-green {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
-  color: #166534;
-}
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-.metric-card {
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 9px 10px;
-  background: #fbfdff;
-  border-left: 3px solid #93c5fd;
-  min-width: 0;
-}
-.metric-orange {
-  border-left-color: #fb923c;
-  background: #fffbf7;
-}
-.metric-purple {
-  border-left-color: #a78bfa;
-  background: #fbfaff;
-}
-.metric-blue {
-  border-left-color: #60a5fa;
-  background: #f8fbff;
-}
-.metric-green {
-  border-left-color: #34d399;
-  background: #f7fefb;
-}
-.metric-red {
-  border-left-color: #f87171;
-  background: #fff9f9;
-}
-.metric-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: #64748b;
-  line-height: 1.4;
-}
-.metric-value {
-  font-size: 21px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #0f172a;
-  line-height: 1.28;
-  margin-top: 2px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.metric-value small {
-  font-size: 11px;
-  font-weight: 600;
-  color: #64748b;
-  letter-spacing: 0;
-}
-.metric-sub {
-  font-size: 10.5px;
-  color: #64748b;
-  line-height: 1.45;
-  margin-top: 2px;
-  word-break: break-word;
-}
-.caliber-line {
-  font-size: 11px;
-  line-height: 1.6;
-  color: #475569;
-  background: #f8fafc;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 7px 9px;
-}
-.param-strip {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.param-item {
-  flex: 1 1 120px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 7px 9px;
-  background: #ffffff;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.param-name {
-  font-size: 10.5px;
-  color: var(--muted);
-  font-weight: 600;
-}
-.param-value {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text);
-  line-height: 1.3;
-}
-.param-unit {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--muted);
-}
-.source-chip {
-  align-self: flex-start;
-  margin-top: 1px;
-}
+.metric-summary { display: flex; flex-direction: column; gap: 12px; }
+.mode-banner { display: flex; align-items: flex-start; gap: 9px; padding: 8px 9px; border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--panel-soft); }
+.mode-banner.mode-mock { border-left-color: var(--orange); background: var(--orange-soft); }
+.mode-stamp { flex: none; font-family: var(--font-mono); font-size: 8.5px; font-weight: 600; letter-spacing: 0.05em; padding-top: 1px; color: var(--accent); }
+.mode-mock .mode-stamp { color: var(--orange); }
+.mode-text { font-size: 10px; line-height: 1.55; color: var(--text-2); }
+.summary-ledger { border-top: 1px solid var(--border); }
+.ledger-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; padding: 9px 1px 8px; border-bottom: 1px solid var(--border); }
+.ledger-label { font-size: 11px; font-weight: 600; color: var(--text-2); }
+.ledger-label small { font-size: 9px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.ledger-value { grid-column: 2; grid-row: 1; font-size: 21px; font-weight: 650; letter-spacing: -0.025em; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.1; }
+.ledger-value small { font-size: 10px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.ledger-note { grid-column: 1 / -1; font-size: 10px; line-height: 1.5; color: var(--muted); padding-right: 2px; }
+.row-accent .ledger-value { color: var(--primary); }
+.row-warn .ledger-value { color: var(--warning); }
+.caliber-line { font-size: 10px; line-height: 1.65; color: var(--text-2); background: var(--panel-soft); border: 1px solid var(--border); padding: 7px 8px; }
+.caliber-line b { display: block; margin-bottom: 2px; font-size: 9px; letter-spacing: 0.06em; color: var(--muted); }
+.param-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.param-item { padding: 7px 7px 8px 1px; display: flex; flex-direction: column; gap: 1px; min-width: 0; border-right: 1px solid var(--border); }
+.param-item:nth-child(2n) { border-right: 0; padding-left: 9px; }
+.param-name { font-size: 9px; color: var(--muted); letter-spacing: 0.02em; }
+.param-value { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.3; font-variant-numeric: tabular-nums; }
+.param-unit { font-size: 10px; font-weight: 400; color: var(--muted); }
+.source-chip { align-self: flex-start; margin-top: 2px; }
 </style>

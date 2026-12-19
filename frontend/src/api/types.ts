@@ -490,6 +490,15 @@ export interface AnalysisResult {
     demandProxy: DemandProxyMetrics
     optimization: McplpSummary & { selectionMethod?: string; selectedCandidateIds?: string[] }
     whatIf: WhatIfScenario[]
+    /** 真实 OSM 路网最短路径辅助指标（不替换欧氏主覆盖口径） */
+    networkAccessibility?: {
+      available?: boolean
+      status?: string
+      method?: string
+      thresholdMeters?: number
+      note?: string
+      [key: string]: unknown
+    }
   }
   environment: EnvironmentSummary
   dataMode: {

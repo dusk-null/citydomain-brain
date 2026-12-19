@@ -1,30 +1,30 @@
 :root {
-  --bg: #eef2f7;
-  --panel: #ffffff;
-  --panel-soft: #f8fafc;
-  --panel-tint: #f1f5f9;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --text-2: #334155;
-  --muted: #64748b;
-  --primary: #2563eb;
-  --primary-600: #1d4ed8;
-  --primary-soft: #eff6ff;
-  --accent: #059669;
-  --accent-soft: #ecfdf5;
-  --warning: #d97706;
-  --warning-soft: #fffbeb;
-  --danger: #dc2626;
-  --danger-soft: #fef2f2;
-  --orange: #ea580c;
-  --orange-soft: #fff7ed;
-  --purple: #7c3aed;
-  --purple-soft: #f5f3ff;
-  --radius: 12px;
-  --radius-sm: 8px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -22px rgba(15, 23, 42, 0.35);
+  --bg: #f1efe9;
+  --panel: #fbfaf6;
+  --panel-soft: #f6f4ee;
+  --panel-tint: #ebe7dd;
+  --border: #dcd7ca;
+  --border-strong: #c4beaf;
+  --text: #202522;
+  --text-2: #414a44;
+  --muted: #747a72;
+  --primary: #1e5a54;
+  --primary-600: #154741;
+  --primary-soft: #e6efec;
+  --accent: #2d766a;
+  --accent-soft: #e4efeb;
+  --warning: #9a6420;
+  --warning-soft: #f8f0df;
+  --danger: #9d463d;
+  --danger-soft: #f7e9e6;
+  --orange: #a35c2c;
+  --orange-soft: #f7ede3;
+  --purple: #615b80;
+  --purple-soft: #efedf3;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --shadow-sm: 0 1px 0 rgba(32, 37, 34, 0.04);
+  --shadow: 0 1px 2px rgba(32, 37, 34, 0.06);
   --font-mono: 'Cascadia Mono', 'JetBrains Mono', Consolas, 'SFMono-Regular', monospace;
 }
 
@@ -499,3 +499,85 @@ ol {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ==========================================================================
+   V3.1 Phase 6 — Spatial Intelligence Workstation visual system
+   Warm paper / graphite / restrained teal. Map is the primary workspace.
+   ========================================================================== */
+body { background: var(--bg); color: var(--text); }
+body .card { border-radius: 3px; box-shadow: none; }
+body .btn { border-radius: 3px; height: 32px; box-shadow: none; font-weight: 550; }
+body .btn-primary { background: var(--primary); border-color: var(--primary); box-shadow: none; }
+body .btn-primary:hover:not(:disabled) { background: var(--primary-600); border-color: var(--primary-600); }
+body .btn-ghost:hover:not(:disabled) { background: var(--panel-tint); }
+body .input, body .select, body .textarea { border-radius: 2px; background: var(--panel); border-color: var(--border-strong); }
+body .input:focus, body .select:focus, body .textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent); }
+body .badge { border-radius: 2px; font-weight: 550; letter-spacing: 0.01em; }
+body .info-box, body .warn-box, body .error-box, body .soft-note { border-radius: 2px; }
+body .link-btn { color: var(--primary); }
+
+body .composer-card { background: var(--panel); border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 10px 1px 2px; }
+body .composer-card .prompt-textarea { background: var(--panel-soft); border-color: var(--border); min-height: 66px; font-size: 11.5px; line-height: 1.65; }
+body .composer-card .send-btn { background: var(--primary); border-color: var(--primary); color: #fbfaf6; height: 30px; padding: 0 13px; font-weight: 550; letter-spacing: 0.04em; }
+body .composer-card .prompt-row { justify-content: flex-end; }
+body .task-progress { background: var(--panel); border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 10px 1px 9px; margin: 0; max-height: 36%; }
+body .task-progress .tp-events-wrap { border-color: var(--border); }
+body .indeterminate { background: var(--panel-tint); height: 2px; }
+body .indeterminate i { background: var(--primary); }
+
+body .layer-control { border-radius: 2px; background: rgba(251, 250, 246, 0.97); backdrop-filter: none; border-color: var(--border-strong); box-shadow: 0 1px 3px rgba(32, 37, 34, 0.1); width: 226px; }
+body .layer-control .lc-head { background: var(--panel-soft); padding: 8px 9px; }
+body .layer-control .lc-title { font-size: 10.5px; font-weight: 650; letter-spacing: 0.04em; color: var(--text); }
+body .layer-control .lc-name { font-size: 10.5px; color: var(--text-2); }
+body .layer-control .lc-row { border-radius: 2px; padding: 4px 4px; }
+body .layer-control .lc-row:hover { background: var(--panel-tint); }
+body .layer-control .lc-mock-note, body .layer-control .lc-candidate-note, body .layer-control .lc-error { border-radius: 2px; }
+
+body .result-panel { background: var(--panel); }
+body .result-panel .rp-head { background: var(--panel); padding: 14px 15px 11px; border-bottom-color: var(--border); }
+body .result-panel .rp-title { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
+body .result-panel .rp-sub { color: var(--muted); font-family: var(--font-mono); font-size: 9.5px; }
+body .result-panel .rp-param-badge { background: var(--panel-tint); border-radius: 2px; color: var(--text-2); }
+body .result-panel .rp-tabs { background: var(--panel); padding: 0 14px; border-bottom: 1px solid var(--border); }
+body .result-panel .rp-tabs .tab { font-size: 10.5px; border-radius: 0; padding: 10px 3px 9px; border-bottom: 2px solid transparent; color: var(--muted); }
+body .result-panel .rp-tabs .tab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 650; }
+body .result-panel .rp-body { padding: 13px 14px 22px; gap: 12px; }
+body .result-panel .rp-card.card { border-radius: 0; border: 0; border-top: 1px solid var(--border); box-shadow: none; padding: 11px 0 0; background: transparent; margin: 0; }
+body .result-panel .rp-card-head { margin-bottom: 6px; }
+body .result-panel .section-title { font-size: 10px; font-weight: 650; letter-spacing: 0.05em; color: var(--text); }
+body .result-panel .section-title .step { background: transparent; color: var(--primary); border: 1px solid var(--border-strong); border-radius: 2px; width: auto; min-width: 18px; height: 16px; padding: 0 4px; font-size: 8px; font-family: var(--font-mono); }
+body .result-panel .narration { font-size: 11.5px; line-height: 1.75; color: var(--text-2); }
+body .result-panel .field-hint { color: var(--muted); font-size: 9.5px; line-height: 1.6; }
+body .result-panel .env-grid > div { border-radius: 2px; background: var(--panel-soft); border-color: var(--border); }
+body .result-panel .env-grid > div span { font-size: 9px; color: var(--muted); }
+body .result-panel .env-grid > div b { font-size: 12px; font-weight: 600; color: var(--text); }
+body .result-panel .rp-empty { padding: 36px 22px; }
+body .result-panel .rp-empty-art { color: var(--muted); filter: saturate(0.35); }
+body .result-panel .rp-empty h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
+body .result-panel .state-card { border-radius: 0; border: 0; border-top: 1px solid var(--border); background: transparent; }
+body .result-panel .sel-banner, body .result-panel .candidate-detail, body .result-panel .candidate-row { border-radius: 2px; }
+body .result-panel .candidate-row.picked { border-left-color: var(--primary); }
+body .result-panel .data-table { font-size: 10px; }
+body .result-panel .data-table th { background: var(--panel-soft); color: var(--muted); font-weight: 600; letter-spacing: 0.03em; }
+body .result-panel .data-table td { border-bottom-color: var(--border); }
+
+body .data-quality, body .quality { gap: 12px; }
+body .quality .dq-card.card { border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 11px 0 0; background: transparent; }
+body .quality .dq-disclosure { font-size: 11px; line-height: 1.7; }
+body .quality .dataset-item { border-radius: 0; border-color: var(--border); background: var(--panel-soft); }
+body .quality .checks .check-row { border-bottom-color: var(--border); }
+
+@media (max-width: 1100px) {
+  .workspace-grid .left-pane, .workspace-grid .right-pane { padding-top: 0; }
+}
+/* Root overrides need one more ancestor class to beat scoped component styles */
+body .left-pane .composer-card { background: var(--panel); border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 10px 1px 2px; }
+body .left-pane .task-progress { background: var(--panel); border-radius: 0; border: 0; border-top: 1px solid var(--border); padding: 10px 1px 9px; }
+body .center-pane .layer-control { border-radius: 2px; background: rgba(251, 250, 246, 0.97); backdrop-filter: none; border-color: var(--border-strong); box-shadow: 0 1px 3px rgba(32, 37, 34, 0.1); }
+body .right-pane .result-panel { background: var(--panel); }
+body .right-pane .result-panel .rp-head { background: var(--panel); }
+body .right-pane .result-panel .rp-tabs { background: var(--panel); }
+body .right-pane .result-panel .rp-empty { padding: 36px 22px; }
+body .left-pane .composer-card .prompt-textarea { background: var(--panel-soft); border-color: var(--border); border-radius: 2px; }
+body .left-pane .composer-card .send-btn { background: var(--primary); border-color: var(--primary); color: #fbfaf6; border-radius: 2px; }
+body .center-pane .layer-control .lc-mock-note, body .center-pane .layer-control .lc-candidate-note { border-radius: 2px; }

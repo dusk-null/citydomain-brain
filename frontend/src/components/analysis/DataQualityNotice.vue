@@ -56,6 +56,7 @@ const CHECK_BADGE: Record<string, string> = {
   DEGRADED: 'badge-amber',
   MOCK: 'badge-orange',
   NOT_ENABLED: 'badge-gray',
+  AVAILABLE_AUXILIARY: 'badge-blue',
   NOT_AVAILABLE: 'badge-amber',
   UNKNOWN: 'badge-gray',
 }
@@ -213,7 +214,10 @@ function auditTokens(entry: TaskAuditEntry): string {
       </div>
       <p v-if="result.environment.networkSummary" class="dq-disclosure"><b>路网诊断：</b>{{ result.environment.networkSummary }}</p>
       <div class="info-box">
-        <b>网络覆盖未启用：</b>{{ result.environment.networkCoverageNote }}
+        <b>覆盖主口径：</b>欧氏距离缓冲区；{{ result.environment.networkCoverageNote }}
+        <template v-if="result.metrics.networkAccessibility?.available">
+          真实 OSM 路网最短路径可达性仅作为辅助指标披露（阈值与最短路径距离），不代表真实步行时间，也不替换主优化解。
+        </template>
         <div class="small" style="margin-top: 3px">{{ result.environment.bridgeEvidenceNote }}</div>
       </div>
     </section>
