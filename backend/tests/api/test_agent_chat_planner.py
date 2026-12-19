@@ -20,7 +20,7 @@ def test_confirm_capability_plan_lists_registry_tool_plan_for_full_analysis(clie
     sid = "planner_full"
     first = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米")
     assert first["canConfirm"] is True and first["capabilityPlan"] == {}
-    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     plan = confirmed["capabilityPlan"]
     assert plan["selected"] == ["task.create_analysis"]
     assert confirmed["plannedSkills"] == ["task.create_analysis"]
@@ -70,6 +70,7 @@ def test_confirm_tool_plan_marks_candidate_and_mclp_skipped_for_coverage_only(cl
         sessionId=sid,
         confirm=True,
         dataMode="MOCK",
+        confirmationToken=first["confirmationToken"],
         context={
             "regionId": region_id,
             "parameters": {
@@ -96,7 +97,7 @@ def test_confirm_is_blocked_when_planned_registry_tool_missing(client, monkeypat
     sid = "planner_missing_tool"
     first = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米")
     assert first["canConfirm"] is True
-    blocked = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK")
+    blocked = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     assert blocked["taskCreated"] is None and blocked["plannedSkills"] == []
     plan = blocked["capabilityPlan"]
     assert plan["selected"] == [] and plan["allRegisteredPreconditionsSatisfied"] is False

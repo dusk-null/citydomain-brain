@@ -203,25 +203,19 @@ class AgentChatService:
         confirmation_grant: dict[str, Any] | None = None
         confirmation_error: tuple[str, str] | None = None
         if requested_confirmation:
-            pending = previous.get("pendingConfirmation")
-            if not previous_draft or not isinstance(pending, dict) or not pending.get("token") or not previous_draft.get("regionId"):
-                confirmation_error = (
-                    "CONFIRMATION_REQUIRED",
-                    "当前会话没有待确认的分析草稿，无法创建任务；请先提交需求并核对区域/参数预览，再点击「开始分析」。",
-                )
-            elif float(pending.get("expiresAt") or 0.0) <= time.time():
-                confirmation_error = ("CONFIRMATION_EXPIRED", "确认已过期，请重新提交需求生成新的确认卡后再确认。")
-            elif req.confirmation_token and req.confirmation_token != pending.get("token"):
-                confirmation_error = ("CONFIRMATION_INVALID", "确认凭据与服务端待确认草稿不匹配，请刷新确认卡后重试。")
-            elif str(pending.get("regionId") or "") != str(base_region_id or ""):
-                confirmation_error = ("CONFIRMATION_STALE", "待确认草稿的区域已变化，请重新生成确认卡后再确认。")
-            else:
+            consumed = self.sessions.consume_pending_confirmation(
+                session_id,
+                token=req.confirmation_token,
+                region_id=base_region_id,
+            )
+            if consumed.ok and consumed.grant is not None:
                 confirmation_requested = True
-                confirmation_grant = {
-                    "token": str(pending.get("token")),
-                    "regionId": str(base_region_id),
-                    "confirmedAt": utc_now_iso(),
-                }
+                confirmation_grant = consumed.grant
+            else:
+                confirmation_error = (
+                    consumed.code or "CONFIRMATION_REQUIRED",
+                    consumed.message or "确认失败，请重新提交需求生成新的确认卡后再确认。",
+                )
         if confirmation_error is not None:
             code, message = confirmation_error
             return {

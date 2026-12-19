@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import copy
+import time
+from dataclasses import dataclass
 from typing import Any
 
 from app.application.ports import AgentSessionStorePort
 from app.domain.events import utc_now_iso
+
+
+@dataclass(frozen=True)
+class ConfirmationConsumption:
+    ok: bool
+    code: str | None = None
+    message: str | None = None
+    grant: dict[str, Any] | None = None
 
 
 class AgentSessionService:
@@ -95,5 +105,80 @@ class AgentSessionService:
     def get_agent_memory(self, memory_key: str) -> dict[str, Any]:
         return self.session_store.get_agent_memory(memory_key)
 
+    def consume_pending_confirmation(
+        self,
+        session_id: str,
+        *,
+        token: str | None,
+        region_id: str | None,
+    ) -> ConfirmationConsumption:
+        """原子校验并消费一次性 confirmationToken。
 
-__all__ = ["AgentSessionService"]
+        整个校验/删除在 session_store.mutate_agent_session 的锁/事务中执行：
+        - InMemoryStore：RLock 内读改写；
+        - SqliteStore：BEGIN IMMEDIATE 事务内读改写。
+        多个并发确认中最多一个可以看到并删除 pending；校验失败（缺 token/错 token/过期/区域过期）
+        不修改 pending，用户仍可用正确 token 重试。成功时立即清空 pending，旧 token 永不复用。
+        """
+        now = time.time()
+        result = ConfirmationConsumption(
+            ok=False,
+            code="CONFIRMATION_REQUIRED",
+            message="当前会话没有待确认的分析草稿，无法创建任务；请先提交需求并核对区域/参数预览，再点击「开始分析」。",
+        )
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal result
+            pending = session.get("pendingConfirmation")
+            draft = session.get("draft") if isinstance(session.get("draft"), dict) else {}
+            if not draft or not isinstance(pending, dict) or not pending.get("token") or not draft.get("regionId"):
+                result = ConfirmationConsumption(ok=False, code="CONFIRMATION_REQUIRED", message=result.message)
+                return
+            try:
+                expires_at = float(pending.get("expiresAt") or 0.0)
+            except (TypeError, ValueError):
+                expires_at = 0.0
+            if expires_at <= now:
+                result = ConfirmationConsumption(
+                    ok=False,
+                    code="CONFIRMATION_EXPIRED",
+                    message="确认已过期，请重新提交需求生成新的确认卡后再确认。",
+                )
+                return
+            if not isinstance(token, str) or not token.strip():
+                result = ConfirmationConsumption(
+                    ok=False,
+                    code="CONFIRMATION_REQUIRED",
+                    message="缺少服务端签发的确认凭据（confirmationToken），请刷新确认卡后重试。",
+                )
+                return
+            if token != pending.get("token"):
+                result = ConfirmationConsumption(
+                    ok=False,
+                    code="CONFIRMATION_INVALID",
+                    message="确认凭据与服务端待确认草稿不匹配，请刷新确认卡后重试。",
+                )
+                return
+            if str(pending.get("regionId") or "") != str(region_id or ""):
+                result = ConfirmationConsumption(
+                    ok=False,
+                    code="CONFIRMATION_STALE",
+                    message="待确认草稿的区域已变化，请重新生成确认卡后再确认。",
+                )
+                return
+            # 一次性消费：在事务锁内立即移除 pending，随后才把 grant 交给会话工作流。
+            session["pendingConfirmation"] = None
+            result = ConfirmationConsumption(
+                ok=True,
+                grant={
+                    "token": str(token),
+                    "regionId": str(region_id or ""),
+                    "confirmedAt": utc_now_iso(),
+                },
+            )
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return result
+
+
+__all__ = ["AgentSessionService", "ConfirmationConsumption"]

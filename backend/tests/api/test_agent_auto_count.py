@@ -58,7 +58,7 @@ def test_explicit_count_is_not_overridden_by_auto_and_requires_confirmation(clie
     assert data["parameters"]["newFacilityCount"]["source"] == "LLM_PARSED"
     assert data["taskCreated"] is None and data["canConfirm"] is True
     assert data["needsClarification"] is False
-    confirmed = _chat(client, sessionId="auto_explicit_count", confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId="auto_explicit_count", confirm=True, dataMode="MOCK", confirmationToken=data["confirmationToken"])
     task = confirmed["taskCreated"]
     assert task is not None and wait_task(client, task["taskId"], timeout=30)["status"] == "COMPLETED"
 
@@ -72,7 +72,7 @@ def test_auto_count_without_analysis_intent_does_not_auto_start(client):
     assert data["needsClarification"] is False and data["canConfirm"] is True
     assert data["taskCreated"] is None and data["plannedSkills"] == []
     # 用户点击开始分析 / 说“开始分析”时，AUTO_ESTIMATED 值随确认保留进任务
-    confirmed = _chat(client, sessionId="auto_no_intent", confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId="auto_no_intent", confirm=True, dataMode="MOCK", confirmationToken=data["confirmationToken"])
     task = confirmed["taskCreated"]
     assert task is not None
     final = wait_task(client, task["taskId"], timeout=30)

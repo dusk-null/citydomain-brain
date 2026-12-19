@@ -92,7 +92,7 @@ def test_llm_identity_reply_preserves_existing_draft_and_can_still_confirm(clien
     meta = _chat(client, sessionId=sid, message="你是谁")
     assert meta["parseSource"] == "LLM_CHAT" and meta["draft"] is None and meta["taskCreated"] is None
     # 闲聊没有覆盖草稿：仍可确认创建任务
-    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     assert confirmed["taskCreated"] is not None and confirmed["taskCreated"]["taskId"].startswith("task_")
 
 

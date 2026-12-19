@@ -385,7 +385,7 @@ def test_chat_confirm_creates_task_and_runs_existing_deterministic_pipeline(clie
     region_id = first["regionResolved"]["regionId"]
     assert len(container.store._tasks) == 0  # noqa: SLF001 - 未确认绝不建任务
 
-    confirmed = _chat(client, sessionId="chat_confirm", message="开始分析", dataMode="MOCK")
+    confirmed = _chat(client, sessionId="chat_confirm", message="开始分析", dataMode="MOCK", confirmationToken=first["confirmationToken"])
     assert confirmed["parseSource"] == "CONFIRMATION"
     assert confirmed["canConfirm"] is False
     task = confirmed["taskCreated"]
@@ -428,6 +428,7 @@ def test_chat_confirm_button_flag_without_message_carries_explicit_context_overr
         sessionId="chat_confirm_flag",
         confirm=True,  # 点击按钮：不需要 message；不能重新调用 LLM 解析“开始分析”
         dataMode="MOCK",
+        confirmationToken=first["confirmationToken"],
         context={
             "regionId": first["regionResolved"]["regionId"],
             "parameters": {
@@ -492,7 +493,7 @@ def test_chat_task_creation_failure_is_reported_not_faked(client, monkeypatch):
         raise AppError("AGENT_EXECUTION_FAILED", "模拟任务创建失败：执行器不可用", status_code=500)
 
     monkeypatch.setattr(container.task_service, "create_task", boom)
-    failed = _chat(client, sessionId="chat_task_fail", message="开始分析", dataMode="MOCK")
+    failed = _chat(client, sessionId="chat_task_fail", message="开始分析", dataMode="MOCK", confirmationToken=first["confirmationToken"])
     assert failed["taskCreated"] is None
     assert failed["canConfirm"] is False
     assert "创建分析任务失败" in failed["reply"] and "模拟任务创建失败" in failed["reply"]

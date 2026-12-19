@@ -38,7 +38,7 @@ def test_sqlite_persists_sessions_tasks_results_audit_and_multi_instance_shared_
         audit2 = c2.get(f"/api/v1/agent/sessions/{sid}/audit").json()["data"]
         assert audit2["count"] == 1 and audit2["turns"][0]["parseSource"]
         # 用第二个实例确认：读取 c1 写入的 region/draft，在自己的执行器创建并完成任务
-        confirmed = _chat(c2, sessionId=sid, confirm=True, dataMode="MOCK")
+        confirmed = _chat(c2, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
         task_id = confirmed["taskCreated"]["taskId"]
         final = wait_task(c1, task_id, timeout=30)
         assert final["status"] == "COMPLETED", final.get("error")
@@ -59,7 +59,7 @@ def test_sqlite_persists_sessions_tasks_results_audit_and_multi_instance_shared_
         session = c3.get(f"/api/v1/agent/sessions/{sid}/audit").json()["data"]
         assert session["turnCount"] >= 2 and session["lastTaskId"] == task_id
         # 一次性确认凭据不会随重启复用：旧确认被拒绝，但会话草稿仍持久化，可重新生成确认卡
-        stale_confirm = _chat(c3, sessionId=sid, confirm=True, dataMode="MOCK")
+        stale_confirm = _chat(c3, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
         assert stale_confirm["taskCreated"] is None
         assert any(event["type"] == "error_card" and event["data"]["code"] == "CONFIRMATION_REQUIRED" for event in stale_confirm["uiEvents"])
         reparsed = _chat(c3, sessionId=sid, message="分析当前区域药店覆盖，推荐 2 家，服务半径 800 米", currentRegionId=region_id, dataMode="MOCK")

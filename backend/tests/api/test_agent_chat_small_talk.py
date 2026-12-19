@@ -40,7 +40,7 @@ def test_greeting_preserves_existing_session_draft_and_does_not_create_task(clie
     hello = _chat(client, sessionId=sid, message="hello!")
     assert hello["parseSource"] == "SMALL_TALK" and hello["taskCreated"] is None and hello["draft"] is None
     # 寒暄没有修改草稿：仍可直接确认并创建任务（真正调用 back-end 校验）
-    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     task = confirmed["taskCreated"]
     assert task is not None and task["taskId"].startswith("task_")
     assert wait_task(client, task["taskId"])["status"] == "COMPLETED"

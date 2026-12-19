@@ -78,7 +78,7 @@ def test_turn_audit_confirmation_marks_llm_skipped_and_records_task(client):
     sid = "turn_audit_confirm"
     first = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米")
     assert first["canConfirm"] is True
-    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK")
+    confirmed = _chat(client, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     task = confirmed["taskCreated"]
     assert task is not None
     audit = confirmed["turnAudit"]

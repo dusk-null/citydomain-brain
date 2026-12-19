@@ -82,7 +82,15 @@ def test_chat_stream_confirm_reuses_session_draft_and_emits_task_result(client):
     )
     assert first[-1][1]["canConfirm"] is True
 
-    events = _read_stream(client, {"sessionId": "stream_confirm", "confirm": True, "dataMode": "MOCK"})
+    events = _read_stream(
+        client,
+        {
+            "sessionId": "stream_confirm",
+            "confirm": True,
+            "dataMode": "MOCK",
+            "confirmationToken": first[-1][1]["confirmationToken"],
+        },
+    )
     names = [name for name, _ in events]
     assert names[-1] == "agent_result" and "agent_error" not in names
     nodes = [data["node"] for name, data in events if name == "agent_progress"]

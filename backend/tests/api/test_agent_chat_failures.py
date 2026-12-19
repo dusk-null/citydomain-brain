@@ -116,7 +116,7 @@ def test_tool_call_limit_blocks_task_creation(client, monkeypatch):
     first = _chat(client, sessionId="fail_tool_limit", message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米")
     assert first["canConfirm"] is True
     monkeypatch.setattr(container.settings, "agent_max_tool_calls", 0)
-    blocked = _chat(client, sessionId="fail_tool_limit", confirm=True, dataMode="MOCK")
+    blocked = _chat(client, sessionId="fail_tool_limit", confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
     assert blocked["taskCreated"] is None
     assert "TOOL_CALL_LIMIT_EXCEEDED" in _error_codes(blocked)
     assert not any(call.get("name") == "task.create_analysis" for call in blocked["skillCalls"])
