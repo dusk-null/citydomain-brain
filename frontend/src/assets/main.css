@@ -581,3 +581,53 @@ body .right-pane .result-panel .rp-empty { padding: 36px 22px; }
 body .left-pane .composer-card .prompt-textarea { background: var(--panel-soft); border-color: var(--border); border-radius: 2px; }
 body .left-pane .composer-card .send-btn { background: var(--primary); border-color: var(--primary); color: #fbfaf6; border-radius: 2px; }
 body .center-pane .layer-control .lc-mock-note, body .center-pane .layer-control .lc-candidate-note { border-radius: 2px; }
+/* Phase 7: unify remaining scoped chat/results components with the workstation tokens */
+body .badge-blue { background: var(--primary-soft); color: var(--primary-600); border-color: #a9c4bd; }
+body .badge-green { background: var(--accent-soft); color: #246357; border-color: #a9c5bc; }
+body .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: #c9c3d6; }
+body .badge-orange, body .badge-amber { background: var(--warning-soft); color: var(--warning); border-color: #d2ba8f; }
+body .badge-red { background: var(--danger-soft); color: var(--danger); border-color: #d6b3ac; }
+body .badge-gray { background: var(--panel-tint); color: var(--text-2); border-color: var(--border); }
+
+body .workspace-wrap .region-confirm-card { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: 2px; box-shadow: none; padding: 10px 10px 9px; margin: 2px 0 4px; }
+body .workspace-wrap .region-confirm-card .rc-head { margin-bottom: 4px; }
+body .workspace-wrap .region-confirm-card .rc-name { font-size: 14px; font-weight: 650; color: var(--text); }
+body .workspace-wrap .region-confirm-card .rc-meta { background: var(--panel-soft); border-radius: 2px; border-color: var(--border); }
+body .workspace-wrap .region-confirm-card .rc-meta dt { color: var(--muted); }
+body .workspace-wrap .region-confirm-card .rc-note { font-size: 10px; color: var(--muted); line-height: 1.55; }
+body .workspace-wrap .region-confirm-card .rc-actions { margin-top: 7px; }
+body .workspace-wrap .task-card { background: var(--panel-soft); border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: 2px; box-shadow: none; padding: 9px 10px; margin: 2px 0 4px; }
+body .workspace-wrap .task-card .tc-title { color: var(--primary-600); font-size: 10px; letter-spacing: .04em; }
+body .workspace-wrap .task-card .mono { color: var(--text); }
+body .workspace-wrap .task-card .task-status, body .workspace-wrap .task-card .badge { box-shadow: none; }
+body .workspace-wrap .task-progress { background: var(--panel); }
+body .workspace-wrap .task-progress .tp-head { padding-bottom: 1px; }
+body .workspace-wrap .task-progress .tp-meta { color: var(--muted); font-size: 9.5px; }
+body .workspace-wrap .task-progress .tp-events-wrap { background: var(--panel-soft); border: 1px solid var(--border); border-radius: 2px; }
+body .workspace-wrap .task-progress .tp-events { background: transparent; }
+body .workspace-wrap .task-progress .evt-label { font-size: 10px; }
+body .workspace-wrap .task-progress .tp-done { color: var(--primary); }
+
+body .workspace-wrap .whatif { display: flex; flex-direction: column; gap: 6px; }
+body .workspace-wrap .whatif-baseline { background: var(--panel-soft); border: 1px solid var(--border); border-radius: 2px; }
+body .workspace-wrap .whatif-scenario { background: var(--panel); border: 1px solid var(--border); border-radius: 2px; box-shadow: none; }
+body .workspace-wrap .whatif-scenario.current { background: var(--primary-soft); border-color: #9ebdb5; border-left: 3px solid var(--primary); }
+body .workspace-wrap .whatif-scenario.current .fac-count { color: var(--primary-600); }
+body .workspace-wrap .whatif-note { color: var(--muted); font-size: 9.5px; }
+body .workspace-wrap .chart-wrap { background: var(--panel); border: 1px solid var(--border); border-radius: 2px; box-shadow: none; }
+body .workspace-wrap .chart-empty { color: var(--muted); background: var(--panel-soft); }
+body .workspace-wrap .candidate-detail { background: transparent; border: 1px solid var(--border); border-radius: 2px; box-shadow: none; padding: 11px 10px; margin: 0 0 4px; }
+body .workspace-wrap .candidate-detail.placeholder { background: var(--panel-soft); color: var(--muted); }
+body .workspace-wrap .candidate-detail .cd-title { color: var(--primary-600); font-size: 17px; }
+body .workspace-wrap .candidate-detail .cd-coord { color: var(--muted); font-size: 9px; }
+body .workspace-wrap .candidate-detail .cd-score { color: var(--primary); }
+body .workspace-wrap .candidate-detail .cd-grid { background: var(--panel-soft); border: 1px solid var(--border); border-radius: 2px; }
+body .workspace-wrap .candidate-detail .cd-kv { border-color: var(--border); }
+body .workspace-wrap .candidate-detail .cd-hint { font-size: 9.5px; color: var(--muted); }
+body .workspace-wrap .candidate-detail .data-table th { background: var(--panel-soft); }
+body .workspace-wrap .candidate-detail .data-table td { border-color: var(--border); }
+body .workspace-wrap .data-quality .dq-card, body .workspace-wrap .quality .dq-card { background: transparent; }
+
+@media (max-width: 1100px) {
+  .workspace-wrap .map-search-anchor { width: min(230px, calc(100% - 16px)); }
+}

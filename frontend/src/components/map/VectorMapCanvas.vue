@@ -452,6 +452,10 @@ function onSvgPointerDown(event: PointerEvent): void {
   cursorLngLat.value = screenToLngLat(p.x, p.y)
   hoverTooltip.value = null
   if (mapStore.drawMode === 'browse') {
+    // 点选候选点/药店时不启动地图拖拽，否则 setPointerCapture 会把 click 改派给 SVG，
+    // 导致地图 marker 无法联动右侧详情（列表点击仍正常）。
+    const target = event.target as Element | null
+    if (target?.closest?.('.pt-candidate, .pt-facility')) return
     panning.value = true
     panStart = p
     panCenter = { x: center.x, y: center.y }
@@ -733,7 +737,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-<div ref="rootRef" class="map-root" :data-geolocated="userLocated ? 'true' : 'false'" :class="[`draw-${mapStore.drawMode}`, { panning }]" @contextmenu.prevent="onMapContextMenu">
+<div ref="rootRef" class="map-root" :data-geolocated="userLocated ? 'true' : 'false'" :data-rendered-layers="renderLayers.map((item) => item.layer.layerId).join(',')" :class="[`draw-${mapStore.drawMode}`, { panning }]" @contextmenu.prevent="onMapContextMenu">
     <svg
       ref="svgRef"
       class="map-svg"

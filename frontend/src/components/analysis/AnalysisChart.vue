@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import * as echarts from 'echarts'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import * as echarts from 'echarts/core'
+import type { ECharts } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useTaskStore } from '@/stores/task'
@@ -7,8 +11,9 @@ import { useTaskStore } from '@/stores/task'
 const props = defineProps<{ kind: 'candidates' | 'whatif' }>()
 const taskStore = useTaskStore()
 const elRef = ref<HTMLDivElement | null>(null)
-let chart: echarts.ECharts | null = null
+let chart: ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
+echarts.use([BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
 const hasData = computed(() => {
   if (props.kind === 'candidates') return (taskStore.candidates?.items?.length ?? 0) > 0
