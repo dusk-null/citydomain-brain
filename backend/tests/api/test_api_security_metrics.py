@@ -12,6 +12,9 @@ def test_metrics_public_when_auth_disabled_and_health_reports_security(client):
     assert metrics["service"] == "citydomain-brain" and metrics["requestCount"] >= 1
     assert "statusCounts" in metrics and "topPaths" in metrics and "taskCount" not in metrics
     assert "tasks" in metrics["store"] and "events" in metrics["store"]
+    prom = client.get("/metrics/prometheus")
+    assert prom.status_code == 200 and prom.headers["content-type"].startswith("text/plain")
+    assert "citydomain_requests_total" in prom.text and "citydomain_auth_failures_total" in prom.text and "# TYPE citydomain_uptime_seconds gauge" in prom.text
 
 
 def test_optional_api_auth_roles_read_write_admin():
@@ -42,6 +45,10 @@ def test_optional_api_auth_roles_read_write_admin():
         assert metrics_forbidden.status_code == 403 and metrics_forbidden.json()["details"]["requiredRole"] == "admin"
         metrics_ok = c.get("/metrics", headers={"Authorization": "Bearer admin-test-token"})
         assert metrics_ok.status_code == 200
+        prom_forbidden = c.get("/metrics/prometheus", headers={"Authorization": "Bearer write-test-token"})
+        assert prom_forbidden.status_code == 403 and prom_forbidden.json()["details"]["requiredRole"] == "admin"
+        prom_ok = c.get("/metrics/prometheus", headers={"Authorization": "Bearer admin-test-token"})
+        assert prom_ok.status_code == 200 and "citydomain_requests_by_status_total" in prom_ok.text
         data = metrics_ok.json()["data"]
         assert data["requestCount"] >= 4 and data["authFailures"] >= 1
         # admin token 同时拥有 write 权限

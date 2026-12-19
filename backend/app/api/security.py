@@ -135,7 +135,7 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _required_role(method: str, path: str) -> str:
-        if path == "/metrics":
+        if path == "/metrics" or path.startswith("/metrics/"):
             return "admin"
         if method in ("GET", "HEAD"):
             return "read"
@@ -195,3 +195,43 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
 
 
 __all__ = ["ApiSecurityMiddleware", "MetricsRegistry", "SlidingWindowRateLimiter"]
+
+
+def render_prometheus(snapshot: dict[str, Any]) -> str:
+    """将 /metrics 快照渲染为 Prometheus text exposition v0.0.4（轻量、无第三方依赖）。"""
+    lines: list[str] = []
+
+    def add(name: str, value: float | int, labels: dict[str, str] | None = None, *, help_text: str = "", mtype: str = "gauge") -> None:
+        if help_text:
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} {mtype}")
+        label_text = ""
+        if labels:
+            encoded = []
+            for key, raw in labels.items():
+                val = str(raw).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+                encoded.append(f'{key}="{val}"')
+            label_text = "{" + ",".join(encoded) + "}"
+        lines.append(f"{name}{label_text} {value}")
+
+    add("citydomain_uptime_seconds", snapshot.get("uptimeSeconds", 0), help_text="Process uptime in seconds")
+    add("citydomain_requests_total", snapshot.get("requestCount", 0), help_text="Total HTTP requests handled", mtype="counter")
+    for status, count in (snapshot.get("statusCounts") or {}).items():
+        add("citydomain_requests_by_status_total", count, {"status": status}, help_text="HTTP responses by status code", mtype="counter")
+    for method, count in (snapshot.get("methodCounts") or {}).items():
+        add("citydomain_requests_by_method_total", count, {"method": method}, help_text="HTTP responses by method", mtype="counter")
+    for item in snapshot.get("topPaths") or []:
+        add("citydomain_requests_by_path_total", item.get("count", 0), {"path": item.get("path", "")}, help_text="Top HTTP request paths", mtype="counter")
+    add("citydomain_auth_failures_total", snapshot.get("authFailures", 0), help_text="Rejected API authentication attempts", mtype="counter")
+    add("citydomain_rate_limited_total", snapshot.get("rateLimited", 0), help_text="Rate-limited requests", mtype="counter")
+    add("citydomain_duration_ms_total", snapshot.get("durationMsTotal", 0), help_text="Accumulated request duration in ms", mtype="counter")
+    for component, guard in (snapshot.get("llmCircuit") or {}).items():
+        if not isinstance(guard, dict):
+            continue
+        for model, state in (guard.get("models") or {}).items():
+            labels = {"component": str(component), "model": str(model)}
+            add("citydomain_llm_failures_total", state.get("failureCount", 0), labels, help_text="LLM call failures", mtype="counter")
+            add("citydomain_llm_success_total", state.get("successCount", 0), labels, help_text="LLM call successes", mtype="counter")
+            add("citydomain_llm_fallback_used_total", state.get("fallbackUsed", 0), labels, help_text="LLM fallback model uses", mtype="counter")
+            add("citydomain_llm_circuit_open", 1 if state.get("state") == "open" else 0, labels, help_text="1 if LLM circuit is open")
+    return "\n".join(lines) + "\n"

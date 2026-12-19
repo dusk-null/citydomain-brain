@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> Agent 升级收尾（阶段 31，见 [agent-step31-prometheus-final-regression.md](agent-step31-prometheus-final-regression.md)）：`GET /metrics/prometheus` Prometheus text exposition（`/metrics` 及子路径在启用 auth 时 admin 角色；LLM failure/success/fallback/circuit_open 指标）；更新安全/指标测试断言；后端 **308 passed,1 skipped,2088 warnings**；真实 LLM 金标 **11/11 PASS，30.94s**；最新服务 E2E：`e2e-hello`/`e2e-mock` ALL GOOD；`e2e-henan-auto` 此次公共 OSM API 3 次 ConnectTimeout 显式 FAILED（task_387ef7dc136c4a15，未回退 MOCK；外部网络问题，此前成功 REAL 记录 task_a1f8a8da33264959 仍在 SQLite）。三步路线收尾；后续仅剩 OAuth/多租户、分布式限流/队列、CI/容器部署、跨厂商 verifier 等生产化增强。
+>
 > Agent 升级第 3 步续（阶段 30，见 [agent-step30-llm-resilience.md](agent-step30-llm-resilience.md)）：`LLMGuard` 每组件/每模型熔断（closed/open/half-open；阈值3/冷却30s）；`run_with_llm_fallback` 同 provider 可选 `DEEPSEEK_FALLBACK_MODEL`、每模型2次重试+指数退避；接入 ConversationalGate 与 AgentToolLoop，audit fallbackUsed/actual model；`/metrics` 增 `llmCircuit.chatGate/agentLoop` snapshot；新增3项韧性测试；后端 **308 passed,1 skipped,2088 warnings**；真实 LLM 金标 **11/11 PASS，32.11s**。未接入 RequestParser/Explanation/Verifier；未跨厂商路由/告警/CI/部署。
 >
 > Agent 升级第 3 步续（阶段 29，见 [agent-step29-api-security-metrics.md](agent-step29-api-security-metrics.md)）：可选 API Key/RBAC（`API_AUTH_ENABLED`，read/write/admin 静态 token；Bearer/X-API-Key；`/health` security 字段；前端 `VITE_API_TOKEN`）；进程内滑动窗口限流（默认600/min，429 Retry-After）；`MetricsRegistry` + `GET /metrics`（请求/状态/路径/耗时/鉴权失败/限流 + store/recovery 计数；启用 auth 时 admin）；新增 `test_api_security_metrics.py` 3 项；后端 **305 passed,1 skipped,2088 warnings**；前端 checks/build 通过（JS 1,454.61 kB/gzip 495.41 KB）；真实 LLM 金标 11/11 PASS，32.03s。注意认证默认关闭，生产需显式启用；限流/指标为进程内，未做分布式/告警/LLM熔断。

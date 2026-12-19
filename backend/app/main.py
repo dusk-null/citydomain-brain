@@ -12,9 +12,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 
 from app import __version__
-from app.api.security import ApiSecurityMiddleware, MetricsRegistry
+from app.api.security import ApiSecurityMiddleware, MetricsRegistry, render_prometheus
 from app.api.v1.router import router as v1_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
@@ -96,9 +97,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             "requestId": getattr(request.state, "request_id", ""),
         }
 
-    @app.get("/metrics", tags=["meta"])
-    def metrics_endpoint(request: Request) -> dict:
-        """阶段 29/30：基础指标 + LLM 熔断状态 + 存储计数；启用 auth 时需 admin。"""
+    def _metrics_snapshot() -> dict:
         llm_circuit: dict[str, dict | None] = {}
         for name, component in (
             ("chatGate", getattr(container.agent_chat, "chat_gate", None)),
@@ -106,7 +105,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         ):
             guard = getattr(component, "llm_guard", None)
             llm_circuit[name] = guard.snapshot() if guard is not None else None
-        snapshot = metrics.snapshot(
+        return metrics.snapshot(
             {
                 "service": "citydomain-brain",
                 "version": __version__,
@@ -115,7 +114,17 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 "llmCircuit": llm_circuit,
             }
         )
+
+    @app.get("/metrics", tags=["meta"])
+    def metrics_endpoint(request: Request) -> dict:
+        """阶段 29/30：基础指标 + LLM 熔断状态 + 存储计数；启用 auth 时需 admin。"""
+        snapshot = _metrics_snapshot()
         return {"success": True, "data": snapshot, "requestId": getattr(request.state, "request_id", "")}
+
+    @app.get("/metrics/prometheus", tags=["meta"])
+    def metrics_prometheus_endpoint(request: Request) -> PlainTextResponse:
+        """阶段 31：Prometheus text exposition v0.0.4（需要 admin 角色，启用 auth 时）。"""
+        return PlainTextResponse(render_prometheus(_metrics_snapshot()), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     return app
 

@@ -5,9 +5,9 @@
     {
       "id": "meta_identity",
       "passed": true,
-      "elapsedMs": 1384.1,
+      "elapsedMs": 1321.8,
       "parseSource": "LLM_CHAT",
-      "replyPreview": "我是“城域智脑 CityDomain Brain”，一个面向药店选址与覆盖分析的 AI 工作台助手。可以帮你分析区域、查看药店覆盖情况、做选址推荐，或调整分析条件。你想先看哪个区域？",
+      "replyPreview": "我是“城域智脑 CityDomain Brain”，一个面向药店选址与覆盖分析的 AI 工作台助手。我可以帮你分析区域、查看药店覆盖情况、做选址推荐，或按你的需求调整分析条件。你想先看哪个区域？",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": null,
@@ -39,16 +39,16 @@
         {
           "name": "replyIncludesAny",
           "passed": true,
-          "detail": "我是“城域智脑 CityDomain Brain”，一个面向药店选址与覆盖分析的 AI 工作台助手。可以帮你分析区域、查看药店覆盖情况、做选址推荐，或调整分析条件。你想先看哪个区域？"
+          "detail": "我是“城域智脑 CityDomain Brain”，一个面向药店选址与覆盖分析的 AI 工作台助手。我可以帮你分析区域、查看药店覆盖情况、做选址推荐，或按你的需求调整分析条件。你想先看哪个区域？"
         }
       ]
     },
     {
       "id": "meta_capabilities",
       "passed": true,
-      "elapsedMs": 456.6,
+      "elapsedMs": 621.8,
       "parseSource": "LLM_CHAT",
-      "replyPreview": "我可以帮你做药店选址与覆盖分析：查看某个区域的药店分布和覆盖情况，评估服务半径内的需求，给出新增药店的位置建议，也能按你的条件调整分析（比如服务半径、新增数量）。你想先看哪个区域？",
+      "replyPreview": "我可以帮你做药店选址与覆盖分析：查看某个区域的药店分布和覆盖情况，评估服务半径内的需求，给出新增药店的位置建议，也能按你的条件调整分析（比如服务半径、新增数量、筛选条件）。你想先看哪个区域？",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": null,
@@ -80,17 +80,17 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "我可以帮你做药店选址与覆盖分析：查看某个区域的药店分布和覆盖情况，评估服务半径内的需求，给出新增药店的位置建议，也能按你的条件调整分析（比如服务半径、新增数量）。你想先看哪个区域？"
+          "detail": "我可以帮你做药店选址与覆盖分析：查看某个区域的药店分布和覆盖情况，评估服务半径内的需求，给出新增药店的位置建议，也能按你的条件调整分析（比如服务半径、新增数量、筛选条件）。你想先看哪个区域？"
         }
       ]
     },
     {
       "id": "analysis_current_auto",
       "passed": true,
-      "elapsedMs": 2863.2,
+      "elapsedMs": 2722.0,
       "parseSource": "LLM",
-      "replyPreview": "已按确认的区域与参数创建分析任务：task_f8f06adf00754cd5（数据模式 MOCK，状态 QUEUED）。任务正在后台执行，阶段进度由任务 SSE 推送；结果就绪后右侧面板会自动加载。",
-      "taskCreated": "task_f8f06adf00754cd5",
+      "replyPreview": "已按确认的区域与参数创建分析任务：task_3940fa9d156942c2（数据模式 MOCK，状态 QUEUED）。任务正在后台执行，阶段进度由任务 SSE 推送；结果就绪后右侧面板会自动加载。",
+      "taskCreated": "task_3940fa9d156942c2",
       "taskStatus": "COMPLETED",
       "toolCalls": 1,
       "tools": [
@@ -113,7 +113,7 @@
         {
           "name": "taskCreated",
           "passed": true,
-          "detail": "task_f8f06adf00754cd5"
+          "detail": "task_3940fa9d156942c2"
         },
         {
           "name": "taskCompleted",
@@ -147,7 +147,7 @@
     {
       "id": "analysis_current_explicit",
       "passed": true,
-      "elapsedMs": 1460.2,
+      "elapsedMs": 1390.7,
       "parseSource": "LLM",
       "replyPreview": "已锁定你绘制的区域：Polygon，面积约 6.85 km²，顶点 5 个（源坐标 WGS84 → 内部 WGS84）。已在地图上定位该区域。参数：推荐新增药店 2 家（LLM 解析·待确认）；服务半径 800 米（LLM 解析·待确认）。回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。",
       "taskCreated": null,
@@ -202,9 +202,9 @@
     {
       "id": "task_status_query",
       "passed": true,
-      "elapsedMs": 3046.5,
+      "elapsedMs": 2757.7,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "最近有 2 个任务，均为 COMPLETED（同一区域 region_aaa7668d06a0，约 6.85 km²，MOCK 模拟数据）：\n\n**task_01d3c27fd05a409f**（“分析当前区域药店覆盖，推荐 2 家，半径 800 米”，参数为用户显式指定）\n- 药店 7 家；800 米欧氏面积覆盖率 **75.2%**（覆盖 5.15 km²，未覆盖 1.70 km²）\n- 需求代理覆盖基线 80.8%\n- 优化状态 **OPTIMAL**：选出 cand_024、cand_053，需求代理覆盖率 80.8% → **100.0%**（新增权重 14.34）\n\n**task_",
+      "replyPreview": "最近有 2 个任务，均为 **COMPLETED**，区域相同（region_4ed33bc4340e，约 6.85 km²，用户绘制区域），数据模式均为 **MOCK 模拟数据**（仅演示用，不代表真实地理事实）。\n\n**task_91c977b379344b75**（“推荐 2 家，半径 800 米”，参数为用户显式指定）\n- 面积覆盖率：**75.2%**（覆盖 5.15 km²，未覆盖 1.70 km²），7 家既有药店，800 m 欧氏缓冲\n- 需求代理覆盖基线：**80.8%**\n- 优化状态：**OPTIMAL**（已证明最优），选出 cand_024、cand_053，需求代理",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 3,
@@ -254,7 +254,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "最近有 2 个任务，均为 COMPLETED（同一区域 region_aaa7668d06a0，约 6.85 km²，MOCK 模拟数据）：\n\n**task_01d3c27fd05a409f**（“分析当前区域药店覆盖，推荐 2 家，半径 800 米”，参数为用户显式指定）\n- 药店 7 家；800 米欧氏面积覆盖率 "
+          "detail": "最近有 2 个任务，均为 **COMPLETED**，区域相同（region_4ed33bc4340e，约 6.85 km²，用户绘制区域），数据模式均为 **MOCK 模拟数据**（仅演示用，不代表真实地理事实）。\n\n**task_91c977b379344b75**（“推荐 2 家，半径 800 米”，参数为用户显"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -266,9 +266,9 @@
     {
       "id": "task_compare_whatif",
       "passed": true,
-      "elapsedMs": 2392.3,
+      "elapsedMs": 2211.8,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "最近任务 task_f28ac92c09c8489d（推荐 2 家、半径 800 米，MOCK 模拟数据）的 What-if 方案对比：\n\n| 新增数量 | 实际选中 | 覆盖提升 | 覆盖率（前→后） |\n|---|---|---|---|\n| 1 家 | 1（cand_024） | +11.71% | 80.81% → 92.52% |\n| 2 家 | 2（cand_024、cand_053） | +19.19% | 80.81% → 100% |\n| 3 家 | 2（同上） | +19.19% | 80.81% → 100% |\n\n要点：新增 1 家已能提升约 11.7 个百分点；新增 ",
+      "replyPreview": "任务 task_df4313bcf35740e6（推荐 2 家、半径 800 米）的 What-if 方案对比结果如下（基线覆盖率 80.81%）：\n\n| 新增数量 | 覆盖率 | 覆盖提升 | 选中点位 |\n|---|---|---|---|\n| 1 家 | 92.52% | +11.71% | cand_024 |\n| 2 家 | 100% | +19.19% | cand_024、cand_053 |\n| 3 家 | 100% | +19.19% | cand_024、cand_053（仅选出 2 个） |\n\n要点：新增 1 家即可提升约 11.7 个百分点；新增 2 家时覆盖率已达 1",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 2,
@@ -316,7 +316,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "最近任务 task_f28ac92c09c8489d（推荐 2 家、半径 800 米，MOCK 模拟数据）的 What-if 方案对比：\n\n| 新增数量 | 实际选中 | 覆盖提升 | 覆盖率（前→后） |\n|---|---|---|---|\n| 1 家 | 1（cand_024） | +11.71% | 80.81%"
+          "detail": "任务 task_df4313bcf35740e6（推荐 2 家、半径 800 米）的 What-if 方案对比结果如下（基线覆盖率 80.81%）：\n\n| 新增数量 | 覆盖率 | 覆盖提升 | 选中点位 |\n|---|---|---|---|\n| 1 家 | 92.52% | +11.71% | cand_024 |"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -328,9 +328,9 @@
     {
       "id": "task_compare_two",
       "passed": true,
-      "elapsedMs": 4773.5,
+      "elapsedMs": 2386.5,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "对比结果：两个任务完全一致，没有高低之分。\n\n| 指标 | task_1c5b70b4bcc647da | task_8188b41d12a04713 |\n|---|---|---|\n| 区域面积 | 6.8451 km² | 6.8451 km² |\n| 新增数量 / 服务半径 | 2 家 / 800 m | 2 家 / 800 m |\n| 面积覆盖率 | 75.20% | 75.20% |\n| 路网覆盖（现状→优化后） | 13.96% → 16.56% | 13.96% → 16.56% |\n| 优化状态 | OPTIMAL | OPTIMAL |\n| 选中候选 | cand_024、c",
+      "replyPreview": "对比结果：两个任务**完全一致，没有高低之分**。\n\n| 指标 | task_c6b3e28a8e6e4303 | task_9dd362518fb64663 |\n|---|---|---|\n| 面积覆盖率 | 75.20% | 75.20% |\n| 区域面积 | 6.845 km² | 6.845 km² |\n| 新增数量 / 服务半径 | 2 家 / 800 m | 2 家 / 800 m |\n| 现状药店数 | 7 | 7 |\n| 路网覆盖（现状→方案） | 13.96% → 16.56% | 13.96% → 16.56% |\n| 优化状态 | OPTIMAL | OPTIMAL |\n",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 2,
@@ -378,7 +378,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "对比结果：两个任务完全一致，没有高低之分。\n\n| 指标 | task_1c5b70b4bcc647da | task_8188b41d12a04713 |\n|---|---|---|\n| 区域面积 | 6.8451 km² | 6.8451 km² |\n| 新增数量 / 服务半径 | 2 家 / 800 m | 2 家"
+          "detail": "对比结果：两个任务**完全一致，没有高低之分**。\n\n| 指标 | task_c6b3e28a8e6e4303 | task_9dd362518fb64663 |\n|---|---|---|\n| 面积覆盖率 | 75.20% | 75.20% |\n| 区域面积 | 6.845 km² | 6.845 km² |\n| 新"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -390,9 +390,9 @@
     {
       "id": "task_export_report",
       "passed": true,
-      "elapsedMs": 1991.5,
+      "elapsedMs": 2930.9,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "已导出最近一个已完成任务的 Markdown 报告：\n\n- **任务 ID**：task_38cbf2c5bf7a4a7b（COMPLETED，药店选址与覆盖分析）\n- **文件路径**：`D:\\project\\citydomain-brain\\backend\\data\\exports\\task_38cbf2c5bf7a4a7b.md`\n- **大小**：3941 字节\n\n报告要点：区域约 6.85 km²，识别 7 家药店，800 米服务半径下面积覆盖率 75.2%；MCLP 优化状态 OPTIMAL，推荐 2 个候选点 cand_024、cand_053，需求代理覆盖率由 80.8% 提升",
+      "replyPreview": "已导出最近一个已完成任务的 Markdown 报告：\n\n- **任务**：task_09fbcbb94132405f（COMPLETED，药店选址与覆盖分析，区域 region_4ed33bc4340e）\n- **文件**：`D:\\project\\citydomain-brain\\backend\\data\\exports\\task_09fbcbb94132405f.md`（3941 字节）\n- **要点**：7 家药店，800 米半径面积覆盖率 75.2%；MCLP 状态 OPTIMAL，推荐 cand_024、cand_053，需求代理覆盖率 80.8% → 100.0%\n- **注意**：",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 2,
@@ -440,7 +440,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "已导出最近一个已完成任务的 Markdown 报告：\n\n- **任务 ID**：task_38cbf2c5bf7a4a7b（COMPLETED，药店选址与覆盖分析）\n- **文件路径**：`D:\\project\\citydomain-brain\\backend\\data\\exports\\task_38cbf2c5bf7"
+          "detail": "已导出最近一个已完成任务的 Markdown 报告：\n\n- **任务**：task_09fbcbb94132405f（COMPLETED，药店选址与覆盖分析，区域 region_4ed33bc4340e）\n- **文件**：`D:\\project\\citydomain-brain\\backend\\data\\export"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -452,9 +452,9 @@
     {
       "id": "task_audit_summary",
       "passed": true,
-      "elapsedMs": 2294.6,
+      "elapsedMs": 2597.6,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "最近已完成任务 **task_3fb672233fd34a7f**（COMPLETED，MOCK 数据模式）的审计摘要：\n\n**技能调用（9 次，全部 SUCCESS）**\n- map.locate_region（区域定位）\n- spatial.normalize（空间数据规范化）\n- environment.detect（环境要素识别）\n- coverage.euclidean（欧氏覆盖分析）\n- optimization.solve_mclp ×4（优化求解，含 run_optimization 3 次 + run_optimization_network 1 次）\n- explanati",
+      "replyPreview": "最近已完成任务 **task_092170d598c44eb1**（COMPLETED，MOCK 数据模式）的审计摘要：\n\n**技能调用（9 次，全部 SUCCESS）**\n- map.locate_region（区域获取）\n- spatial.normalize（空间数据标准化）\n- environment.detect（环境要素识别）\n- coverage.euclidean（欧氏覆盖分析）\n- optimization.solve_mclp ×4（优化求解，含 1 次路网优化阶段）\n- explanation.compose（解释生成）\n\n**LLM 回退：无**（llmFallback",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 2,
@@ -502,7 +502,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "最近已完成任务 **task_3fb672233fd34a7f**（COMPLETED，MOCK 数据模式）的审计摘要：\n\n**技能调用（9 次，全部 SUCCESS）**\n- map.locate_region（区域定位）\n- spatial.normalize（空间数据规范化）\n- environment.dete"
+          "detail": "最近已完成任务 **task_092170d598c44eb1**（COMPLETED，MOCK 数据模式）的审计摘要：\n\n**技能调用（9 次，全部 SUCCESS）**\n- map.locate_region（区域获取）\n- spatial.normalize（空间数据标准化）\n- environment.dete"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -514,9 +514,9 @@
     {
       "id": "memory_remember",
       "passed": true,
-      "elapsedMs": 1540.2,
+      "elapsedMs": 1303.5,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "已记住：以后默认服务半径 1000 米，长期保留（key: serviceThresholdMeters）。后续分析会默认采用该值；若你在某次请求中明确指定其他半径，则以你当轮指定的为准。",
+      "replyPreview": "已记住：以后默认服务半径 1000 米（长期偏好，已保存）。后续分析若你未另行指定，将按 1000 米执行；你本轮明确给出的参数仍优先。",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 1,
@@ -557,7 +557,7 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "已记住：以后默认服务半径 1000 米，长期保留（key: serviceThresholdMeters）。后续分析会默认采用该值；若你在某次请求中明确指定其他半径，则以你当轮指定的为准。"
+          "detail": "已记住：以后默认服务半径 1000 米（长期偏好，已保存）。后续分析若你未另行指定，将按 1000 米执行；你本轮明确给出的参数仍优先。"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -569,9 +569,9 @@
     {
       "id": "memory_recall",
       "passed": true,
-      "elapsedMs": 1281.1,
+      "elapsedMs": 1217.8,
       "parseSource": "LLM_AGENT",
-      "replyPreview": "你目前只保存了一条长期偏好：\n\n- **serviceThresholdMeters（服务半径）= 1000 米**\n  - 备注：你明确要求以后默认服务半径 1000 米，长期保留\n  - 更新时间：2026-12-18\n\n之后做空间分析时，我会默认按 1000 米服务半径处理，除非你另行指定。需要修改或补充其他偏好（如默认新增数量、常用区域）也可以告诉我。",
+      "replyPreview": "你目前保存的长期偏好只有一条：\n\n- **serviceThresholdMeters = 1000**（服务半径默认 1000 米），备注“用户要求长期默认服务半径 1000 米”，更新于 2026-12-18。\n\n之后做空间分析时，我会默认按 1000 米服务半径处理；如需改动，告诉我新数值即可。",
       "taskCreated": null,
       "taskStatus": null,
       "toolCalls": 1,
@@ -605,12 +605,12 @@
         {
           "name": "replyNonEmpty",
           "passed": true,
-          "detail": "你目前只保存了一条长期偏好：\n\n- **serviceThresholdMeters（服务半径）= 1000 米**\n  - 备注：你明确要求以后默认服务半径 1000 米，长期保留\n  - 更新时间：2026-12-18\n\n之后做空间分析时，我会默认按 1000 米服务半径处理，除非你另行指定。需要修改或补充其他偏好"
+          "detail": "你目前保存的长期偏好只有一条：\n\n- **serviceThresholdMeters = 1000**（服务半径默认 1000 米），备注“用户要求长期默认服务半径 1000 米”，更新于 2026-12-18。\n\n之后做空间分析时，我会默认按 1000 米服务半径处理；如需改动，告诉我新数值即可。"
         },
         {
           "name": "replyIncludesAny",
           "passed": true,
-          "detail": "你目前只保存了一条长期偏好：\n\n- **serviceThresholdMeters（服务半径）= 1000 米**\n  - 备注：你明确要求以后默认服务半径 1000 米，长期保留\n  - 更新时间：2026-12-18\n\n之后做空间分析时，我会默认按 1000 米服务半径处理，除非你另行指定。需要修改或补充其他偏好"
+          "detail": "你目前保存的长期偏好只有一条：\n\n- **serviceThresholdMeters = 1000**（服务半径默认 1000 米），备注“用户要求长期默认服务半径 1000 米”，更新于 2026-12-18。\n\n之后做空间分析时，我会默认按 1000 米服务半径处理；如需改动，告诉我新数值即可。"
         },
         {
           "name": "toolCallsAllSuccess",
@@ -625,7 +625,7 @@
     "passed": 11,
     "failed": 0,
     "passRate": 1.0,
-    "elapsedSeconds": 32.11,
+    "elapsedSeconds": 30.94,
     "minPassRate": 0.8,
     "evalDataMode": "MOCK",
     "note": "本评测只衡量 Agent 路由/工具调用循环/安全披露，不代表 GIS 结果真实数据质量；真实数据由 E2E 单独验证。"
