@@ -4,7 +4,9 @@
   "facilityLabel": "药店",
   "version": "1.0.0",
   "configVersion": "1.0.0",
-  "facilityPoiKeywords": ["药店"],
+  "facilityPoiKeywords": [
+    "药店"
+  ],
   "parameterSpecs": [
     {
       "name": "newFacilityCount",
@@ -31,15 +33,24 @@
     "demandGridMeters": 250.0,
     "maxDemandPoints": 1800,
     "candidateGridMeters": 500.0,
-    "maxCandidates": 80,
+    "maxCandidates": 24,
     "minDistanceToExistingMeters": 80.0,
     "waterExclusionBufferMeters": 30.0,
     "roadScoreDecayMeters": 300.0,
-    "demandAnchorKeywords": ["住宅小区", "住宅区", "公寓"],
+    "demandAnchorKeywords": [
+      "住宅小区",
+      "住宅区",
+      "公寓"
+    ],
     "demandAnchorInfluenceRadiusMeters": 800.0,
     "demandWeightFloor": 0.25,
     "bufferResolution": 16,
-    "whatIfCounts": [1, 2, 3]
+    "whatIfCounts": [
+      1,
+      2,
+      3
+    ],
+    "waterPoiFallbackRadiusMeters": 250.0
   },
   "scoring": {
     "version": "1.0.0",

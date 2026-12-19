@@ -18,6 +18,7 @@ from app.agent.graph.state import AnalysisState
 from app.agent.post_validation import POST_VALIDATION_VERSION, validate_outputs
 from app.agent.registry.capabilities import build_default_registry
 from app.application.layer_builder import build_layers
+from app.application.map_data_service import bbox_wgs84_to_gcj02
 from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
 from app.application.workspace import TaskWorkspace
 from app.core.exceptions import AppError, TaskCancelledError
@@ -27,6 +28,7 @@ from app.domain.events import utc_now_iso
 from app.domain.task import ClarificationFieldModel, ClarificationState
 from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
 from app.spatial.candidates.generator import generate_candidates
+from app.spatial.coordinate.gcj02 import transform_gcj02_to_wgs84
 from app.spatial.coordinate.projection import project_to_metric
 from app.spatial.coverage.euclidean import (
     ALGORITHM_NAME as COVERAGE_ALGORITHM,
@@ -856,6 +858,43 @@ class WorkflowNodes:
         self.publisher.publish(task_id, "coverage_analysis_completed", {"metrics": metrics})
         return {"coverage_metrics": metrics}
 
+    def _amap_water_exclusion_metric(self, ws: TaskWorkspace, epsg: int, radius_meters: float) -> Any | None:
+        """OSM 水系缺失时，用高德公园/湖泊 POI + 半径缓冲区做候选点排除近似。
+
+        仅作为明显水域/公园的保守避让，不等同真实水体边界；失败时返回 None 由调用方显式披露。
+        """
+        region = ws.region
+        if region is None or len(region.bbox) != 4:
+            return None
+        bbox_gcj = bbox_wgs84_to_gcj02(tuple(region.bbox))  # type: ignore[arg-type]
+        buffers: list[Any] = []
+        for keyword in ("公园", "湖泊", "水库", "湿地"):
+            try:
+                dataset = self.container.amap.fetch_pois(keyword, bbox_gcj, dataset_type="WATER_RISK_POI", max_pages=1)
+            except Exception as exc:  # noqa: BLE001 - 兜底失败不影响主流程，只少一层候选过滤并披露
+                logger.warning("高德公园/水域 POI 兜底查询失败 keyword=%s: %s: %s", keyword, type(exc).__name__, exc)
+                continue
+            if dataset is None or not dataset.geojson:
+                continue
+            for feature in dataset.geojson.get("features", []) or []:
+                geom = (feature or {}).get("geometry") or {}
+                coords = geom.get("coordinates")
+                if geom.get("type") != "Point" or not isinstance(coords, list) or len(coords) < 2:
+                    continue
+                try:
+                    wgs_lng, wgs_lat = transform_gcj02_to_wgs84(float(coords[0]), float(coords[1]))
+                    point_metric, _ = project_to_metric(shape({"type": "Point", "coordinates": [wgs_lng, wgs_lat]}), epsg)
+                    if not point_metric.is_empty:
+                        buffers.append(point_metric.buffer(max(1.0, radius_meters), quad_segs=12))
+                except Exception:  # noqa: BLE001 - 单个 POI 坐标异常跳过
+                    continue
+        if not buffers:
+            return None
+        try:
+            return unary_union(buffers)
+        except Exception:  # noqa: BLE001
+            return None
+
     def generate_candidates(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "GENERATING_CANDIDATES")
@@ -978,6 +1017,20 @@ class WorkflowNodes:
 
         water_metric = _union_metric(ws.datasets.get("waterways"), epsg)
         roads_metric = _union_metric(ws.datasets.get("roads"), epsg)
+        fallback_water_warnings: list[str] = []
+        if water_metric is None and str(state.get("effective_data_mode") or "REAL") == "REAL":
+            fallback_radius = float(internal.get("waterPoiFallbackRadiusMeters", 250.0))
+            fallback_metric = self._amap_water_exclusion_metric(ws, epsg, fallback_radius)
+            if fallback_metric is not None:
+                water_metric = fallback_metric
+                fallback_water_warnings.append(
+                    f"OSM 水系数据缺失：已用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带作为候选点水体排除近似"
+                    "（只用于避开明显公园/湖面，不等同真实水体边界）"
+                )
+            else:
+                fallback_water_warnings.append(
+                    "OSM 水系数据缺失且高德公园/湖泊 POI 兜底无可用约束：候选点未执行水体排除，可能落在湖区/公园，须实地核查"
+                )
         candidate_result = generate_candidates(
             uncovered_metric=coverage.uncovered_metric,
             epsg=epsg,
@@ -998,7 +1051,7 @@ class WorkflowNodes:
             check_cancel=lambda: self._checkpoint(task_id),
         )
         ws.candidate_result = candidate_result
-        warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings, candidate_result.warnings)
+        warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings, fallback_water_warnings, candidate_result.warnings)
         candidate_summary = {
             "candidateCount": len(candidate_result.candidates),
             "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
@@ -1450,6 +1503,18 @@ class WorkflowNodes:
                 "道路数据缺失（OSM 本地 PBF 不覆盖该区域且在线 API 不可用/超时）："
                 "本次未计算道路密度、路网连通性与道路可达性评分；覆盖与候选评分仅基于真实药店 POI、需求代理与欧氏距离，未使用 MOCK 数据替代。"
             )
+        water_dataset = ws.datasets.get("waterways")
+        if water_dataset is None or water_dataset.feature_count == 0:
+            water_fallback_applied = any("公园/湖泊/水库/湿地" in str(item) for item in (state.get("warnings") or []))
+            if water_fallback_applied:
+                extras.append(
+                    "OSM 水系数据缺失：已用高德「公园/湖泊/水库/湿地」POI 的 250 米缓冲带近似排除明显公园/湖面；"
+                    "该近似不等同真实水体边界，其余河道/小水体仍可能未覆盖，推荐点必须实地踏勘核查，不能直接作为选址结论。"
+                )
+            else:
+                extras.append(
+                    "水系数据缺失：候选点未执行水体排除/滨水风险筛查，可能落在湖泊、河道、公园等不可建设范围；候选点（尤其推荐点）必须实地踏勘核查，不能直接作为选址结论。"
+                )
         if coverage_only:
             extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
         elif solution is not None and not solution.has_solution:

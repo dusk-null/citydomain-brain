@@ -63,6 +63,9 @@ function qualityText(layerId: string): string {
         >{{ layer.isProxy ? '代理' : layer.qualityStatus === 'INSUFFICIENT' ? '!' : '注' }}</span>
       </label>
       <div v-if="taskStore.isMock" class="lc-mock-note">当前任务生效数据模式为 MOCK（模拟数据）</div>
+      <div v-if="layers.some((l) => l.layerId === 'candidates')" class="lc-candidate-note">
+        地图仅标出 MCLP 推荐选中点；其余候选在右侧「候选点」列表查看（点击某行会临时高亮）
+      </div>
       <div v-if="Object.keys(taskStore.layerErrors).length" class="lc-error">
         部分图层加载失败：{{ Object.values(taskStore.layerErrors).join('；') }}
       </div>
@@ -225,5 +228,15 @@ function qualityText(layerId: string): string {
   background: #fef2f2;
   color: #b91c1c;
   font-size: 10px;
+}
+.lc-candidate-note {
+  margin-top: 4px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  font-size: 10px;
+  line-height: 1.45;
 }
 </style>

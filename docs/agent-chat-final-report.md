@@ -59,11 +59,13 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> 候选点合理标注：地图默认只显示 MCLP 选中推荐点（绿色编号）+ 真实药店，其余候选在右侧列表查看/点击高亮；后端 `maxCandidates` 80→24；OSM 水系缺失时用高德公园/湖泊 POI 250m 缓冲近似排除湖面/公园候选（近似非精确，显式 warning/limitation）；旧新乡任务 72 候选/选中 cand_028 湖面 → 新任务 `task_a635463615bf41d8` 20 候选/OPTIMAL/选中 cand_010 于陆地区域；UI 标记=1 picked/2 facilities；全量 312 passed；详见 [agent-candidate-marker-filtering.md](agent-candidate-marker-filtering.md)。
+>
 > OSM 道路缺失显式退化：新乡 REAL 任务曾因本地 PBF 仅广东 + 在线 OSM API ConnectTimeout 报 DATA_INSUFFICIENT；现道路为空不整体失败，显式 warning 并跳过道路密度/路网/道路评分，继续真实 POI 欧氏覆盖，结果 COMPLETED/REAL/DEGRADED 且 limitations 明示未用 MOCK；在线 OSM 超时 30→12s、重试3→2、失败冷却300s；新增 `test_osm_road_degradation.py`；全量 **312 passed,1 skipped,2100 warnings**；真实复验任务 `task_fc9e34156d9044e3` COMPLETED、OPTIMAL、面积覆盖约56.36%。详见 [agent-osm-road-degradation.md](agent-osm-road-degradation.md)。
 >
 > 当前位置区域解析修复：新增 USER_LOCATION 意图（前端 geolocation store 共享浏览器 WGS84 坐标并通过 `userLocation` 上送；后端 `region.resolve_user_location` Skill 构造当前位置缓冲区）；无定位返回 LOCATION_REQUIRED，不复用旧会话/默认深圳；“我当前位置1km”解析为范围半径 1000m；新增 `test_agent_user_location.py` 3 项；后端 **311 passed,1 skipped,2092 warnings**；Playwright 新乡定位任务 `task_f95de0fc30fe4bcf` 区域 centroid=[113.926,35.303]、radius=1000、sourceProvider=USER_LOCATION（截图 `00-location-analysis-result.png`）。详见 [agent-user-location-region-fix.md](agent-user-location-region-fix.md)。
 >
-> UI 精简第二轮（用户验收续）：删除快捷提示词、输入区底部「开始分析」按钮（保留 AI 确认卡按钮；文本确认命令兼容）、REAL 提示/流程提示、上下文数据模式 chip 与前端数据模式选择器；后端移除 AUTO 优先真实与自动降级（REAL/MOCK 保留，AUTO 请求 422）；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；后端 **308 passed,1 skipped,2048 warnings**；前端 build JS 1,439.50 kB/gzip 491.01 kB；`e2e-mock.mjs` ALL GOOD（task_2326baaadfff4050 / 仅现状 task_049b614052c048df）。详见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)。
+> UI 精简第二轮（用户验收续）：删除快捷提示词、输入区底部「开始分析」按钮（保留 AI 确认卡按钮；文本确认命令兼容）、REAL 提示/流程提示、上下文数据模式 chip 与前端数据模式选择器；后端移除 AUTO 优先真实与自动降级（REAL/MOCK 保留，AUTO 请求 422）；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；后端 **308 passed,1 skipped,2048 warnings**；前端 build JS 1,439.86 kB/gzip 491.12 kB；`e2e-mock.mjs` ALL GOOD（task_2326baaadfff4050 / 仅现状 task_049b614052c048df）。详见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)。
 >
 > UI 精简第一轮（用户验收，见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)）：删除前端本轮审计行、等待态只转圈、页头示范场景/MVP内存/后端在线徽标；删除精准设置抽屉/RegionSelector/设置状态与修改/重选按钮；后端删除 `/regions/geocode|administrative|address-buffer`（保留 `/regions/drawing` 与对话 Region Skill）；地图保留浏览/矩形/多边形并支持右键取消选中。后端 **309 passed,1 skipped,2088 warnings**；前端 build JS 1,439.65 kB / gzip 490.76 kB；`e2e-mock.mjs` ALL GOOD（含右键取消选中、对话改半径 LLM_PARSED、任务 task_1051a51c133749f7 / 仅现状 task_7d5f5ed5e5104d6f）。
 >

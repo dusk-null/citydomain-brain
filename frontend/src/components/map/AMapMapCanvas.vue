@@ -151,7 +151,7 @@ const legendItems = computed(() => {
     .map((item) => ({ label: item.label, shape: item.shape, color: item.color }))
   if (visibleLayerIds.value.has('candidates')) {
     items.push({ label: 'MCLP 选中候选（数字为标记序号）', shape: 'ring', color: '#059669' })
-    items.push({ label: '未入选候选（单点评分排序）', shape: 'dot', color: '#f59e0b' })
+    items.push({ label: '未入选候选（右侧列表查看/点击高亮）', shape: 'dot', color: '#f59e0b' })
   }
   return items
 })
@@ -236,6 +236,8 @@ function buildLayerOverlays(layer: LayerPayload, selectedCandidateId: string | n
       } else if (layerId === 'candidates') {
         const picked = Boolean(featureProps.selectedByOptimization)
         const active = featureProps.candidateId === selectedCandidateId
+        // 默认只标出 MCLP 推荐选中点；其余候选在右侧列表查看，点击某行时再临时高亮该点，避免地图被几十个候选点淹没
+        if (!picked && !active) continue
         const classes = ['cdb-amap-candidate', picked ? 'picked' : '', active ? 'active' : ''].filter(Boolean).join(' ')
         const content = picked
           ? `<div class="${classes}"><span>${featureProps.optimizationRank ?? ''}</span></div>`
