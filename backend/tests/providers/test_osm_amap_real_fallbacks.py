@@ -132,3 +132,56 @@ def test_osm_online_fallback_retries_transient_ssl_failure(monkeypatch):
     bundle = provider._fetch_online_bundle((113.89, 35.29, 113.92, 35.32))  # noqa: SLF001
     assert bundle["roads"].feature_count == 1
     assert len(calls) == 2
+
+
+def test_overpass_realtime_fallback_parses_roads_waterways_bridges_and_caches(monkeypatch):
+    import requests
+
+    calls: list[dict] = []
+    elements = [
+        {"type": "way", "id": 11, "geometry": [{"lat": 35.300, "lon": 113.900}, {"lat": 35.301, "lon": 113.901}], "tags": {"highway": "residential", "name": "测试路"}},
+        {
+            "type": "way",
+            "id": 12,
+            "geometry": [{"lat": 35.300, "lon": 113.900}, {"lat": 35.300, "lon": 113.901}, {"lat": 35.301, "lon": 113.901}, {"lat": 35.300, "lon": 113.900}],
+            "tags": {"natural": "water", "name": "测试湖"},
+        },
+        {"type": "way", "id": 13, "geometry": [{"lat": 35.300, "lon": 113.900}, {"lat": 35.301, "lon": 113.901}], "tags": {"bridge": "yes", "highway": "residential"}},
+        {"type": "way", "id": 14, "geometry": [{"lat": 35.301, "lon": 113.900}, {"lat": 35.302, "lon": 113.902}], "tags": {"tunnel": "yes", "highway": "primary"}},
+        {"type": "way", "id": 15, "geometry": [{"lat": 35.300, "lon": 113.900}, {"lat": 35.302, "lon": 113.902}], "tags": {"waterway": "stream", "name": "测试河"}},
+    ]
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return {"elements": elements}
+
+    def fake_post(url: str, data=None, headers=None, timeout=None):
+        calls.append({"url": url, "data": data, "headers": headers, "timeout": timeout})
+        return _Resp()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    settings = make_settings(osm_pbf_path="nonexistent-test.pbf", osm_online_fallback_enabled=True, osm_overpass_timeout_seconds=20.0)
+    provider = OsmProvider(settings)
+    bbox = (113.89, 35.29, 113.92, 35.32)
+    bundle = provider._fetch_overpass_bundle(bbox)  # noqa: SLF001
+    assert bundle["roads"].feature_count == 3
+    road_feature = bundle["roads"].geojson["features"][0]
+    assert road_feature["geometry"]["type"] == "LineString" and road_feature["properties"]["name"] == "测试路"
+    assert bundle["waterways"].feature_count == 2
+    assert {f["properties"]["kind"] for f in bundle["waterways"].geojson["features"]} == {"water_area", "waterway"}
+    water_area = next(f for f in bundle["waterways"].geojson["features"] if f["properties"]["kind"] == "water_area")
+    assert water_area["geometry"]["type"] == "Polygon"
+    assert bundle["bridges"].feature_count == 2
+    assert {f["properties"]["kind"] for f in bundle["bridges"].geojson["features"]} == {"bridge", "tunnel"}
+    for name in ("roads", "waterways", "bridges"):
+        ds = bundle[name]
+        assert ds.provider == "OSM" and ds.data_mode == "REAL"
+        assert ds.meta["retrievalMethod"] == "OSM_OVERPASS_LIVE"
+        assert "Overpass API 实时查询" in ds.raw_reference
+    assert len(calls) == 1 and calls[0]["url"] == settings.osm_overpass_api_url
+    assert "way[\"highway\"]" in calls[0]["data"]["data"] and "out geom" in calls[0]["data"]["data"]
+    assert "CityDomainBrain" in calls[0]["headers"]["User-Agent"] and calls[0]["timeout"] == 20.0
+    # 同 bbox 第二次走内存缓存
+    provider._fetch_overpass_bundle(bbox)  # noqa: SLF001
+    assert len(calls) == 1

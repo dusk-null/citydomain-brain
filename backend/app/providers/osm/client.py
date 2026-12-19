@@ -1,7 +1,7 @@
-"""OSM Provider：读取本地 PBF（pyrosm），不依赖公共 Overpass。
+"""OSM Provider：优先读取本地 PBF（pyrosm，速度快）；本地 PBF 不覆盖的区域可实时从 Overpass API 拉取真实道路/水系/桥隧，失败再尝试 OSM API 0.6 兜底。
 
-阶段 0 实测公共 Overpass 不可用，因此正式实现使用本地 PBF。原始 OSM 坐标为 WGS84。
-读取结果按 wgs84 bbox 在进程内短时缓存（仅内存、不落盘，遵守 ODbL 署名要求）。
+阶段 32：公开 Overpass 镜像（默认 overpass.openstreetmap.fr）可实时查询河南新乡等非广东区域；
+原始 OSM 坐标为 WGS84，结果按 bbox 在进程内短时缓存（仅内存、不落盘，遵守 ODbL 署名要求）。
 """
 
 from __future__ import annotations
@@ -104,6 +104,10 @@ class OsmProvider:
         self.online_max_attempts = max(1, int(getattr(settings, "osm_online_max_attempts", 3)))
         self.online_failure_cooldown = max(0.0, float(getattr(settings, "osm_online_failure_cooldown_seconds", 300.0)))
         self._online_cooldown_until = 0.0
+        self.overpass_enabled = bool(getattr(settings, "osm_overpass_enabled", True))
+        self.overpass_api_url = str(getattr(settings, "osm_overpass_api_url", "https://overpass.openstreetmap.fr/api/interpreter"))
+        self.overpass_timeout = float(getattr(settings, "osm_overpass_timeout_seconds", 25.0))
+        self.overpass_max_attempts = max(1, int(getattr(settings, "osm_overpass_max_attempts", 2)))
         self.online_max_bbox_area = float(getattr(settings, "osm_online_max_bbox_area_degrees", 0.2))
         self._online_cache: dict[tuple[float, float, float, float], dict[str, UnifiedDataset]] = {}
         self._lock = threading.Lock()
@@ -173,6 +177,16 @@ class OsmProvider:
         # 本地 PBF 只覆盖广东省；其他区域（如河南师范大学）在本地结果无道路时改走真实 OSM API 兜底。
         # 仍然只用真实数据：在线失败则保留本地空结果，由 MapDataService 显式 DATA_INSUFFICIENT 失败，绝不静默 MOCK。
         if result["roads"].feature_count == 0 and self.online_enabled:
+            # 优先实时 Overpass API（无需提前下载全省 PBF，覆盖任意分析区域）
+            if self.overpass_enabled:
+                try:
+                    live = self._fetch_overpass_bundle(tuple(bbox))
+                    if live["roads"].feature_count > 0:
+                        logger.info("OSM Overpass 实时兜底成功 bbox=%s roads=%s", bbox, live["roads"].feature_count)
+                        return live
+                    logger.warning("OSM Overpass 实时查询未返回道路 bbox=%s", bbox)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("OSM Overpass 实时兜底失败 bbox=%s：%s: %s", bbox, type(exc).__name__, exc)
             try:
                 online = self._fetch_online_bundle(tuple(bbox))
                 if online["roads"].feature_count > 0:
@@ -192,6 +206,173 @@ class OsmProvider:
                 {"provider": "OSM", "path": str(self.pbf_path)},
                 status_code=502,
             ) from local_error
+        return result
+
+    # ------------------------------------------------------- Overpass realtime fallback
+    def _fetch_overpass_bundle(self, bbox: tuple[float, float, float, float]) -> dict[str, UnifiedDataset]:
+        """高德/OSM 实时 Overpass API 查询：本地 PBF 无该区域时实时拉取真实道路/水系/桥隧。"""
+        import requests
+
+        min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox)
+        if not (min_lon < max_lon and min_lat < max_lat):
+            raise AppError("DATA_PROVIDER_ERROR", "Overpass 查询 bbox 非法", {"bbox": list(bbox)}, 400)
+        area_deg2 = (max_lon - min_lon) * (max_lat - min_lat)
+        if area_deg2 > self.online_max_bbox_area:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"分析区域 bbox 过大（{area_deg2:.4f} 平方度），超出 Overpass 实时查询限制 {self.online_max_bbox_area} 平方度；请缩小分析范围",
+                {"provider": "OSM_OVERPASS", "areaDegrees2": area_deg2, "maxAreaDegrees2": self.online_max_bbox_area},
+                status_code=422,
+            )
+        cache_key = (min_lon, min_lat, max_lon, max_lat)
+        with self._lock:
+            cached = self._online_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        query = (
+            f"[out:json][timeout:{max(5, int(self.overpass_timeout))}];\n"
+            "(\n"
+            f"  way[\"highway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"natural\"=\"water\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"landuse\"=\"reservoir\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"waterway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"bridge\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"tunnel\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            ");\n"
+            "out geom;\n"
+        )
+        payload: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for attempt in range(1, self.overpass_max_attempts + 1):
+            try:
+                response = requests.post(
+                    self.overpass_api_url,
+                    data={"data": query},
+                    timeout=self.overpass_timeout,
+                    headers={"User-Agent": "CityDomainBrain/3.0 (OSM Overpass realtime fallback)"},
+                )
+                if response.status_code != 200:
+                    raise AppError(
+                        "DATA_PROVIDER_ERROR",
+                        f"Overpass API HTTP {response.status_code}",
+                        {"provider": "OSM_OVERPASS", "status": response.status_code, "url": self.overpass_api_url},
+                        503,
+                    )
+                payload = response.json()
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                logger.warning("OSM Overpass 实时请求失败 attempt=%s/%s：%s: %s", attempt, self.overpass_max_attempts, type(exc).__name__, exc)
+                if attempt < self.overpass_max_attempts:
+                    time.sleep(min(2.0, 0.5 * attempt))
+        if payload is None:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"Overpass API 实时查询失败（已重试 {self.overpass_max_attempts} 次）：{type(last_error).__name__}: {last_error}",
+                {"provider": "OSM_OVERPASS", "url": self.overpass_api_url},
+                status_code=503,
+            ) from last_error
+        roads_features: list[dict[str, Any]] = []
+        water_features: list[dict[str, Any]] = []
+        bridge_features: list[dict[str, Any]] = []
+        for element in payload.get("elements") or []:
+            if element.get("type") != "way":
+                continue
+            coordinates: list[list[float]] = []
+            for point in element.get("geometry") or []:
+                try:
+                    lon = float(point["lon"])
+                    lat = float(point["lat"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                coordinates.append([lon, lat])
+            if len(coordinates) < 2:
+                continue
+            tags = element.get("tags") or {}
+            if "highway" in tags:
+                roads_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "LineString", "coordinates": coordinates},
+                        "properties": {k: tags.get(k) for k in ("name", "highway", "oneway", "lanes") if tags.get(k) is not None},
+                    }
+                )
+            natural = str(tags.get("natural") or "").lower()
+            landuse = str(tags.get("landuse") or "").lower()
+            if natural == "water" or landuse == "reservoir":
+                closed = len(coordinates) >= 4 and coordinates[0] == coordinates[-1]
+                geometry = (
+                    {"type": "Polygon", "coordinates": [coordinates]}
+                    if closed
+                    else {"type": "LineString", "coordinates": coordinates}
+                )
+                water_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": geometry,
+                        "properties": {
+                            "name": tags.get("name"),
+                            "natural": tags.get("natural"),
+                            "water": tags.get("water"),
+                            "landuse": tags.get("landuse"),
+                            "kind": "water_area",
+                        },
+                    }
+                )
+            if "waterway" in tags:
+                water_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "LineString", "coordinates": coordinates},
+                        "properties": {"name": tags.get("name"), "waterway": tags.get("waterway"), "kind": "waterway"},
+                    }
+                )
+            bridge = tags.get("bridge") not in (None, "no")
+            tunnel = tags.get("tunnel") not in (None, "no")
+            if bridge or tunnel:
+                bridge_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "LineString", "coordinates": coordinates},
+                        "properties": {
+                            "name": tags.get("name"),
+                            "highway": tags.get("highway"),
+                            "bridge": tags.get("bridge"),
+                            "tunnel": tags.get("tunnel"),
+                            "layer": tags.get("layer"),
+                            "kind": "bridge" if bridge else "tunnel",
+                        },
+                    }
+                )
+        retrieval = f"Overpass API 实时查询（{self.overpass_api_url}；bbox={min_lon},{min_lat},{max_lon},{max_lat}）"
+        result = {
+            "roads": self._dataset(
+                dataset_type="ROAD",
+                features=roads_features,
+                empty_warning="Overpass 实时查询未返回区域内道路数据",
+                empty_quality="INSUFFICIENT",
+                extra={"networkType": "all-road-highway", "retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                raw_reference=retrieval,
+            ),
+            "waterways": self._dataset(
+                dataset_type="WATERWAY",
+                features=water_features,
+                empty_warning="Overpass 实时查询未返回区域内水系数据（可能无水体或数据缺失）",
+                empty_quality="INSUFFICIENT",
+                extra={"retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                raw_reference=retrieval,
+            ),
+            "bridges": self._dataset(
+                dataset_type="BRIDGE_TUNNEL",
+                features=bridge_features,
+                empty_warning="Overpass 实时查询未发现 bridge/tunnel 标签：跨河连通性证据不足",
+                empty_quality="DEGRADED",
+                extra={"retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                raw_reference=retrieval,
+            ),
+        }
+        with self._lock:
+            self._online_cache[cache_key] = result
         return result
 
     # ------------------------------------------------------- online OSM API fallback

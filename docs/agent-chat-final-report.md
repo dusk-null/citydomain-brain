@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **312 passed, 1 skipped, 2100 warnings**（含阶段 30 LLM 熔断/退避/fallback 3 项 + 阶段 29 API安全/限流/指标 3 项 + 阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **313 passed, 1 skipped, 2100 warnings**（含阶段 30 LLM 熔断/退避/fallback 3 项 + 阶段 29 API安全/限流/指标 3 项 + 阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> OSM Overpass 实时拉取：本地 PBF 无覆盖时优先 POST Overpass API（默认 openstreetmap.fr 镜像）实时获取道路/水系/桥隧（`OSM_OVERPASS_LIVE`、内存缓存），失败再走 OSM API/显式道路缺失 degrade；新增 provider 测试；后端 **313 passed,1 skipped,2100 warnings**；真实新乡任务 `task_a15d77662fc04f1b` COMPLETED 约17.4s：REAL、ROAD39条/27.12km、WATERWAY4、BRIDGE2、候选22、OPTIMAL、选中 cand_018 `[114.0611881,35.304706]`，无道路/水系缺失告警。详见 [agent-overpass-realtime-osm.md](agent-overpass-realtime-osm.md)。
+>
 > 候选点合理标注：地图默认只显示 MCLP 选中推荐点（绿色编号）+ 真实药店，其余候选在右侧列表查看/点击高亮；后端 `maxCandidates` 80→24；OSM 水系缺失时用高德公园/湖泊 POI 250m 缓冲近似排除湖面/公园候选（近似非精确，显式 warning/limitation）；旧新乡任务 72 候选/选中 cand_028 湖面 → 新任务 `task_a635463615bf41d8` 20 候选/OPTIMAL/选中 cand_010 于陆地区域；UI 标记=1 picked/2 facilities；全量 312 passed；详见 [agent-candidate-marker-filtering.md](agent-candidate-marker-filtering.md)。
 >
 > OSM 道路缺失显式退化：新乡 REAL 任务曾因本地 PBF 仅广东 + 在线 OSM API ConnectTimeout 报 DATA_INSUFFICIENT；现道路为空不整体失败，显式 warning 并跳过道路密度/路网/道路评分，继续真实 POI 欧氏覆盖，结果 COMPLETED/REAL/DEGRADED 且 limitations 明示未用 MOCK；在线 OSM 超时 30→12s、重试3→2、失败冷却300s；新增 `test_osm_road_degradation.py`；全量 **312 passed,1 skipped,2100 warnings**；真实复验任务 `task_fc9e34156d9044e3` COMPLETED、OPTIMAL、面积覆盖约56.36%。详见 [agent-osm-road-degradation.md](agent-osm-road-degradation.md)。

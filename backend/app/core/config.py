@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     osm_online_timeout_seconds: float = 12.0
     osm_online_max_attempts: int = 2
     osm_online_failure_cooldown_seconds: float = 300.0
+    # 阶段 32：实时拉取（Overpass API）——本地 PBF 无该区域时优先在线查询真实道路/水系
+    osm_overpass_enabled: bool = True
+    osm_overpass_api_url: str = "https://overpass.openstreetmap.fr/api/interpreter"
+    osm_overpass_timeout_seconds: float = 25.0
+    osm_overpass_max_attempts: int = 2
     # OSM API map 单次 bbox 面积上限（平方度）；2km 半径缓冲区约 0.0016，远小于该值
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True
