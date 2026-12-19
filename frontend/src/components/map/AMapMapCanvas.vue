@@ -31,6 +31,7 @@ const agentStore = useAgentStore()
 const rootRef = ref<HTMLDivElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
 const ready = ref(false)
+const userLocated = ref(false)
 const mouseToolReady = ref(false)
 const renderedLayerIds = ref<string[]>([])
 const zoomLevel = ref<number>(12)
@@ -580,6 +581,30 @@ function fitToContent(): void {
   }
 }
 
+/** 初次进入且还没有分析区域/结果时，尝试把地图定位到浏览器当前位置（用户授权后）。 */
+function locateInitialPosition(): void {
+  if (regionStore.current || taskStore.result) return
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
+      try {
+        // 浏览器定位为 WGS84；高德底图显示需要 GCJ-02
+        const [lng, lat] = wgs84ToGcj02(position.coords.longitude, position.coords.latitude)
+        mapInstance.setZoomAndCenter(15.3, [lng, lat])
+        zoomLevel.value = 15.3
+        userLocated.value = true
+      } catch (error) {
+        console.warn('[AMap] 定位当前位置失败', error)
+      }
+    },
+    () => {
+      /* 用户未授权 / 定位不可用 / 超时：保留默认中心，不阻断地图 */
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 },
+  )
+}
+
 function zoomBy(factor: number): void {
   if (!mapInstance) return
   try {
@@ -627,6 +652,7 @@ const showEmpty = computed(
     taskStore.layersMeta.length === 0 &&
     !taskStore.loading &&
     !taskStore.result &&
+    !userLocated.value &&
     mapStore.drawMode === 'browse',
 )
 const showMapLoading = computed(() => taskStore.loading || (taskStore.loadingResult && !taskStore.result && !regionStore.current))
@@ -696,6 +722,7 @@ async function initMap(): Promise<void> {
   } catch {
     /* ignore */
   }
+  locateInitialPosition()
 }
 
 onMounted(() => {
@@ -744,6 +771,7 @@ onBeforeUnmount(() => {
     class="map-root amap-root"
     :class="[`draw-${mapStore.drawMode}`]"
     :data-ready="ready ? 'true' : 'false'"
+    :data-geolocated="userLocated ? 'true' : 'false'"
     :data-rendered-layers="renderedLayerIds.join(',')"
     @contextmenu.prevent="onMapContextMenu"
   >

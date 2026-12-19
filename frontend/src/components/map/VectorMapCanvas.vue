@@ -54,6 +54,7 @@ const height = ref(600)
 const center = reactive({ x: 0.816, y: 0.436 })
 const scale = ref(8_000_000)
 const userHasMoved = ref(false)
+const userLocated = ref(false)
 const panning = ref(false)
 const draggingRect = ref(false)
 let panStart: ScreenPoint | null = null
@@ -133,6 +134,27 @@ function fitToContent(): void {
     fitBounds(bbox)
     userHasMoved.value = false
   }
+}
+
+/** 初次进入且还没有分析区域/结果时，尝试把地图定位到浏览器当前位置（用户授权后）。 */
+function locateInitialPosition(): void {
+  if (regionStore.current || taskStore.result) return
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      if (!rootRef.value || regionStore.current || taskStore.result) return
+      const world = lngLatToWorld(position.coords.longitude, position.coords.latitude)
+      center.x = world.x
+      center.y = world.y
+      scale.value = clampScale(8_000_000)
+      userHasMoved.value = false
+      userLocated.value = true
+    },
+    () => {
+      /* 用户未授权 / 定位不可用 / 超时：保留默认中心，不阻断地图 */
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 },
+  )
 }
 
 // --------------------------------------------------------------- layer loads
@@ -606,6 +628,7 @@ const showEmpty = computed(
     taskStore.layersMeta.length === 0 &&
     !taskStore.loading &&
     !taskStore.result &&
+    !userLocated.value &&
     mapStore.drawMode === 'browse',
 )
 const showMapLoading = computed(() => taskStore.loading || (taskStore.loadingResult && !taskStore.result && !regionStore.current))
@@ -658,6 +681,7 @@ watch(
 onMounted(() => {
   updateSize()
   void nextTick(() => fitToContent())
+  locateInitialPosition()
   window.addEventListener('keydown', onWindowKeyDown)
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
     resizeObserver = new ResizeObserver(() => {
@@ -676,7 +700,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-<div ref="rootRef" class="map-root" :class="[`draw-${mapStore.drawMode}`, { panning }]" @contextmenu.prevent="onMapContextMenu">
+<div ref="rootRef" class="map-root" :data-geolocated="userLocated ? 'true' : 'false'" :class="[`draw-${mapStore.drawMode}`, { panning }]" @contextmenu.prevent="onMapContextMenu">
     <svg
       ref="svgRef"
       class="map-svg"

@@ -99,3 +99,14 @@
   - `e2e-mock.mjs` **ALL GOOD**（初始无 context-bar/ctx-chip；右键取消选中；对话改半径；任务 `task_2326baaadfff4050`；仅现状 `task_049b614052c048df`；刷新恢复）
   - `e2e-hello.mjs` **ALL GOOD**（Enter 发送 + 友好寒暄 + 未创建任务，且确认上下文状态条已移除）
 - 后端本轮无改动；沿用上一轮全量 **308 passed, 1 skipped, 2048 warnings**。
+
+## 第四轮：初次进入地图定位到当前位置
+
+用户要求“刚进去地图是定位到当前位置”。
+
+- `AMapMapCanvas.vue`：地图初始化和 MouseTool 准备好后调用 `locateInitialPosition()`；仅在**没有选中区域且没有任务结果**时请求 `navigator.geolocation.getCurrentPosition`（`enableHighAccuracy: true, timeout: 8000ms, maximumAge: 5min`）；成功时把浏览器 WGS84 坐标用 `wgs84ToGcj02` 转成 GCJ-02，再 `setZoomAndCenter(15.3, [lng, lat])`；根节点增加 `data-geolocated="true|false"` 便于自动化验证。
+- `VectorMapCanvas.vue`（内置 SVG 兜底）：同样在初始挂载时请求定位；成功后将 `center` 设为当前经纬度的 world 坐标并设置本地缩放（8,000,000），根节点 `data-geolocated` 同步。
+- 定位成功后隐藏 `map-empty` 空状态引导面板（`showEmpty` 增加 `!userLocated`），这样用户进入就能看到当前城市/街道地图；如果用户拒绝授权、定位超时、浏览器不支持或非安全上下文，则静默保留默认中心与空状态引导，不影响地图/绘制/后续解析。
+- 仅在初始进入（无区域/无结果）时定位一次，不做持续 watch；用户选择/解析区域或任务结果出现后，已有 `fitToContent` 逻辑优先；定位回调里也再次检查 `regionStore.current` / `taskStore.result`，避免覆盖后来选择的区域。
+- 验证：用 Playwright `geolocation: {latitude: 39.9042, longitude: 116.4074}` + `permissions:['geolocation']` 打开 `/workspace`，`data-geolocated=true` 且 `.map-empty` 消失；截图 `docs/screenshots/00-location-initial.png` 可见地图已居中北京（天安门/王府井一带）、缩放 15.3。普通 E2E（无 geolocation 权限）仍通过：`e2e-mock.mjs` ALL GOOD，无 console error。
+- 前端 build 更新：JS **1,434.57 kB / gzip 489.24 kB**；CSS 60.16 kB / gzip 11.15 kB。
