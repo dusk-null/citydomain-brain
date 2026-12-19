@@ -118,6 +118,18 @@ class TaskService:
     def get_task(self, task_id: str) -> TaskRecord:
         return self.require_task(task_id)
 
+    def get_task_if_exists(self, task_id: str) -> TaskRecord | None:
+        """供 SSE 轮询等协议层查询任务当前快照；不存在时返回 None 而不抛业务异常。"""
+        return self.store.get_task(task_id)
+
+    # ---------------------------------------------------------- SSE protocol support
+    def event_index(self, task_id: str, last_event_id: str | None) -> int:
+        self.require_task(task_id)
+        return self.store.event_index(task_id, last_event_id)
+
+    def get_events(self, task_id: str) -> list[Any]:
+        return self.store.get_events(task_id)
+
     # ---------------------------------------------------------------- cancel
     def retry_task(self, task_id: str) -> TaskRecord:
         """阶段 24：Agent 行动工具——仅允许重试 FAILED/CANCELLED 任务。

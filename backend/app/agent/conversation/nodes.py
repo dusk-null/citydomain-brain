@@ -10,15 +10,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from app.agent.conversation.budget import check_time_budget, check_token_budget
 from app.agent.conversation.planner import build_analysis_tool_plan
 from app.agent.conversation.state import AgentConversationState
 from app.agent.facility_count_planner import AUTO_FACILITY_RULE, AUTO_FACILITY_RULE_VERSION, estimate_new_facility_count
 from app.agent.region_parser import is_user_location_prompt, normalize_admin_intent, parse_user_location_intent
-from app.agent.rule_parser import parse_bare_count
 from app.agent.schemas import RegionIntent
 from app.agent.skills.base import SkillResult
 from app.agent.skills.registry import SkillRegistry
+from app.application.agent_budget import check_time_budget, check_token_budget
+from app.application.ports import RequestParserPort
+from app.application.services import ApplicationServices
+from app.domain.parsing import parse_bare_count
 
 logger = logging.getLogger(__name__)
 
@@ -127,12 +129,14 @@ def _merge_warnings(*groups: Any) -> list[str]:
 
 
 class ConversationNodes:
-    def __init__(self, container: Any) -> None:
-        self.container = container
+    def __init__(self, *, application: ApplicationServices, parser: RequestParserPort, skills: SkillRegistry) -> None:
+        self.application = application
+        self.parser = parser
+        self._skills = skills
 
     @property
     def skills(self) -> SkillRegistry:
-        return self.container.skills
+        return self._skills
 
     # ------------------------------------------------------------ parse_intent
     def parse_intent(self, state: AgentConversationState) -> dict[str, Any]:
@@ -187,10 +191,10 @@ class ConversationNodes:
                 "needs_region": False,
                 "can_confirm": False,
             }
-        outcome = self.container.parser.parse(prompt, "PHARMACY")
+        outcome = self.parser.parse(prompt, "PHARMACY")
         # Token 预算：LLM 返回后立即校验；超限则不采用该结果（不进入区域/参数/任务创建）
         usage = outcome.token_usage or {}
-        check_token_budget(usage, int(getattr(self.container.settings, "agent_max_tokens_per_turn", 0)))
+        check_token_budget(usage, int(getattr(self.application.settings, "agent_max_tokens_per_turn", 0)))
         check_time_budget(state)
         parsed = outcome.parsed
         parsed_dump = parsed.model_dump(mode="json")
@@ -257,7 +261,7 @@ class ConversationNodes:
                 extracted[name] = value
         # 澄清追问的短回答（“2” / “两家”）：仅当上下文没有有效 newFacilityCount 且本轮 prompt 是纯数量回答
         if "newFacilityCount" not in extracted:
-            strategy = self.container.applications.get("PHARMACY")
+            strategy = self.application.applications.get("PHARMACY")
             spec = next((item for item in strategy.parameter_specs() if item.name == "newFacilityCount"), None)
             base_entry = (state.get("context_parameters") or {}).get("newFacilityCount") or {}
             base_value = base_entry.get("value") if isinstance(base_entry, dict) else None
@@ -297,7 +301,7 @@ class ConversationNodes:
         warnings: list[str] = list(state.get("warnings") or [])
 
         def call_skill(name: str, raw_input: dict[str, Any]) -> SkillResult:
-            result = self.skills.execute(name, raw_input, container=self.container, preconditions=preconditions)
+            result = self.skills.execute(name, raw_input, container=self.application, preconditions=preconditions)
             skill_calls.append(result.to_dict())
             if result.error:
                 warnings.append(f"Skill {name} 执行状态 {result.status}：{result.error.get('message')}")
@@ -456,7 +460,7 @@ class ConversationNodes:
             result = self.skills.execute(
                 "region.use_current_drawing",
                 {"regionId": base_region_id or ""},
-                container=self.container,
+                container=self.application,
                 preconditions=preconditions,
             )
             skill_calls.append(result.to_dict())
@@ -500,7 +504,7 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("supported") is False:
             return {}
-        strategy = self.container.applications.get("PHARMACY")
+        strategy = self.application.applications.get("PHARMACY")
         specs = strategy.parameter_specs()
         known_names = {spec.name for spec in specs}
         explicit_inputs: dict[str, Any] = {}
@@ -776,7 +780,7 @@ class ConversationNodes:
         planned = list(state.get("planned_skills") or [])
         region = state.get("region_resolved") or {}
         # 工具调用上限：固定无环对话图正常情况下每轮仅 1 次 task.create_analysis；此限制为未来多工具/循环扩展兜底
-        max_tool_calls = int(getattr(self.container.settings, "agent_max_tool_calls", 4))
+        max_tool_calls = int(getattr(self.application.settings, "agent_max_tool_calls", 4))
         used_tool_calls = int(state.get("tool_calls_used") or 0)
         if used_tool_calls >= max_tool_calls:
             reply = f"创建分析任务失败：本轮工具调用次数已达上限（{max_tool_calls} 次），未创建任务；请重试或新建会话。"
@@ -824,7 +828,7 @@ class ConversationNodes:
         result = self.skills.execute(
             "task.create_analysis",
             skill_input,
-            container=self.container,
+            container=self.application,
             preconditions={"region_resolved": bool(region), "analysis_plan_ready": bool(state.get("validation_passed"))},
         )
         skill_calls.append(result.to_dict())

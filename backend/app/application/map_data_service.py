@@ -13,15 +13,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.application.ports import AmapPoiPort, MockMapDataPort, OsmEnvironmentPort
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode
 from app.domain.provenance import provenance_from_meta
 from app.domain.region import RegionRecord
-from app.providers.amap.client import AmapProvider
-from app.providers.mock.provider import MockDataProvider
-from app.providers.osm.client import OsmProvider
 from app.spatial.coordinate.gcj02 import wgs84_to_gcj02
 
 logger = logging.getLogger(__name__)
@@ -52,14 +50,18 @@ class MapDataService:
     def __init__(
         self,
         settings: Settings,
-        amap: AmapProvider,
-        osm: OsmProvider,
-        mock: MockDataProvider,
+        amap: AmapPoiPort,
+        osm: OsmEnvironmentPort,
+        mock: MockMapDataPort,
     ) -> None:
         self.settings = settings
         self.amap = amap
         self.osm = osm
         self.mock = mock
+
+    def fetch_water_risk_pois(self, keyword: str, bbox_gcj02: tuple[float, float, float, float], *, max_pages: int = 1) -> UnifiedDataset:
+        """高德水体风险近似兜底 POI 查询（供水系不完整时由工作流调用；不直连具体 Provider）。"""
+        return self.amap.fetch_pois(keyword, bbox_gcj02, dataset_type="WATER_RISK_POI", max_pages=max_pages)
 
     def acquire(self, region: RegionRecord, requested_mode: DataMode, strategy: Any) -> AcquisitionOutcome:
         if requested_mode == DataMode.MOCK:

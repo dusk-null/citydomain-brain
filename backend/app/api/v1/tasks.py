@@ -31,19 +31,18 @@ def get_task(task_id: str, request: Request) -> dict:
 @router.get("/{task_id}/events")
 async def task_events(task_id: str, request: Request) -> StreamingResponse:
     container = container_of(request)
-    store = container.store
     settings = container.settings
     # 先校验任务存在，再返回 SSE；不存在时返回 JSON 错误而非空流
     container.task_service.require_task(task_id)
     last_event_id = request.headers.get("Last-Event-ID") or request.query_params.get("lastEventId")
-    start_index = store.event_index(task_id, last_event_id)
+    start_index = container.task_service.event_index(task_id, last_event_id)
 
     async def event_stream() -> AsyncIterator[str]:
         index = start_index
         last_heartbeat = time.monotonic()
         try:
             while True:
-                events = store.get_events(task_id)
+                events = container.task_service.get_events(task_id)
                 new_events = events[index:]
                 terminal = False
                 for event in new_events:
@@ -56,7 +55,7 @@ async def task_events(task_id: str, request: Request) -> StreamingResponse:
                         terminal = True
                 if terminal:
                     break
-                task = store.get_task(task_id)
+                task = container.task_service.get_task_if_exists(task_id)
                 if task is None:
                     break
                 if index >= len(events) and (task.status in TERMINAL_STATUSES or task.status.value == "WAITING_CLARIFICATION"):

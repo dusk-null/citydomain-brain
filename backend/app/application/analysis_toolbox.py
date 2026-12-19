@@ -17,6 +17,7 @@ import threading
 from typing import Any
 
 from app.application.map_data_service import AcquisitionOutcome
+from app.application.ports import ExplanationPort
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode
@@ -73,7 +74,7 @@ def _union_metric(dataset: UnifiedDataset | None, epsg: int) -> Any:
 
 
 class AnalysisToolbox:
-    def __init__(self, *, settings: Any, region_service: Any, map_data: Any, applications: Any, normalizer: Any, explainer: Any) -> None:
+    def __init__(self, *, settings: Any, region_service: Any, map_data: Any, applications: Any, normalizer: Any, explainer: ExplanationPort) -> None:
         self.settings = settings
         self.region_service = region_service
         self.map_data = map_data

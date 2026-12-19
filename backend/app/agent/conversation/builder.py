@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.conversation.nodes import ConversationNodes
 from app.agent.conversation.state import AgentConversationState
+from app.agent.skills.registry import SkillRegistry
+from app.application.ports import RequestParserPort
+from app.application.services import ApplicationServices
 
 CONVERSATION_NODE_NAMES: tuple[str, ...] = (
     "parse_intent",
@@ -26,8 +27,8 @@ def route_after_check_clarification(state: AgentConversationState) -> str:
     return "execute" if state.get("next_action") == "execute" else "end"
 
 
-def build_conversation_workflow(container: Any):
-    nodes = ConversationNodes(container)
+def build_conversation_workflow(*, application: ApplicationServices, parser: RequestParserPort, skills: SkillRegistry):
+    nodes = ConversationNodes(application=application, parser=parser, skills=skills)
     graph = StateGraph(AgentConversationState)
     graph.add_node("parse_intent", nodes.parse_intent)
     graph.add_node("extract_parameters", nodes.extract_parameters)

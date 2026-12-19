@@ -3,8 +3,8 @@
 与阶段 18 的 ConversationalGate 区别：
 - ConversationalGate 只回答闲聊；本模块是 LLM 自主选择工具、观察工具结果、继续选择的循环；
 - 工具来自现有白名单能力的 agent 适配层：analysis_run_workflow 调用确定性 LangGraph +
-  SkillRegistry 工作流（区域解析/参数治理/确认或自动开始/任务创建），任务查询/比较工具只读
-  SQLite Store；
+  SkillRegistry 工作流准备待确认草稿，任务查询/比较/长期记忆工具调用 Application 的
+  AgentQueryService/TaskService，不直接读取 Store；
 - 循环有最大步数/工具调用预算；工具失败作为 ToolMessage 回灌，不伪造成功；最终回答由 LLM
   基于工具结果生成。是否真正创建任务仍由 analysis_run_workflow 内的既有治理/确认规则决定。
 """
@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,17 +21,17 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.agent.conversation.budget import (
+from app.agent.llm import _merge_token_usage, _message_text_and_usage
+from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
+from app.agent.security import is_write_authorized, screen_tool_output
+from app.agent.verification import AnswerVerifier
+from app.application.agent_budget import (
     AgentLoopStopped,
     check_cancel,
     check_time_budget,
     check_token_budget,
 )
-from app.agent.llm import _merge_token_usage, _message_text_and_usage
-from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
-from app.agent.security import is_write_authorized, screen_tool_output
-from app.agent.verification import AnswerVerifier
-from app.domain.events import utc_now_iso
+from app.application.agent_query_service import AgentQueryService, params_compact
 
 AGENT_LOOP_PROMPT_VERSION = "agent_loop_v3.0.0"
 AGENT_LOOP_TEMPERATURE = 0.1
@@ -130,27 +129,21 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def _params_compact(params: Any) -> dict[str, Any]:
-    if not isinstance(params, dict):
-        return {}
-    out: dict[str, Any] = {}
-    for name, item in params.items():
-        if isinstance(item, dict):
-            out[name] = {
-                "value": item.get("value"),
-                "effectiveValue": item.get("effectiveValue"),
-                "source": item.get("source"),
-                "validationStatus": item.get("validationStatus"),
-            }
-        else:
-            out[name] = item
-    return out
-
-
 class AgentToolLoop:
-    def __init__(self, container: Any) -> None:
-        self.container = container
-        self.settings = container.settings
+    def __init__(
+        self,
+        settings: Any,
+        *,
+        query_service: AgentQueryService,
+        task_service: Any,
+        skills: Any,
+        application: Any,
+    ) -> None:
+        self.settings = settings
+        self.query = query_service
+        self.task_service = task_service
+        self.skills = skills
+        self.application = application
         self.available = bool(
             getattr(self.settings, "agent_loop_enabled", True)
             and getattr(self.settings, "agent_llm_enabled", False)
@@ -192,169 +185,22 @@ class AgentToolLoop:
 
     # ------------------------------------------------------------ read tools
     def _task_compact(self, task: Any) -> dict[str, Any]:
-        return {
-            "taskId": task.taskId,
-            "status": task.status.value,
-            "currentStage": task.currentStage,
-            "applicationType": task.applicationType,
-            "regionId": task.regionId,
-            "userPrompt": (task.userPrompt or "")[:500],
-            "createdAt": task.createdAt,
-            "updatedAt": task.updatedAt,
-            "startedAt": task.startedAt,
-            "finishedAt": task.finishedAt,
-            "error": task.error.model_dump(mode="json") if task.error else None,
-            "effectiveDataMode": task.effectiveDataMode.value if task.effectiveDataMode else None,
-            "warnings": list(task.warnings or [])[:10],
-        }
+        return self.query.task_compact(task)
 
     def _list_recent_tasks(self, limit: int = 5) -> dict[str, Any]:
-        tasks = self.container.store.list_tasks()
-        tasks = sorted(tasks, key=lambda t: t.createdAt or "", reverse=True)[: max(1, min(int(limit), 20))]
-        return {"ok": True, "count": len(tasks), "tasks": [self._task_compact(t) for t in tasks]}
+        return self.query.list_recent_tasks(limit)
 
     def _get_task_status(self, task_id: str) -> dict[str, Any]:
-        task = self.container.store.get_task(task_id)
-        if task is None:
-            return {"ok": False, "error": "TASK_NOT_FOUND", "message": f"任务不存在：{task_id}"}
-        result = self.container.store.get_result(task_id)
-        candidate = self.container.store.get_candidates(task_id)
-        events = self.container.store.get_events(task_id)
-        return {
-            "ok": True,
-            **self._task_compact(task),
-            "resultReady": result is not None,
-            "candidatesReady": candidate is not None,
-            "eventCount": len(events),
-            "lastEventType": events[-1].eventType if events else None,
-        }
+        return self.query.get_task_status(task_id)
 
     def _result_summary(self, task_id: str) -> dict[str, Any]:
-        task = self.container.store.get_task(task_id)
-        if task is None:
-            return {"ok": False, "error": "TASK_NOT_FOUND", "message": f"任务不存在：{task_id}"}
-        result = self.container.store.get_result(task_id)
-        if result is None:
-            return {
-                "ok": False,
-                "error": "RESULT_NOT_READY",
-                "taskId": task_id,
-                "status": task.status.value,
-                "currentStage": task.currentStage,
-                "message": "任务结果尚未就绪；请先用 get_task_status 查看状态，不要编造结果。",
-            }
-        metrics = result.get("metrics") or {}
-        optimization = result.get("optimization") or metrics.get("optimization") or {}
-        coverage = metrics.get("coverage") or {}
-        region = result.get("region") or {}
-        dm = result.get("dataMode") or {}
-        datasets = []
-        for ds in result.get("datasets") or []:
-            if isinstance(ds, dict):
-                datasets.append({
-                    "datasetType": ds.get("datasetType"),
-                    "provider": ds.get("provider"),
-                    "featureCount": ds.get("featureCount"),
-                    "dataMode": ds.get("dataMode"),
-                    "qualityStatus": ds.get("qualityStatus"),
-                })
-        summary_text = str(result.get("summary") or "")
-        return {
-            "ok": True,
-            "taskId": task_id,
-            "status": task.status.value,
-            "applicationType": result.get("applicationType"),
-            "summary": summary_text[:6000],
-            "region": {
-                "regionId": region.get("regionId"),
-                "name": region.get("name") or region.get("formattedAddress"),
-                "formattedAddress": region.get("formattedAddress"),
-                "regionType": region.get("regionType"),
-                "areaSquareMeters": region.get("areaSquareMeters"),
-                "radiusMeters": region.get("radiusMeters"),
-                "city": region.get("city"),
-            },
-            "parameters": _params_compact(result.get("parameters")),
-            "dataMode": dm,
-            "coverage": coverage,
-            "networkAccessibility": metrics.get("networkAccessibility") or {"available": False, "status": "NOT_AVAILABLE"},
-            "optimization": {
-                "status": optimization.get("status") or result.get("optimization", {}).get("status"),
-                "hasSolution": optimization.get("hasSolution"),
-                "objectiveValue": optimization.get("objectiveValue"),
-                "selectedCandidateIds": optimization.get("selectedCandidateIds") or result.get("selectedCandidateIds"),
-                "selectedCount": optimization.get("selectedCount"),
-                "k": optimization.get("k"),
-                "gap": optimization.get("gap"),
-                "message": optimization.get("message"),
-            },
-            "whatIf": result.get("whatIf") or [],
-            "datasets": datasets,
-            "limitations": list(result.get("limitations") or [])[:12],
-            "warnings": list(task.warnings or [])[:12],
-        }
+        return self.query.result_summary(task_id)
 
     def _compare_tasks(self, task_ids: list[str]) -> dict[str, Any]:
-        if not isinstance(task_ids, list) or not (2 <= len(task_ids) <= 5):
-            return {"ok": False, "error": "INVALID_ARGUMENT", "message": "task_ids 需要 2–5 个任务 ID"}
-        items: list[dict[str, Any]] = []
-        for task_id in task_ids:
-            item = self._result_summary(str(task_id))
-            if not item.get("ok"):
-                items.append({"taskId": task_id, "ok": False, "error": item.get("error"), "status": item.get("status")})
-                continue
-            cov = item.get("coverage") or {}
-            net = item.get("networkAccessibility") or {}
-            opt = item.get("optimization") or {}
-            region = item.get("region") or {}
-            params = item.get("parameters") or {}
-            count = params.get("newFacilityCount", {}).get("effectiveValue") if isinstance(params.get("newFacilityCount"), dict) else None
-            radius = params.get("serviceThresholdMeters", {}).get("effectiveValue") if isinstance(params.get("serviceThresholdMeters"), dict) else None
-            items.append({
-                "taskId": item["taskId"],
-                "ok": True,
-                "status": item["status"],
-                "regionName": region.get("name") or region.get("formattedAddress"),
-                "areaKm2": round(float(region.get("areaSquareMeters") or 0.0) / 1_000_000.0, 4),
-                "newFacilityCount": count,
-                "serviceThresholdMeters": radius,
-                "dataMode": (item.get("dataMode") or {}).get("effectiveDataMode") or (item.get("dataMode") or {}).get("requestedDataMode"),
-                "facilityCount": cov.get("facilityCount"),
-                "areaCoverageRatio": cov.get("areaCoverageRatio"),
-                "networkAccessAvailable": net.get("available"),
-                "baselineNetworkCoverageRatio": net.get("baselineNetworkCoverageRatio"),
-                "selectedNetworkCoverageRatio": net.get("selectedNetworkCoverageRatio"),
-                "optimizationStatus": opt.get("status"),
-                "optimizationHasSolution": opt.get("hasSolution"),
-                "selectedCandidateIds": opt.get("selectedCandidateIds"),
-                "objectiveValue": opt.get("objectiveValue"),
-            })
-        return {"ok": True, "count": len(items), "tasks": items, "note": "对比来自已持久化任务结果；不同区域/参数/数据模式的任务不能直接当作同一实验比较，请向用户披露差异。"}
+        return self.query.compare_tasks(task_ids)
 
     def _compare_what_if(self, task_id: str) -> dict[str, Any]:
-        item = self._result_summary(task_id)
-        if not item.get("ok"):
-            return item
-        scenarios = []
-        for s in item.get("whatIf") or []:
-            if isinstance(s, dict):
-                scenarios.append({
-                    "facilityCount": s.get("facilityCount"),
-                    "selectedCount": s.get("selectedCount"),
-                    "selectedCandidateIds": s.get("selectedCandidateIds"),
-                    "status": s.get("status"),
-                    "hasSolution": s.get("hasSolution"),
-                    "objectiveValue": s.get("objectiveValue"),
-                    "newlyCoveredWeight": s.get("newlyCoveredWeight"),
-                    "baselineCoveredWeight": s.get("baselineCoveredWeight"),
-                    "totalDemandWeight": s.get("totalDemandWeight"),
-                    "coverageRatioBefore": s.get("coverageRatioBefore"),
-                    "coverageRatioAfter": s.get("coverageRatioAfter"),
-                    "improvement": s.get("improvement"),
-                    "solveTimeMs": s.get("solveTimeMs"),
-                    "gap": s.get("gap"),
-                })
-        return {"ok": True, "taskId": task_id, "scenarios": scenarios, "count": len(scenarios), "basis": "同一任务持久化 What-if 场景（同一数据快照/候选集/代理需求权重）"}
+        return self.query.compare_what_if(task_id)
 
     def _verify_final_text(self, text: str, trace: list[dict[str, Any]]) -> list[str]:
         """阶段 25：确定性自检（轻量 verifier）——发现明显编造/隐瞒工具错误时让 LLM 反思修正。"""
@@ -363,7 +209,7 @@ class AgentToolLoop:
         if not candidate:
             issues.append("最终回答为空；请基于工具结果给出简洁回答，或说明还缺什么信息")
         for task_id in sorted(set(re.findall(r"task_[0-9a-zA-Z]+", candidate))):
-            if self.container.store.get_task(task_id) is None:
+            if not self.query.task_exists(task_id):
                 issues.append(f"回答引用了不存在的任务 ID {task_id}；只能引用工具结果中的真实 taskId")
         failed = [c for c in trace if c.get("status") == "FAILED"]
         if failed and not any(word in candidate for word in ("失败", "错误", "无法", "不允许", "未成功", "error", "未完成")):
@@ -399,10 +245,10 @@ class AgentToolLoop:
 
     def _execute_region_skill(self, skill_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """直接调用白名单 Region Skill（真实写 Region Store；不绕过 Registry 校验）。"""
-        result = self.container.skills.execute(
+        result = self.skills.execute(
             skill_name,
             arguments,
-            container=self.container,
+            container=self.application,
             preconditions={"application_supported": True},
         )
         if not result.success or not isinstance(result.output, dict):
@@ -458,7 +304,7 @@ class AgentToolLoop:
         if denied is not None:
             return denied
         try:
-            result = self.container.task_service.cancel_task(task_id)
+            result = self.task_service.cancel_task(task_id)
             return {"ok": True, "action": "cancel_task", **result}
         except Exception as exc:  # noqa: BLE001 - AppError 统一转成 Agent 可见错误
             return {"ok": False, "error": getattr(exc, "code", "CANCEL_FAILED"), "message": str(getattr(exc, "message", exc)), "taskId": task_id}
@@ -468,7 +314,7 @@ class AgentToolLoop:
         if denied is not None:
             return denied
         try:
-            task = self.container.task_service.retry_task(task_id)
+            task = self.task_service.retry_task(task_id)
             return {
                 "ok": True,
                 "action": "retry_task",
@@ -483,10 +329,10 @@ class AgentToolLoop:
         denied = self._permission_gate(prompt=prompt, action_key="export_report", action="导出报告")
         if denied is not None:
             return denied
-        task = self.container.store.get_task(task_id)
+        task = self.query.get_task(task_id)
         if task is None:
             return {"ok": False, "error": "TASK_NOT_FOUND", "message": f"任务不存在：{task_id}"}
-        result = self.container.store.get_result(task_id)
+        result = self.query.get_result(task_id)
         if result is None:
             return {"ok": False, "error": "RESULT_NOT_READY", "status": task.status.value, "message": "任务结果尚未就绪，不能导出报告。"}
         metrics = result.get("metrics") or {}
@@ -547,62 +393,17 @@ class AgentToolLoop:
         }
 
     def _task_audit_summary(self, task_id: str) -> dict[str, Any]:
-        task = self.container.store.get_task(task_id)
-        if task is None:
-            return {"ok": False, "error": "TASK_NOT_FOUND", "message": f"任务不存在：{task_id}"}
-        entries = self.container.store.get_audit_log(task_id)
-        kinds = Counter(str(e.get("kind") or "unknown") for e in entries)
-        stages = Counter(str(e.get("stage") or "unknown") for e in entries)
-        skill_calls = [
-            {
-                "stage": e.get("stage"),
-                "skill": e.get("skill"),
-                "status": e.get("status") or e.get("result", {}).get("status") if isinstance(e.get("result"), dict) else e.get("status"),
-            }
-            for e in entries
-            if e.get("kind") == "skill_call"
-        ]
-        fallback_count = sum(1 for e in entries if e.get("fallbackUsed") or str(e.get("source") or "").upper() not in ("LLM", "RULE", ""))
-        return {
-            "ok": True,
-            "taskId": task_id,
-            "status": task.status.value,
-            "count": len(entries),
-            "kindCounts": dict(kinds),
-            "stageCounts": dict(stages),
-            "skillCalls": skill_calls[-30:],
-            "llmFallbackOrNonLlmCount": fallback_count,
-            "recent": [{"stage": e.get("stage"), "kind": e.get("kind"), "skill": e.get("skill"), "at": e.get("at")} for e in entries[-10:]],
-            "note": "这是任务审计摘要（任务级）；Agent 工具循环 trace 在本次 turnAudit.agentLoop 中。",
-        }
+        return self.query.audit_summary(task_id)
 
     # ----------------------------------------------------- long-term user memory
     def _recall_preferences(self, memory_key: str) -> dict[str, Any]:
-        memory = self.container.store.get_agent_memory(memory_key or "anonymous")
-        return {"ok": True, "memoryKey": memory_key or "anonymous", "preferences": memory.get("preferences") or {}, "updatedAt": memory.get("updatedAt")}
+        return self.query.recall_preferences(memory_key)
 
     def _remember_preference(self, memory_key: str, key: str, value: str, note: str, prompt: str) -> dict[str, Any]:
         denied = self._permission_gate(prompt=prompt, action_key="remember_preference", action="保存长期用户偏好")
         if denied is not None:
             return denied
-        actual_key = (memory_key or "anonymous").strip() or "anonymous"
-        now = utc_now_iso()
-        pref = {"key": key.strip(), "value": value.strip(), "note": (note or "").strip(), "updatedAt": now}
-
-        def mutate(memory: dict[str, Any]) -> None:
-            preferences = dict(memory.get("preferences") or {})
-            preferences[pref["key"]] = pref
-            memory["preferences"] = preferences
-            memory["updatedAt"] = now
-
-        self.container.store.mutate_agent_memory(actual_key, mutate)
-        return {
-            "ok": True,
-            "action": "remember_user_preference",
-            "memoryKey": actual_key,
-            "preference": pref,
-            "message": "已保存到该用户的长期记忆；后续会话（同一 userId）会带出该偏好。不会自动覆盖用户本轮明确指定的参数。",
-        }
+        return self.query.save_preference(memory_key, key, value, note)
 
     # ------------------------------------------------------------------ loop
     def run(
@@ -681,7 +482,7 @@ class AgentToolLoop:
                     "areaSquareMeters": region.get("areaSquareMeters"),
                     "radiusMeters": region.get("radiusMeters"),
                 } if region else None,
-                "parameters": _params_compact(response.get("parameters")),
+                "parameters": params_compact(response.get("parameters")),
                 "hasDraft": bool(response.get("draft")),
                 "draftRegionId": (response.get("draft") or {}).get("regionId") if isinstance(response.get("draft"), dict) else None,
                 "error": response.get("turnAudit", {}).get("error"),

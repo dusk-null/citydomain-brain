@@ -26,12 +26,16 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from app.agent.conversation.budget import AgentBudgetExceeded, AgentLoopStopped
-from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
-from app.agent.conversational_llm import ConversationalGate
-from app.agent.tool_loop import AgentLoopOutcome, AgentToolLoop
+from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
+from app.application.agent_dto import AgentChatRequest, AgentChatResponse
+from app.application.ports import (
+    AgentConversationWorkflowPort,
+    AgentLoopOutcomePort,
+    AgentSessionStorePort,
+    AgentToolLoopPort,
+    ConversationalGatePort,
+)
 from app.domain.events import utc_now_iso
-from app.schemas.agent import AgentChatRequest, AgentChatResponse
 
 logger = logging.getLogger(__name__)
 
@@ -131,15 +135,28 @@ def _looks_like_draft_followup(text: str) -> bool:
 
 
 class AgentChatService:
-    def __init__(self, container: Any) -> None:
-        self.container = container
-        self.graph, self.nodes = build_conversation_workflow(container)
-        self.chat_gate = ConversationalGate(container.settings)
-        self.agent_loop = AgentToolLoop(container)
+    def __init__(
+        self,
+        *,
+        settings: Any,
+        session_store: AgentSessionStorePort,
+        conversation_workflow: AgentConversationWorkflowPort,
+        conversation_nodes: Any,
+        conversation_node_names: tuple[str, ...],
+        conversational_gate: ConversationalGatePort,
+        tool_loop: AgentToolLoopPort,
+    ) -> None:
+        self.settings = settings
+        self.session_store = session_store
+        self.graph = conversation_workflow
+        self.nodes = conversation_nodes
+        self._conversation_node_names = conversation_node_names
+        self.chat_gate = conversational_gate
+        self.agent_loop = tool_loop
 
     # ---------------------------------------------------------------- session
     def _get_session(self, session_id: str) -> dict[str, Any]:
-        stored = self.container.store.get_agent_session(session_id)
+        stored = self.session_store.get_agent_session(session_id)
         return copy.deepcopy(stored) if stored else {}
 
     def _save_session(
@@ -177,7 +194,7 @@ class AgentChatService:
                 }
             )
 
-        self.container.store.mutate_agent_session(session_id, mutate)
+        self.session_store.mutate_agent_session(session_id, mutate)
 
     def _append_chat_history(self, session_id: str, user_message: str, assistant_message: str) -> None:
         """记录最近 12 条闲聊/元问题消息；仅用于对话理解，不改变区域/参数/任务状态。"""
@@ -189,7 +206,7 @@ class AgentChatService:
                 history.append({"role": "assistant", "content": assistant_message.strip()[:4000]})
             session["chatHistory"] = history[-12:]
 
-        self.container.store.mutate_agent_session(session_id, mutate)
+        self.session_store.mutate_agent_session(session_id, mutate)
 
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         """会话回合审计（默认 SQLite 持久化）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
@@ -242,7 +259,7 @@ class AgentChatService:
                 base_region_id = req.current_region_id or previous_draft.get("regionId")
 
         started_monotonic = time.monotonic()
-        timeout_seconds = max(0.05, float(getattr(self.container.settings, "agent_turn_timeout_seconds", 60.0)))
+        timeout_seconds = max(0.05, float(getattr(self.settings, "agent_turn_timeout_seconds", 60.0)))
         deadline_monotonic = started_monotonic + timeout_seconds
         previous_clarification_rounds = int(previous.get("clarificationRounds", 0))
         confirmation_requested = False
@@ -338,7 +355,7 @@ class AgentChatService:
         supported = bool(final.get("supported", True))
         clarifications = list(final.get("clarifications") or [])
         task_created = final.get("task_created") if isinstance(final.get("task_created"), dict) else None
-        settings = self.container.settings
+        settings = self.settings
         started = float(prepared.get("started_monotonic") or time.monotonic())
         awaiting_clarification = bool(final.get("awaiting_clarification", False))
         budget: dict[str, Any] = {
@@ -421,7 +438,7 @@ class AgentChatService:
             "capabilityPlan": final.get("capability_plan") or {},
             "workflow": {
                 "graph": "agent_conversation",
-                "nodes": list(CONVERSATION_NODE_NAMES),
+                "nodes": list(self._conversation_node_names),
                 "parseSource": final.get("parse_source"),
                 "warnings": warnings,
             },
@@ -437,7 +454,7 @@ class AgentChatService:
         """每轮澄清轮次上限：确认动作不受限（用户可手动补齐后确认）；超限显式失败而非无限追问。"""
         if prepared.get("confirmation_requested") or prepared.get("manual_context_overrides"):
             return None
-        limit = int(getattr(self.container.settings, "agent_max_clarification_rounds", 6))
+        limit = int(getattr(self.settings, "agent_max_clarification_rounds", 6))
         previous_rounds = int(prepared.get("previous_clarification_rounds") or 0)
         if limit > 0 and previous_rounds >= limit:
             return (
@@ -457,7 +474,7 @@ class AgentChatService:
         tool_calls_used: int = 0,
     ) -> dict[str, Any]:
         """构造可被 AgentChatResponse 校验的显式失败响应；仅在 task_created 确实存在时接受该任务（不伪造）。"""
-        settings = self.container.settings
+        settings = self.settings
         supported = bool(task_created)
         events: list[dict[str, Any]] = []
         if task_created:
@@ -493,7 +510,7 @@ class AgentChatService:
             "capabilityPlan": {},
             "workflow": {
                 "graph": "agent_conversation",
-                "nodes": list(CONVERSATION_NODE_NAMES),
+                "nodes": list(self._conversation_node_names),
                 "parseSource": "ERROR",
                 "warnings": [message],
             },
@@ -521,7 +538,7 @@ class AgentChatService:
         llm_audit: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """寒暄/元问题/LLM 闲聊回复：不进入分析图、不修改既有会话草稿、不创建任务。"""
-        settings = self.container.settings
+        settings = self.settings
         text = (reply or "").strip() or _GREETING_REPLY
         elapsed_ms = round(max(0.0, time.monotonic() - float(prepared.get("started_monotonic") or time.monotonic())) * 1000.0, 1)
         budget = {
@@ -582,7 +599,7 @@ class AgentChatService:
             "capabilityPlan": {},
             "workflow": {
                 "graph": "agent_conversation",
-                "nodes": list(CONVERSATION_NODE_NAMES),
+                "nodes": list(self._conversation_node_names),
                 "parseSource": parse_source,
                 "warnings": [],
             },
@@ -688,7 +705,7 @@ class AgentChatService:
         return "; ".join(parts)
 
     @staticmethod
-    def _attach_agent_loop(response: dict[str, Any], outcome: AgentLoopOutcome) -> None:
+    def _attach_agent_loop(response: dict[str, Any], outcome: AgentLoopOutcomePort) -> None:
         trace = {
             "traceVersion": outcome.llm_audit.get("promptVersion") or "agent_loop_v3.0.0",
             "steps": outcome.steps,
@@ -718,7 +735,7 @@ class AgentChatService:
         session = self._get_session(prepared["session_id"])
         history = list(session.get("chatHistory") or [])
         memory_key = str(prepared.get("memory_key") or prepared["session_id"])
-        memory = self.container.store.get_agent_memory(memory_key)
+        memory = self.session_store.get_agent_memory(memory_key)
         loop_context = self._loop_session_context(session)
         if memory.get("preferences"):
             loop_context += "; longTermPreferences=" + json.dumps(memory["preferences"], ensure_ascii=False)

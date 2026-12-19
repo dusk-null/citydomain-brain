@@ -15,8 +15,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from app.agent.graph.builder import NODE_NAMES
-from app.agent.graph.checkpoint import save_checkpoint_after_node
+from app.application.ports import AnalysisWorkflowPort, EventPublisherPort, TaskStorePort
+from app.application.workspace_registry import WorkspaceRegistry
 from app.core.exceptions import AppError, TaskCancelledError
 from app.domain.enums import TaskStatus
 from app.domain.events import utc_now_iso
@@ -26,12 +26,23 @@ logger = logging.getLogger(__name__)
 
 
 class TaskExecutor:
-    def __init__(self, container: Any) -> None:
-        self.container = container
-        self.settings = container.settings
-        self.store = container.store
-        self.publisher = container.publisher
-        self.graph = container.graph
+    def __init__(
+        self,
+        settings: Any,
+        *,
+        store: TaskStorePort,
+        publisher: EventPublisherPort,
+        workspaces: WorkspaceRegistry,
+        workflow: AnalysisWorkflowPort,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.publisher = publisher
+        self.workspaces = workspaces
+        self.workflow = workflow
+        self.graph = workflow.graph
+        self.nodes = workflow.nodes
+        self.node_names = workflow.node_names
         self._pool = ThreadPoolExecutor(
             max_workers=max(1, int(self.settings.task_max_workers)),
             thread_name_prefix="cdb-task",
@@ -123,7 +134,7 @@ class TaskExecutor:
                     "message": "任务已进入后台执行",
                 },
             )
-            self.container.create_workspace(task_id)
+            self.workspaces.create(task_id)
             initial_state: dict[str, Any] = {
                 "task_id": task.taskId,
                 "session_id": task.sessionId,
@@ -144,7 +155,7 @@ class TaskExecutor:
             checkpoint = self.store.get_task_checkpoint(task_id) if hasattr(self.store, "get_task_checkpoint") else None
             final_state = self._resume_from_checkpoint(task_id, checkpoint) if checkpoint else None
             if final_state is None:
-                final_state = self.graph.invoke(initial_state, {"recursion_limit": 80})
+                final_state = self.workflow.invoke(initial_state)
             self._finish_success(task_id, final_state, started_monotonic)
         except TaskCancelledError:
             logger.info("task %s cancelled cooperatively at checkpoint", task_id)
@@ -168,38 +179,38 @@ class TaskExecutor:
                     store.delete_task_checkpoint(task_id)
             except Exception:  # noqa: BLE001
                 logger.warning("failed to cleanup task checkpoint task=%s", task_id, exc_info=True)
-            self.container.remove_workspace(task_id)
+            self.workspaces.remove(task_id)
 
     def _resume_from_checkpoint(self, task_id: str, checkpoint: dict[str, Any]) -> dict[str, Any] | None:
         """阶段 27：从最近 checkpoint 恢复——载入 workspace/state，只执行剩余线性节点。"""
         node = str(checkpoint.get("node") or "")
-        if node not in NODE_NAMES:
+        if node not in self.node_names:
             logger.warning("unknown checkpoint node task=%s node=%s; fallback to full rerun", task_id, node)
             return None
         try:
             workspace = pickle.loads(checkpoint["workspaceBlob"])
-            self.container.restore_workspace(task_id, workspace)
+            self.workspaces.restore(task_id, workspace)
             state = dict(checkpoint.get("state") or {})
             state["task_id"] = task_id
         except Exception:  # noqa: BLE001
             logger.warning("checkpoint restore failed task=%s node=%s; fallback to full rerun", task_id, node, exc_info=True)
             return None
-        start_index = NODE_NAMES.index(node) + 1
+        start_index = self.node_names.index(node) + 1
         if node == "persist_result":
             # requeue 清理了旧 results/layers，最后一步需要重新持久化
-            start_index = NODE_NAMES.index("persist_result")
+            start_index = self.node_names.index("persist_result")
         try:
             self.store.append_audit(task_id, {"stage": "resume", "kind": "task_resume", "fromNode": node})
         except Exception:  # noqa: BLE001
             logger.warning("failed to append resume audit task=%s", task_id, exc_info=True)
-        logger.warning("task %s resuming from checkpoint node=%s next=%s", task_id, node, NODE_NAMES[start_index] if start_index < len(NODE_NAMES) else "END")
-        for name in NODE_NAMES[start_index:]:
-            fn = getattr(self.container.nodes, name)
+        logger.warning("task %s resuming from checkpoint node=%s next=%s", task_id, node, self.node_names[start_index] if start_index < len(self.node_names) else "END")
+        for name in self.node_names[start_index:]:
+            fn = self.workflow.node_callable(name)
             state_before = dict(state)
             update = fn(state_before)
             if isinstance(update, dict):
                 state.update(update)
-            save_checkpoint_after_node(self.container, task_id, name, state_before, update if isinstance(update, dict) else {})
+            self.workflow.save_checkpoint(task_id, name, state_before, update if isinstance(update, dict) else {})
         return state
 
     def _finish_success(self, task_id: str, final_state: dict[str, Any], started: float) -> None:

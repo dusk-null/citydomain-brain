@@ -6,6 +6,7 @@ import re
 
 from app.agent.region_parser import rule_parse_region
 from app.agent.schemas import ParsedRequest
+from app.domain.parsing import _to_int
 
 SUPPORTED_KEYWORDS = ("药店", "药房", "医药零售", "药店选址")
 UNSUPPORTED_KEYWORDS = (
@@ -30,24 +31,6 @@ UNSUPPORTED_KEYWORDS = (
     "养老院",
     "加油站",
 )
-_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-
-
-def _to_int(token: str) -> int | None:
-    token = token.strip()
-    if token.isdigit():
-        return int(token)
-    if token in _CN_NUM:
-        return _CN_NUM[token]
-    if token.startswith("十") and len(token) == 2 and token[1] in _CN_NUM:
-        return 10 + _CN_NUM[token[1]]
-    if len(token) == 2 and token.endswith("十") and token[0] in _CN_NUM:
-        return _CN_NUM[token[0]] * 10
-    if len(token) == 3 and token[1] == "十" and token[0] in _CN_NUM and token[2] in _CN_NUM:
-        return _CN_NUM[token[0]] * 10 + _CN_NUM[token[2]]
-    return None
-
-
 _NUM = r"(\d+|[一二两三四五六七八九十]{1,3})"
 _TARGET = r"(?:药店|药房|候选点|候选位置|候选|新店|网点|门店|设施|位置)"
 _COUNT_PATTERNS = [
@@ -89,12 +72,6 @@ _THRESHOLD_PATTERNS = [
 ]
 
 
-_BARE_COUNT_RE = re.compile(
-    r"^\s*(?:那就|那|就|要|选|推荐|新增|改成|改为|调整为|换成)?\s*(\d+|[一二两三四五六七八九十]{1,3})\s*"
-    r"(?:家|个|处|座|所)?\s*(?:药店|药房|候选点|候选)?\s*(?:吧|好了)?\s*[。.!！]?\s*$"
-)
-
-
 def _extract_count(text: str) -> int | None:
     for pattern in (*_COUNT_CORRECTION_PATTERNS, *_COUNT_PATTERNS):
         match = pattern.search(text)
@@ -103,14 +80,6 @@ def _extract_count(text: str) -> int | None:
             if value is not None:
                 return value
     return None
-
-
-def parse_bare_count(text: str) -> int | None:
-    """解析澄清追问的短回答（如“2”/“两家”/“就三家吧”）；只返回整数，不猜测其他参数。"""
-    match = _BARE_COUNT_RE.match((text or "").strip())
-    if not match:
-        return None
-    return _to_int(match.group(1))
 
 
 def _extract_threshold(text: str) -> float | None:

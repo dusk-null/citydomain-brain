@@ -19,7 +19,9 @@ from app.agent.post_validation import POST_VALIDATION_VERSION, validate_outputs
 from app.agent.registry.capabilities import build_default_registry
 from app.application.layer_builder import build_layers
 from app.application.map_data_service import bbox_wgs84_to_gcj02
+from app.application.ports import EventPublisherPort, RequestParserPort, TaskStorePort
 from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
+from app.application.services import ApplicationServices
 from app.application.workspace import TaskWorkspace
 from app.core.exceptions import AppError, TaskCancelledError
 from app.domain.dataset import UnifiedDataset
@@ -155,20 +157,34 @@ def _needs_water_fallback(effective_mode: str, water_metric: Any, water_meta: di
 
 
 class WorkflowNodes:
-    def __init__(self, container: Any) -> None:
-        self.container = container
-        self.store = container.store
-        self.publisher = container.publisher
-        self.applications = container.applications
-        self.parser = container.parser
-        self.explainer = container.explainer
-        self.map_data = container.map_data
-        self.normalizer = container.normalizer
-        self.capabilities = container.capabilities
+    def __init__(
+        self,
+        *,
+        task_store: TaskStorePort,
+        publisher: EventPublisherPort,
+        application: ApplicationServices,
+        parser: RequestParserPort,
+        explainer: Any,
+        capabilities: Any,
+        skills: Any,
+        workspace_getter: Any,
+    ) -> None:
+        self.store: TaskStorePort = task_store
+        self.publisher: EventPublisherPort = publisher
+        self.application = application
+        self.settings = application.settings
+        self.applications = application.applications
+        self.map_data = application.map_data
+        self.normalizer = application.normalizer
+        self.parser = parser
+        self.explainer = explainer
+        self.capabilities = capabilities
+        self.skills = skills
+        self._workspace_getter = workspace_getter
 
     # --------------------------------------------------------------- helpers
     def _ws(self, task_id: str) -> TaskWorkspace:
-        return self.container.get_workspace(task_id)
+        return self._workspace_getter(task_id)
 
     def _checkpoint(self, task_id: str) -> None:
         if self.store.is_cancel_requested(task_id):
@@ -288,7 +304,7 @@ class WorkflowNodes:
         baseline_mask = matrix.get("baselineMask") or []
         weights = [0.0 if (idx < len(baseline_mask) and baseline_mask[idx]) else w for idx, w in enumerate(demand_weights)]
         try:
-            skill_result = self.container.skills.execute(
+            skill_result = self.skills.execute(
                 "optimization.solve_mclp",
                 {
                     "weights": weights,
@@ -297,7 +313,7 @@ class WorkflowNodes:
                     "timeLimitSeconds": float(time_limit),
                     "candidateCount": len(pool),
                 },
-                container=self.container,
+                container=self.application,
                 preconditions={},
             )
             self._audit_skill(task_id, "run_optimization_network", skill_result)
@@ -531,10 +547,10 @@ class WorkflowNodes:
         ws = self._ws(task_id)
         ws.region = region
         # 阶段 16：地图视图定位（center/bbox）改由白名单 Skill `map.locate_region`（Registry）提供；算法=RegionService.get_region。
-        viewport_result = self.container.skills.execute(
+        viewport_result = self.skills.execute(
             "map.locate_region",
             {"regionId": region.regionId},
-            container=self.container,
+            container=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "acquire_region_data", viewport_result)
@@ -615,10 +631,10 @@ class WorkflowNodes:
         # 阶段 13：空间数据标准化改由白名单 Skill `spatial.normalize`（Registry）执行；
         # 内部仍调用同一 SpatialNormalizer.normalize_all（坐标统一/裁剪/几何有效性处理），输出重建为 UnifiedDataset。
         raw_payload = {key: ds.model_dump(mode="json") for key, ds in outcome.datasets.items()}
-        skill_result = self.container.skills.execute(
+        skill_result = self.skills.execute(
             "spatial.normalize",
             {"regionId": region.regionId, "datasets": raw_payload},
-            container=self.container,
+            container=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "normalize_spatial_data", skill_result)
@@ -681,7 +697,7 @@ class WorkflowNodes:
         outcome = ws.acquisition
         # 阶段 11：环境诊断改由白名单 Skill `environment.detect`（Registry）执行；toolbox 仍调用同一 analyze_environment 算法。
         datasets_payload = {key: dataset.model_dump(mode="json") for key, dataset in ws.datasets.items()}
-        skill_result = self.container.skills.execute(
+        skill_result = self.skills.execute(
             "environment.detect",
             {
                 "regionId": ws.region.regionId,
@@ -690,7 +706,7 @@ class WorkflowNodes:
                 "networkDiagnosticsReason": outcome.network_diagnostics_reason if outcome else None,
                 "dataMode": state.get("effective_data_mode", "REAL"),
             },
-            container=self.container,
+            container=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "detect_environment", skill_result)
@@ -725,7 +741,7 @@ class WorkflowNodes:
         }
         self._require("euclidean_coverage", availability)
         internal = strategy.internal
-        settings = self.container.settings
+        settings = self.settings
         algorithms = {
             "coverage": {
                 "name": COVERAGE_ALGORITHM,
@@ -813,7 +829,7 @@ class WorkflowNodes:
         threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
         # 阶段 12：覆盖分析改由白名单 Skill `coverage.euclidean`（Registry）执行；
         # includeGeometry=true 返回米制 GeoJSON 以重建既有 CoverageResult，供后续候选/MCLP 使用（不改变算法）。
-        skill_result = self.container.skills.execute(
+        skill_result = self.skills.execute(
             "coverage.euclidean",
             {
                 "regionId": region.regionId,
@@ -822,7 +838,7 @@ class WorkflowNodes:
                 "bufferResolution": int(strategy.internal.get("bufferResolution", 16)),
                 "includeGeometry": True,
             },
-            container=self.container,
+            container=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "run_coverage_analysis", skill_result)
@@ -877,7 +893,7 @@ class WorkflowNodes:
         buffers: list[Any] = []
         for keyword in ("公园", "湖泊", "水库", "湿地"):
             try:
-                dataset = self.container.amap.fetch_pois(keyword, bbox_gcj, dataset_type="WATER_RISK_POI", max_pages=1)
+                dataset = self.map_data.fetch_water_risk_pois(keyword, bbox_gcj, max_pages=1)
             except Exception as exc:  # noqa: BLE001 - 兜底失败不影响主流程，只少一层候选过滤并披露
                 logger.warning("高德公园/水域 POI 兜底查询失败 keyword=%s: %s: %s", keyword, type(exc).__name__, exc)
                 continue
@@ -1126,7 +1142,7 @@ class WorkflowNodes:
         self._enter(task_id, "OPTIMIZING")
         ws = self._ws(task_id)
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        settings = self.container.settings
+        settings = self.settings
         k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
         if k == 0:
             # 仅分析现状：不运行 MCLP / What-if，保持同一 taskId 正常完成
@@ -1206,7 +1222,7 @@ class WorkflowNodes:
         def solve_for(k_value: int):
             # 阶段 14：MCLP 求解改由白名单 Skill `optimization.solve_mclp`（Registry）执行；
             # toolbox 仍调用同一 OR-Tools solve_mclp；由 summary 重建 McplpSolution 供后续选中/What-if 使用。
-            skill_result = self.container.skills.execute(
+            skill_result = self.skills.execute(
                 "optimization.solve_mclp",
                 {
                     "weights": weights,
@@ -1215,7 +1231,7 @@ class WorkflowNodes:
                     "timeLimitSeconds": time_limit,
                     "candidateCount": len(cands_by_index),
                 },
-                container=self.container,
+                container=self.application,
                 preconditions={},
             )
             self._audit_skill(task_id, "run_optimization", skill_result)
@@ -1671,7 +1687,7 @@ class WorkflowNodes:
                         "version": MCLP_VERSION,
                         "config": {
                             "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
-                            "timeLimitSeconds": self.container.settings.mclp_time_limit_seconds,
+                            "timeLimitSeconds": self.settings.mclp_time_limit_seconds,
                             "numSearchWorkers": 1,
                             "objective": "maximize sum_i w_i y_i",
                         },
@@ -1782,10 +1798,10 @@ class WorkflowNodes:
         bundle = build_report_bundle(ws.evidence)
         # 阶段 11：解释组织改由白名单 Skill `explanation.compose`（Registry）执行；
         # 该 Skill 只调用 ExplanationGenerator.polish（同一算法/数字回查）。工具失败时回退模板，不伪造 LLM 成功。
-        skill_result = self.container.skills.execute(
+        skill_result = self.skills.execute(
             "explanation.compose",
             {"evidence": ws.evidence, "templateSummary": bundle["summary"]},
-            container=self.container,
+            container=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "generate_explanation", skill_result)

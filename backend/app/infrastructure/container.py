@@ -1,22 +1,31 @@
-"""依赖容器：组装 providers、application services、Agent graph、executor 与存储。"""
+"""依赖容器：唯一组装入口。
+
+Infrastructure 负责选择 Store/Publisher/Providers 并组装 Application 用例；Agent 的具体图/ToolLoop/
+Gate 也在这一外层组合，但仍通过 Application 端口与用例服务调用业务能力。
+"""
 
 from __future__ import annotations
 
-import threading
 from typing import Any
 
+from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
+from app.agent.conversational_llm import ConversationalGate
 from app.agent.graph.builder import build_workflow
 from app.agent.llm import ExplanationGenerator, RequestParser
 from app.agent.registry.capabilities import build_default_registry
 from app.agent.skills.region_skills import build_default_skill_registry
+from app.agent.tool_loop import AgentToolLoop
 from app.application.agent_chat_service import AgentChatService
 from app.application.agent_parse_service import AgentParseService
+from app.application.agent_query_service import AgentQueryService
 from app.application.analysis_toolbox import AnalysisToolbox
 from app.application.map_data_service import MapDataService
 from app.application.region_service import RegionService
+from app.application.services import ApplicationServices
 from app.application.spatial_normalizer import SpatialNormalizer
 from app.application.task_service import TaskService
 from app.application.workspace import TaskWorkspace
+from app.application.workspace_registry import WorkspaceRegistry
 from app.applications.registry import ApplicationRegistry
 from app.core.config import MEMORY_DATABASE_URL, Settings
 from app.infrastructure.events import EventPublisher
@@ -45,19 +54,25 @@ class Container:
                 "不会静默回退到 InMemoryStore"
             )
         self.publisher = EventPublisher(self.store)
+        self.workspace_registry = WorkspaceRegistry()
+        self.workspaces = self.workspace_registry.workspaces
 
+        # ---- Providers：仅 Container 选择具体实现 ---------------------------------
         self.amap = AmapProvider(settings)
         self.osm = OsmProvider(settings)
         self.mock = MockDataProvider()
+
+        # ---- Application 用例服务 -------------------------------------------------
         self.applications = ApplicationRegistry()
         self.capabilities = build_default_registry()
-
         self.region_service = RegionService(self.store, self.amap)
         self.map_data = MapDataService(settings, self.amap, self.osm, self.mock)
         self.normalizer = SpatialNormalizer()
+        self.task_service = TaskService(settings, self.store, self.applications, self.publisher)
+
+        # ---- Agent 组件（由容器组装；不持有具体 Store/Provider 引用） ----------------
         self.parser = RequestParser(settings)
         self.explainer = ExplanationGenerator(settings)
-        # 阶段 8：GIS/数据/解释白名单 Skill 的 Application 入口（独立于任务执行图）
         self.toolbox = AnalysisToolbox(
             settings=settings,
             region_service=self.region_service,
@@ -66,40 +81,83 @@ class Container:
             normalizer=self.normalizer,
             explainer=self.explainer,
         )
+        self.application_services = ApplicationServices(
+            settings=settings,
+            applications=self.applications,
+            region_service=self.region_service,
+            map_data=self.map_data,
+            normalizer=self.normalizer,
+            toolbox=self.toolbox,
+            task_service=self.task_service,
+            explainer=self.explainer,
+        )
         self.skills = build_default_skill_registry()
-        self.agent_parse = AgentParseService(self)
-        self.agent_chat = AgentChatService(self)
+        self.agent_query = AgentQueryService(task_store=self.store, session_store=self.store)
+        self.agent_tool_loop = AgentToolLoop(
+            settings,
+            query_service=self.agent_query,
+            task_service=self.task_service,
+            skills=self.skills,
+            application=self.application_services,
+        )
+        self.chat_gate = ConversationalGate(settings)
+        self.conversation_graph, self.conversation_nodes = build_conversation_workflow(
+            application=self.application_services,
+            parser=self.parser,
+            skills=self.skills,
+        )
+        self.agent_chat = AgentChatService(
+            settings=settings,
+            session_store=self.store,
+            conversation_workflow=self.conversation_graph,
+            conversation_nodes=self.conversation_nodes,
+            conversation_node_names=CONVERSATION_NODE_NAMES,
+            conversational_gate=self.chat_gate,
+            tool_loop=self.agent_tool_loop,
+        )
+        self.agent_parse = AgentParseService(
+            region_store=self.store,
+            region_service=self.region_service,
+            parser=self.parser,
+            applications=self.applications,
+        )
 
-        self.workspaces: dict[str, TaskWorkspace] = {}
-        self._workspaces_lock = threading.RLock()
-
-        self.task_service = TaskService(settings, self.store, self.applications, self.publisher)
-
-        # 图节点通过 container 访问服务；State 仅保存可序列化数据
-        self.graph, self.nodes = build_workflow(self)
-        self.executor = TaskExecutor(self)
+        # ---- Analysis Workflow / Task Executor ------------------------------------
+        self.analysis_workflow = build_workflow(
+            task_store=self.store,
+            publisher=self.publisher,
+            application=self.application_services,
+            parser=self.parser,
+            explainer=self.explainer,
+            capabilities=self.capabilities,
+            skills=self.skills,
+            workspace_getter=self.workspace_registry.get,
+            checkpoint_hook_getter=lambda: getattr(self, "_checkpoint_hook", None),
+        )
+        self.graph = self.analysis_workflow.graph
+        self.nodes = self.analysis_workflow.nodes
+        self.executor = TaskExecutor(
+            settings,
+            store=self.store,
+            publisher=self.publisher,
+            workspaces=self.workspace_registry,
+            workflow=self.analysis_workflow,
+        )
         self.task_service.executor = self.executor
-        # 阶段 19：启动恢复——QUEUED 重新排队；上次进程中断的 RUNNING 重置为 QUEUED 并重跑。
-        # 在响应请求前完成提交；实际执行在后台线程池，跨实例通过 SQLite 原子 claim 保证只执行一次。
-        self.recovery = self.executor.recover_tasks() if hasattr(self.executor, "recover_tasks") else {}
+        # 启动恢复——QUEUED 重新排队；上次进程中断的 RUNNING 重置为 QUEUED 并重跑。
+        self.recovery = self.executor.recover_tasks()
 
     def create_workspace(self, task_id: str) -> TaskWorkspace:
-        with self._workspaces_lock:
-            ws = TaskWorkspace(task_id=task_id)
-            self.workspaces[task_id] = ws
-            return ws
+        return self.workspace_registry.create(task_id)
 
     def get_workspace(self, task_id: str) -> TaskWorkspace:
-        with self._workspaces_lock:
-            return self.workspaces[task_id]
+        return self.workspace_registry.get(task_id)
 
     def restore_workspace(self, task_id: str, workspace: TaskWorkspace) -> None:
-        with self._workspaces_lock:
-            self.workspaces[task_id] = workspace
+        self.workspace_registry.restore(task_id, workspace)
 
     def remove_workspace(self, task_id: str) -> None:
-        with self._workspaces_lock:
-            self.workspaces.pop(task_id, None)
+        self.workspace_registry.remove(task_id)
 
     def shutdown(self) -> None:
         self.executor.shutdown(wait=False)

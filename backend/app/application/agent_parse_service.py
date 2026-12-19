@@ -15,13 +15,13 @@ import threading
 import uuid
 from typing import Any
 
-from app.agent.rule_parser import parse_bare_count
-from app.agent.schemas import ParsedRequest, RegionIntent
+from app.application.agent_dto import AgentParseRequest
+from app.application.ports import RegionStorePort, RequestParserPort
 from app.core.exceptions import AppError
 from app.domain.events import utc_now_iso
 from app.domain.parameter import ParameterSpec, ResolutionResult
+from app.domain.parsing import ParsedRequest, RegionIntent, parse_bare_count
 from app.domain.region import RegionRecord
-from app.schemas.agent import AgentParseRequest
 
 _SOURCE_LABELS = {
     "USER_EXPLICIT": "用户显式输入",
@@ -45,8 +45,18 @@ def _area_km2(region: RegionRecord) -> str:
 
 
 class AgentParseService:
-    def __init__(self, container: Any) -> None:
-        self.container = container
+    def __init__(
+        self,
+        *,
+        region_store: RegionStorePort,
+        region_service: Any,
+        parser: RequestParserPort,
+        applications: Any,
+    ) -> None:
+        self.region_store = region_store
+        self.region_service = region_service
+        self.parser = parser
+        self.applications = applications
         self._drafts: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
@@ -93,8 +103,8 @@ class AgentParseService:
         base_region_id: str | None,
         previous_intent: dict[str, Any] | None,
     ) -> tuple[RegionRecord | None, dict[str, str] | None]:
-        store = self.container.store
-        region_service = self.container.region_service
+        store = self.region_store
+        region_service = self.region_service
         if intent.type == "ADMINISTRATIVE":
             normalized = self._normalize_admin_intent(intent)
             if not normalized.name:
@@ -269,7 +279,7 @@ class AgentParseService:
             }
             base_region_id = req.current_region_id or previous.get("regionId")
 
-        outcome = self.container.parser.parse(prompt, "PHARMACY")
+        outcome = self.parser.parse(prompt, "PHARMACY")
         parsed: ParsedRequest = outcome.parsed
         base_response: dict[str, Any] = {
             "sessionId": session_id,
@@ -295,7 +305,7 @@ class AgentParseService:
             )
             return base_response
 
-        strategy = self.container.applications.get("PHARMACY")
+        strategy = self.applications.get("PHARMACY")
         specs: list[ParameterSpec] = strategy.parameter_specs()
         known_names = {spec.name for spec in specs}
         new_parsed: dict[str, Any] = {}

@@ -9,12 +9,11 @@ from pyproj import Transformer
 from shapely.geometry import Point
 from shapely.ops import transform as shapely_transform
 
-from app.application.ports import RegionStorePort
+from app.application.ports import GeocoderPort, RegionStorePort
 from app.core.exceptions import AppError
 from app.domain.enums import CoordinateSystem, RegionType
 from app.domain.events import utc_now_iso
 from app.domain.region import RegionRecord
-from app.providers.amap.client import AmapProvider
 from app.spatial.coordinate.gcj02 import transform_gcj02_to_wgs84
 from app.spatial.coordinate.projection import project_to_metric, unproject_from_metric, utm_epsg_for_lonlat
 from app.spatial.geometry.validator import (
@@ -26,7 +25,7 @@ from app.spatial.geometry.validator import (
 
 
 class RegionService:
-    def __init__(self, store: RegionStorePort, amap: AmapProvider) -> None:
+    def __init__(self, store: RegionStorePort, amap: GeocoderPort) -> None:
         self.store = store
         self.amap = amap
 
