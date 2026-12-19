@@ -15,7 +15,7 @@ class CreateAnalysisTaskInput(SkillInput):
     regionId: str = Field(..., min_length=1, max_length=100, description="已确认且已落库的区域 ID")
     applicationType: Literal["PHARMACY"] = "PHARMACY"
     userPrompt: str = Field(..., min_length=1, max_length=4000, description="触发本次分析的对话需求（最近一次非确认类用户消息）")
-    dataMode: Literal["REAL", "MOCK", "AUTO"] | None = Field(default=None, description="用户确认时选择的数据模式；None 时由后端 Settings.data_mode 兜底")
+    dataMode: Literal["REAL", "MOCK"] | None = Field(default=None, description="用户确认时选择的数据模式；None 时由后端 Settings.data_mode 兜底")
     confirmed: Literal[True] = Field(..., description="必须由用户明确确认（开始分析/确认按钮/confirm=true）后才允许为 True")
     analysisConfig: dict[str, dict[str, Any]] = Field(
         default_factory=dict,

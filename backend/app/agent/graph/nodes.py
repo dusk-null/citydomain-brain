@@ -580,8 +580,6 @@ class WorkflowNodes:
         )
         outcome = self.map_data.acquire(region, requested, strategy)
         self._checkpoint(task_id)
-        if outcome.fallback:
-            self.publisher.publish(task_id, "data_mode_fallback", dict(outcome.fallback))
         self.store.update_task(
             task_id,
             lambda t: (
@@ -1447,8 +1445,6 @@ class WorkflowNodes:
         ]
         if effective_mode == "MOCK":
             extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
-        if outcome and outcome.fallback:
-            extras.append(f"AUTO 已降级为 MOCK：{outcome.fallback.get('reason')}；请求模式 AUTO、生效模式 MOCK，已全链路披露。")
         if coverage_only:
             extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
         elif solution is not None and not solution.has_solution:

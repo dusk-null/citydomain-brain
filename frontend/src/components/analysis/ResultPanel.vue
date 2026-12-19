@@ -70,7 +70,7 @@ async function retry() {
           <h1 class="rp-title">{{ result.displayName }}</h1>
           <span v-if="result.dataMode.effectiveDataMode === 'MOCK'" class="badge badge-orange">MOCK · 模拟数据</span>
           <span v-else class="badge badge-green">REAL · 真实数据</span>
-          <span v-if="result.dataMode.fallback?.fallbackApplied" class="badge badge-amber">AUTO 降级</span>
+          <span v-if="result.dataMode.fallback?.fallbackApplied" class="badge badge-amber">数据模式降级</span>
         </div>
         <div class="rp-sub">
           <span class="mono">{{ result.taskId }}</span>
@@ -222,7 +222,7 @@ async function retry() {
               不会伪造执行百分比，进度以阶段与过程事件为准；SSE 断线不会影响后台任务，重连后会自动恢复状态。
             </p>
             <div class="indeterminate"><i></i></div>
-            <div v-if="task.dataModeFallback?.fallbackApplied" class="warn-box">AUTO 已降级为 MOCK：{{ task.dataModeFallback.reason }}</div>
+            <div v-if="task.dataModeFallback?.fallbackApplied" class="warn-box">数据模式已降级为 MOCK：{{ task.dataModeFallback.reason }}</div>
             <p v-if="taskStore.loadingResult" class="field-hint"><span class="spinner"></span> 任务已完成，正在加载结果与图层…</p>
             <div v-if="taskStore.error" class="error-box">
               {{ taskStore.error }} <button class="link-btn" type="button" @click="retry">重试</button>

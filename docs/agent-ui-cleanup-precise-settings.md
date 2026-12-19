@@ -48,3 +48,42 @@
 
 - 审计数据仍在后端 store / turnAudit（可用于调试与 API），只是前端 UI 不再展示。
 - `onMapContextMenu` 只在浏览态取消选中；若结果页的 task layers 仍含 region 图层，取消的是当前草稿/选中区域（regionStore 区域覆盖），不会删除已完成任务或任务图层；如需清空任务结果可返回/重新开始。
+
+## 第二轮精简（用户验收续）
+
+用户进一步要求：
+
+- 删除输入区底部的 **开始分析** 按钮；只保留 AI 回复卡片（`RegionConfirmCard`）里的「开始分析」按钮让用户点击；在输入框回复“开始分析/确认/执行”等文本命令仍兼容。
+- 删除快捷提示词：`推荐 3 家药店`、`只分析现状`、`What-if 1 / 2 / 3 家`、`阈值 1.2 公里`。
+- 删除数据模式提示 `REAL：只使用真实数据；获取失败会明确失败，绝不静默改用 MOCK。`
+- 删除底部说明 `Enter 发送，Shift+Enter 换行。发送只做「解析区域 + 地图定位 + 参数回显」；点击「开始分析」或回复“开始分析”确认后才创建任务。`
+- 删除前端数据模式选择器（`REAL · 真实数据 / MOCK · 模拟演示 / AUTO · 优先真实`）与上下文条里的数据模式 chip。
+- 删除后端 **AUTO（优先真实）** 数据模式及自动降级为 MOCK 的逻辑。
+
+实现：
+
+- `frontend/src/components/chat/ChatComposer.vue`：移除 `quickPrompts`/快捷栏、`start-analysis` 按钮、模式 select、`dataModeHint`、`flow-hint`；输入区仅保留文本框 + 发送按钮；`sendDisabled` 仍处理解析/创建中状态；Enter 发送、Shift+Enter 换行仍有效。
+- `frontend/src/components/chat/ContextStatusBar.vue`：移除 `ctx-mode` chip 与 `modeTitle`；上下文条只显示区域/半径/新增数量。
+- `frontend/src/stores/agent.ts`：`defaultDataMode()` 仅接受 `MOCK` 或默认 `REAL`（不再接受 `AUTO`）；`dataMode` 仍作为不可见的内部请求字段（默认来自 `VITE_DEFAULT_DATA_MODE`，本地 `.env` 为 REAL），用于 API 兼容/评测 MOCK 场景。
+- `frontend/src/api/types.ts` `DataMode = 'REAL' | 'MOCK'`；`vite-env.d.ts`、`utils/format.ts` 移除 AUTO 标签；残留 fallback 文案从“AUTO 降级”改为“数据模式降级”。
+- 后端：
+  - `domain/enums.py::DataMode` 删除 `AUTO`；
+  - `schemas/task.py`、`schemas/agent.py`、`agent/skills/task_skills.py`、`agent/skills/analysis_skills.py` 的 dataMode Literal 只允许 REAL/MOCK（AUTO 请求返回 422）；
+  - `application/task_service.py` 支持列表 REAL/MOCK；
+  - `application/map_data_service.py::acquire` 删除 AUTO 自动降级/`allow_auto_mock_fallback` 分支：REAL 失败直接抛 `DATA_PROVIDER_ERROR`，绝不自动切 MOCK；MOCK 仍可按 API 显式调用（测试/评测/演示用）；
+  - `core/config.py` 删除 `allow_auto_mock_fallback`；`/health` 删除 `autoMockFallbackAllowed`；`backend/.env.example` 删除 `ALLOW_AUTO_MOCK_FALLBACK`；
+  - `application/report_builder.py` 删除 AUTO 文案/降级披露；`agent/graph/nodes.py` 删除自动降级发布与 AUTO 限制文案；事件枚举 `data_mode_fallback` 作为历史兼容保留但不再会产生。
+- E2E 更新：
+  - `e2e-mock.mjs` 增加 `page.route('**/api/v1/agent/chat/stream')` 拦截，把测试请求 `dataMode` 固定为 `MOCK`（仅测试脚本，产品 UI 无数据模式开关）；断言快捷栏/模式 select/提示/底部开始按钮/`ctx-mode` 均不存在；初始上下文不再含 REAL；确认按钮改用对话内 AI 确认卡片 `confirm-start`。
+  - `e2e-real-chat.mjs` 删除模式 select 操作和上下文 REAL 断言。
+
+验证：
+
+- 后端 Ruff 通过；全量 pytest：**308 passed, 1 skipped, 2048 warnings（23.89 s）**（原 309：移除 2 个 AUTO fallback 用例 + 新增 1 个 AUTO 请求被拒绝用例；警告数随旧用例移除下降）。
+- 前端：typecheck / lint / Node 测试 10 项 / build 通过；JS **1,436.39 kB / gzip 489.87 kB**；CSS 61.84 kB / gzip 11.40 kB。
+- 重启最新服务（backend job `pwsh-6b747b12f7d244e5`、frontend job `pwsh-10b922c2522d4802`）后 `e2e-mock.mjs` **ALL GOOD**：
+  - 初始无 quick chips / mode select / mode-hints / flow-hint / 底部开始按钮 / ctx-mode；
+  - 右键取消选中、对话改半径 1000m（`LLM_PARSED`）、AI 确认卡 `confirm-start` 开始任务；
+  - 任务 `task_2fb35afe9e2d4fef` 结果通过；仅现状任务 `task_969e34f662524991` 通过；刷新恢复通过；
+  - 由于前端无数据模式选择，MOCK E2E 通过请求拦截强制 `dataMode=MOCK`，不改变产品行为。
+- `/health` 不再返回 `autoMockFallbackAllowed`，`configuredDataMode=REAL`。

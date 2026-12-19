@@ -43,7 +43,7 @@ export const EVENT_LABELS: Record<KnownEventType, string> = {
   task_completed: '任务完成',
   task_failed: '任务失败',
   task_cancelled: '任务已取消',
-  data_mode_fallback: 'AUTO 降级为 MOCK',
+  data_mode_fallback: '数据模式降级为 MOCK',
 }
 
 export function eventLabel(eventType: string): string {

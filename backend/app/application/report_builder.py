@@ -6,7 +6,7 @@ from typing import Any
 
 TEMPLATE_VERSION = "1.0.0"
 
-_DATA_MODE_LABEL = {"REAL": "真实数据（REAL）", "MOCK": "模拟数据（MOCK）", "AUTO": "自动模式（AUTO）"}
+_DATA_MODE_LABEL = {"REAL": "真实数据（REAL）", "MOCK": "模拟数据（MOCK）"}
 
 
 def _fmt_money_like(value: float, digits: int = 2) -> str:
@@ -32,7 +32,6 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     data_mode = evidence.get("dataMode", {})
     effective_mode = data_mode.get("effectiveDataMode")
     requested_mode = data_mode.get("requestedDataMode")
-    fallback = data_mode.get("fallback") or {}
     is_mock = effective_mode == "MOCK"
     limitations = evidence.get("limitations", []) or []
     selected_ids = evidence.get("selectedCandidateIds", []) or []
@@ -61,14 +60,10 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
         mode_prefix = "【模拟数据 MOCK】本次结果基于程序生成的模拟数据，仅用于演示，不代表任何真实地理事实或真实人口分布。"
     elif effective_mode == "REAL":
         mode_prefix = ""
-    elif requested_mode == "AUTO":
-        mode_prefix = "【AUTO 模式】本次结果使用真实数据。"
 
     summary_parts: list[str] = []
     if mode_prefix:
         summary_parts.append(mode_prefix)
-    if fallback.get("fallbackApplied"):
-        summary_parts.append(f"请求数据模式为 AUTO，真实数据获取失败（{fallback.get('reason', '未知原因')}），已按配置 AUTO 已降级为 MOCK 模拟数据，并通过事件、结果元数据与界面全链路披露。")
     summary_parts.append(
         f"在“{region_name}”区域（约 {area_km2:.2f} km²）内共识别 {facility_count} 家药店；"
         f"以 {threshold:g} 米欧氏距离为服务半径，面积覆盖率为 {_pct(ratio)}"
@@ -92,8 +87,6 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
 
     data_section: list[str] = []
     data_section.append(f"申请数据模式：{requested_mode}；实际生效数据模式：{effective_mode}。")
-    if fallback.get("fallbackApplied"):
-        data_section.append(f"AUTO 模式降级：{fallback.get('reason', '')}。已通过事件、结果元数据和界面全链路披露。")
     if is_mock:
         data_section.append("当前使用显式模拟数据（MOCK）：药店、道路、水系、桥梁均为程序生成的演示数据，不能用于现实决策。")
     provider_counts: dict[str, int] = {}

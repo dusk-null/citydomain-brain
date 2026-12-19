@@ -19,7 +19,6 @@ class CoordinateSystem(StrEnum):
 class DataMode(StrEnum):
     REAL = "REAL"
     MOCK = "MOCK"
-    AUTO = "AUTO"
 
 
 class QualityStatus(StrEnum):

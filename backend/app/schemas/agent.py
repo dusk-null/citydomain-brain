@@ -47,7 +47,7 @@ class AgentChatRequest(BaseModel):
     context: AgentParseContext | None = Field(default=None, description="前端会话草稿（可选）；不传时沿用服务端 sessionId 草稿")
     user_id: str | None = Field(default=None, alias="userId", max_length=128, description="可选匿名长期记忆键；缺省使用 sessionId")
     confirm: bool = Field(default=False, description="用户点击「开始分析」确认按钮时为 true：跳过重新解析，按会话草稿确认并创建任务")
-    data_mode: Literal["REAL", "MOCK", "AUTO"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
+    data_mode: Literal["REAL", "MOCK"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
 
     @model_validator(mode="after")
     def _require_message_or_confirm(self) -> AgentChatRequest:

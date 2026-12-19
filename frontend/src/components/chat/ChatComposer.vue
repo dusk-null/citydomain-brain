@@ -5,46 +5,15 @@ import { useRouter } from 'vue-router'
 import { useStartAnalysis } from '@/composables/useStartAnalysis'
 import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
-import { useTaskStore } from '@/stores/task'
 
 const agent = useAgentStore()
 const chat = useChatStore()
-const taskStore = useTaskStore()
 const { start } = useStartAnalysis()
 const router = useRouter()
 
 const prompt = ref('')
 
-const quickPrompts = [
-  { label: '推荐 3 家药店', text: '分析当前区域药店覆盖情况，推荐 3 家药店，服务半径 800 米' },
-  { label: '只分析现状', text: '只分析现状，不推荐新增药店' },
-  { label: 'What-if 1 / 2 / 3 家', text: '分析当前区域药店覆盖情况，比较新增 1、2、3 家药店的方案，服务半径 800 米' },
-  { label: '阈值 1.2 公里', text: '分析当前区域药店覆盖情况，推荐 2 家药店，服务半径 1.2 公里' },
-]
-
 const sendDisabled = computed(() => agent.parsing || agent.starting || !prompt.value.trim())
-const startDisabled = computed(() => !agent.canConfirm || agent.parsing || agent.starting || taskStore.isActive)
-
-const dataModeHint = computed(() => {
-  if (agent.dataMode === 'MOCK') return '显式模拟数据：所有空间数据由程序生成并全链路标注 MOCK，仅用于演示。'
-  if (agent.dataMode === 'AUTO') return '优先真实数据；仅当后端配置允许时才整批降级为 MOCK 并披露。'
-  return 'REAL：只使用真实数据；获取失败会明确失败，绝不静默改用 MOCK。'
-})
-
-const startTitle = computed(() => {
-  if (taskStore.isActive) return '当前任务仍在执行，请等待完成或取消后再开始新的分析'
-  if (agent.starting) return '正在创建任务…'
-  if (!agent.draft) return '先通过对话解析区域与参数，或在地图上用矩形 / 多边形圈选区域'
-  if (!agent.draft.regionResolved) return '还需要解析区域：请在对话中补充地点，或在地图上圈选区域'
-  if (!agent.canConfirm) {
-    return agent.needsClarification ? '还需要在对话中补充缺失参数，完成后才能开始' : '参数尚未就绪，请先补充或修改'
-  }
-  return '按当前确认的区域与参数创建分析任务'
-})
-
-function useQuick(text: string): void {
-  prompt.value = text
-}
 
 function isStartCommand(text: string): boolean {
   const compact = text
@@ -107,12 +76,6 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <section class="composer-card card" aria-label="对话输入与分析确认">
-    <div class="quick-chips" aria-label="快捷提示词">
-      <button v-for="item in quickPrompts" :key="item.label" type="button" class="chip" :title="item.text" @click="useQuick(item.text)">
-        {{ item.label }}
-      </button>
-    </div>
-
     <textarea
       v-model="prompt"
       class="textarea prompt-textarea"
@@ -125,19 +88,11 @@ function onKeydown(event: KeyboardEvent): void {
     ></textarea>
 
     <div class="prompt-row">
-      <label class="mode-field">
-        <span class="sr-only">数据模式</span>
-        <select v-model="agent.dataMode" class="select input-sm mode-select" aria-label="数据模式" title="数据模式">
-          <option value="REAL">REAL · 真实数据</option>
-          <option value="MOCK">MOCK · 模拟演示</option>
-          <option value="AUTO">AUTO · 优先真实</option>
-        </select>
-      </label>
       <button
         class="btn send-btn"
         type="button"
         :disabled="sendDisabled"
-        :title="agent.parsing ? 'Agent 正在解析…' : '发送并解析区域与参数（Enter 发送，Shift+Enter 换行）；不会直接创建任务'"
+        :title="agent.parsing ? 'Agent 正在解析…' : '发送并解析区域与参数（Enter 发送，Shift+Enter 换行）'"
         data-testid="send-prompt"
         @click="send"
       >
@@ -145,21 +100,7 @@ function onKeydown(event: KeyboardEvent): void {
         <svg v-else viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 10 13-6-4 13-2.6-5.4L3 10Z" stroke-linejoin="round" /></svg>
         {{ agent.parsing ? '解析中…' : '发送' }}
       </button>
-      <button
-        class="btn btn-primary start-btn"
-        type="button"
-        :disabled="startDisabled"
-        :title="startTitle"
-        data-testid="start-analysis"
-        @click="start"
-      >
-        <span v-if="agent.starting" class="spinner spinner-light"></span>
-        {{ agent.starting ? '创建中…' : '开始分析' }}
-      </button>
     </div>
-
-    <p class="mode-hint" :class="{ 'mode-mock': agent.dataMode === 'MOCK', 'mode-auto': agent.dataMode === 'AUTO' }">{{ dataModeHint }}</p>
-    <p class="flow-hint">Enter 发送，Shift+Enter 换行。发送只做「解析区域 + 地图定位 + 参数回显」；点击「开始分析」或回复“开始分析”确认后才创建任务。</p>
     <div v-if="agent.error" class="error-box" role="alert">{{ agent.error }}</div>
     <div v-else-if="agent.actionError" class="error-box" role="alert">{{ agent.actionError }}</div>
   </section>

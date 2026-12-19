@@ -49,7 +49,6 @@ const composer = page.locator('textarea[aria-label="用自然语言描述区域�
 const sendBtn = page.locator('[data-testid="send-prompt"]')
 const confirmCard = page.locator('[data-testid="region-confirm-card"]')
 const clarifyCard = page.locator('[data-testid="agent-clarify-card"]')
-const startBtn = page.locator('[data-testid="start-analysis"]')
 
 async function waitMarkers() {
   await page.waitForFunction(() => document.querySelectorAll('.cdb-amap-facility').length > 0, null, { timeout: 30000 })
@@ -62,14 +61,29 @@ async function waitMarkers() {
 }
 
 try {
+  // 前端已移除数据模式选择器；MOCK E2E 通过拦截同源请求把下游 dataMode 固定为 MOCK（不改产品 UI）
+  await page.route('**/api/v1/agent/chat/stream', async (route) => {
+    const request = route.request()
+    let body = null
+    try {
+      body = request.postDataJSON()
+    } catch {
+      /* non-JSON body */
+    }
+    if (body && typeof body === 'object') {
+      await route.continue({ postData: JSON.stringify({ ...body, dataMode: 'MOCK' }) })
+    } else {
+      await route.continue()
+    }
+  })
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 30000 })
   await page.waitForSelector('.context-bar', { timeout: 15000 })
-  if ((await page.locator('.header-meta, .turn-audit, [data-testid="agent-turn-audit"], .precise-drawer, .drawer-body').count()) !== 0) {
-    throw new Error('页头状态徽标、本轮审计与精确设置应已移除')
+  if ((await page.locator('.header-meta, .turn-audit, [data-testid="agent-turn-audit"], .precise-drawer, .drawer-body, .quick-chips, .mode-hint, .flow-hint, [data-testid="start-analysis"], select[aria-label="数据模式"], [data-testid="ctx-mode"]').count()) !== 0) {
+    throw new Error('页头状态徽标、本轮审计、精确设置、快捷提示、数据模式、输入区开始按钮/提示应已移除')
   }
   const initialChips = await text(page.locator('.context-bar'))
-  if (!initialChips.includes('区域：未选择') || !initialChips.includes('REAL')) throw new Error(`初始上下文不正确：${initialChips}`)
+  if (!initialChips.includes('区域：未选择') || initialChips.includes('REAL') || initialChips.includes('MOCK')) throw new Error(`初始上下文不正确：${initialChips}`)
   log('workspace loaded (high-DPI AMap ready); removed UI absent; context:', initialChips)
   await shot('01-workspace-initial.png')
 
@@ -83,7 +97,7 @@ try {
   await page.waitForTimeout(700)
   if (!page.url().endsWith('/workspace')) throw new Error('解析后不应离开 /workspace，未确认前不得创建任务')
   const afterParse = await text(page.locator('.context-bar'))
-  for (const needle of ['深圳市南山区', '半径 800m', '新增 3 家', 'REAL']) {
+  for (const needle of ['深圳市南山区', '半径 800m', '新增 3 家']) {
     if (!afterParse.includes(needle)) throw new Error(`解析后上下文缺少 ${needle}：${afterParse}`)
   }
   const cardText = await text(confirmCard)
@@ -118,9 +132,7 @@ try {
   log('dialogue follow-up changed radius to 1000m (LLM_PARSED); region+count preserved:', afterEdit)
   await shot('03-dialogue-radius-updated.png')
 
-  // 3) 选择 MOCK 数据模式（下游数据为模拟，但区域/意图解析仍为真实 DeepSeek + 高德）
-  await page.locator('select[aria-label="数据模式"]').selectOption('MOCK')
-  await page.waitForFunction(() => document.querySelector('[data-testid="ctx-mode"]')?.textContent?.trim() === 'MOCK')
+  // 3) 前端不再提供数据模式选择；本 E2E 已通过请求拦截强制下游 MOCK（区域/意图解析仍为真实 DeepSeek + 高德）
   if (!page.url().endsWith('/workspace')) throw new Error('仅修改设置不应创建任务')
   await page.locator('[data-testid="confirm-start"]').click()
   await page.waitForURL(/\/tasks\/task_/, { timeout: 15000 })

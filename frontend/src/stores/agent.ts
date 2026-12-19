@@ -90,7 +90,7 @@ function rememberSessionId(id: string): void {
 
 function defaultDataMode(): DataMode {
   const envMode = import.meta.env.VITE_DEFAULT_DATA_MODE
-  return envMode === 'MOCK' || envMode === 'AUTO' ? envMode : 'REAL'
+  return envMode === 'MOCK' ? 'MOCK' : 'REAL'
 }
 
 function normalizeParameters(raw: Record<string, ParameterValue> | undefined): Record<string, ParameterValue> {

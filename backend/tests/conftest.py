@@ -26,7 +26,6 @@ def make_settings(**overrides: Any) -> Settings:
         "amap_request_interval_seconds": 0.0,
         "amap_max_retries": 0,
         "data_mode": "MOCK",
-        "allow_auto_mock_fallback": False,
         "osm_enabled": True,
         "osm_pbf_path": "nonexistent-test.pbf",
         "osm_online_fallback_enabled": False,

@@ -139,7 +139,7 @@ function auditTokens(entry: TaskAuditEntry): string {
         <span class="dq-chip">算法版本 <b>见下方清单</b></span>
       </div>
       <div v-if="quality.fallback?.fallbackApplied" class="warn-box">
-        <b>AUTO 降级记录：</b>请求 AUTO → 生效 MOCK；原因：{{ quality.fallback.reason }}
+        <b>数据模式降级记录：</b>请求模式 → 生效 MOCK；原因：{{ quality.fallback.reason }}
         <div v-if="quality.fallback.occurredAt" class="small">发生时间：{{ quality.fallback.occurredAt }}</div>
       </div>
       <div v-if="quality.warnings.length" class="warn-list">

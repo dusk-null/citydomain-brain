@@ -71,7 +71,6 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 "pythonVersion": platform.python_version(),
                 "platform": sys.platform,
                 "configuredDataMode": settings.data_mode,
-                "autoMockFallbackAllowed": settings.allow_auto_mock_fallback,
                 "capabilities": {
                     "agentLlmConfigured": bool(settings.agent_llm_enabled and settings.deepseek_api_key),
                     "amapConfigured": bool(settings.amap_web_service_key),

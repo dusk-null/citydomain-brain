@@ -72,7 +72,7 @@ async function cancel() {
     <div v-if="isRunning" class="indeterminate" aria-label="执行中（不伪造百分比）"><i></i></div>
 
     <div v-if="fallback?.fallbackApplied" class="warn-box">
-      <b>AUTO 已降级为 MOCK</b>：{{ fallback.reason }}
+      <b>数据模式已降级为 MOCK</b>：{{ fallback.reason }}
     </div>
 
     <div v-if="reconnecting && isRunning" class="info-box">

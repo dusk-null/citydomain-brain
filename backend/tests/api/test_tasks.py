@@ -418,53 +418,14 @@ def test_real_failure_never_silently_falls_back_to_mock():
         assert c.get(f"/api/v1/tasks/{tid}/candidates").json()["code"] == "RESULT_NOT_READY"
 
 
-def test_auto_without_allow_fails_instead_of_mock():
-    settings = make_settings(data_mode="MOCK", allow_auto_mock_fallback=False, amap_web_service_key="")
-    with make_client(settings) as c:
-        rid = draw_region(c)
-        tid = create_task(c, rid, data_mode="AUTO")
-        final = wait_task(c, tid)
-        assert final["status"] == "FAILED"
-        assert final["requestedDataMode"] == "AUTO"
-        assert final["effectiveDataMode"] is None
-        assert final["error"]["details"].get("fallbackAllowed") is False
-        assert final["error"]["details"].get("effectiveDataMode") == "NONE"
-        types = [e["eventType"] for e in task_events(c, tid)]
-        assert "data_mode_fallback" not in types
-
-
-def test_auto_with_allow_falls_back_with_full_disclosure():
-    settings = make_settings(data_mode="MOCK", allow_auto_mock_fallback=True, amap_web_service_key="")
-    with make_client(settings) as c:
-        rid = draw_region(c)
-        tid = create_task(c, rid, data_mode="AUTO")
-        final = wait_task(c, tid, timeout=30)
-        assert final["status"] == "COMPLETED", final.get("error")
-        assert final["requestedDataMode"] == "AUTO"
-        assert final["effectiveDataMode"] == "MOCK"
-        fallback = final["dataModeFallback"]
-        assert fallback["fallbackApplied"] is True
-        assert fallback["requestedDataMode"] == "AUTO"
-        assert fallback["effectiveDataMode"] == "MOCK"
-        assert "DATA_PROVIDER_ERROR" in fallback["reason"]
-        events = task_events(c, tid)
-        types = [e["eventType"] for e in events]
-        assert "data_mode_fallback" in types
-        assert types.index("data_acquisition_started") < types.index("data_mode_fallback") < types.index("data_acquisition_completed")
-        fallback_event = next(e for e in events if e["eventType"] == "data_mode_fallback")
-        assert fallback_event["data"]["effectiveDataMode"] == "MOCK"
-        result = c.get(f"/api/v1/tasks/{tid}/result").json()["data"]
-        assert result["dataMode"]["requestedDataMode"] == "AUTO"
-        assert result["dataMode"]["effectiveDataMode"] == "MOCK"
-        assert result["dataMode"]["fallback"]["fallbackApplied"] is True
-        assert result["dataQuality"]["isMock"] is True
-        assert "AUTO 已降级为 MOCK" in result["summary"]
-        assert any("降级" in lim and "MOCK" in lim for lim in result["limitations"])
-        layers = c.get(f"/api/v1/tasks/{tid}/layers").json()["data"]["items"]
-        assert all(layer["dataMode"] == "MOCK" for layer in layers)
-        cands = c.get(f"/api/v1/tasks/{tid}/candidates").json()["data"]
-        assert cands["items"]
-        assert all(it["coordinateSystem"] == "WGS84" for it in cands["items"])
+def test_auto_data_mode_is_removed_and_rejected(client):
+    rid = draw_region(client)
+    for payload in (
+        {"region": {"regionId": rid}, "userPrompt": "分析覆盖情况", "dataMode": "AUTO"},
+        {"region": {"regionId": rid}, "userPrompt": "分析覆盖情况", "dataMode": "AUTO", "applicationType": "PHARMACY"},
+    ):
+        r = client.post("/api/v1/analyses", json=payload)
+        assert r.status_code == 422, r.text
 
 
 def test_default_data_mode_comes_from_settings(client):

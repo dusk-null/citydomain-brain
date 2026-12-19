@@ -40,7 +40,6 @@ export const REGION_TYPE_TEXT: Record<RegionType, string> = {
 export const DATA_MODE_TEXT: Record<string, string> = {
   REAL: '真实数据 REAL',
   MOCK: '模拟数据 MOCK',
-  AUTO: '自动模式 AUTO',
 }
 
 export const SOURCE_TEXT: Record<ParameterSource, string> = {

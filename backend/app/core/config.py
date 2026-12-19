@@ -65,7 +65,6 @@ class Settings(BaseSettings):
     amap_demand_poi_max_pages: int = 4
 
     data_mode: str = "REAL"
-    allow_auto_mock_fallback: bool = False
     osm_enabled: bool = True
     osm_pbf_path: str = str(BACKEND_DIR / "data" / "osm" / "guangdong-261207.osm.pbf")
     # 本地 PBF 不覆盖分析区域（如广东省外）时，使用真实 OSM API 0.6 map 在线兜底（不使用 MOCK/假数据）

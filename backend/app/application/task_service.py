@@ -87,7 +87,7 @@ class TaskService:
             )
         mode_raw = (data_mode or self.settings.data_mode or "REAL").strip().upper()
         if mode_raw not in {m.value for m in DataMode}:
-            raise AppError("INVALID_REQUEST", f"不支持的数据模式：{data_mode}", {"supported": ["REAL", "MOCK", "AUTO"]}, 400)
+            raise AppError("INVALID_REQUEST", f"不支持的数据模式：{data_mode}", {"supported": ["REAL", "MOCK"]}, 400)
         mode = DataMode(mode_raw)
         task_id = f"task_{uuid.uuid4().hex[:16]}"
         thread_id = f"thread_{uuid.uuid4().hex[:16]}"

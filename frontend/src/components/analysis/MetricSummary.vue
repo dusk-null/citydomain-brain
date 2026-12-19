@@ -31,8 +31,8 @@ const modeBanner = computed(() => {
   if (fallback?.fallbackApplied) {
     return {
       kind: 'amber',
-      title: 'AUTO 已降级为 MOCK（已全链路披露）',
-      text: `请求模式 AUTO，真实数据获取失败：${fallback.reason}。当前生效数据模式 MOCK，所有空间数据为模拟生成，仅用于演示。`,
+      title: '数据模式已降级为 MOCK（已全链路披露）',
+      text: `请求模式，真实数据获取失败：${fallback.reason}。当前生效数据模式 MOCK，所有空间数据为模拟生成，仅用于演示。`,
     }
   }
   if (props.result.dataMode.effectiveDataMode === 'MOCK') {

@@ -14,7 +14,7 @@ export interface ApiErrorBody {
   requestId: string
 }
 
-export type DataMode = 'REAL' | 'MOCK' | 'AUTO'
+export type DataMode = 'REAL' | 'MOCK'
 export type EffectiveDataMode = 'REAL' | 'MOCK'
 export type TaskStatus =
   | 'QUEUED'

@@ -55,12 +55,6 @@ const countTitle = computed(() => {
   return `推荐新增 ${count.value.effectiveValue ?? count.value.value} 家 · 来源 ${sourceLabel(count.value.source)}${Number(count.value.effectiveValue) === 0 ? '（0 表示只分析现状，不启用选址优化）' : ''}`
 })
 
-const modeTitle = computed(() => {
-  if (agent.dataMode === 'MOCK') return 'MOCK：程序生成的模拟数据，仅用于演示'
-  if (agent.dataMode === 'AUTO') return 'AUTO：优先真实数据；仅后端允许时可整批降级 MOCK 并披露'
-  return 'REAL：只使用真实数据，失败会显式失败，绝不静默改用 MOCK'
-})
-
 function sourceLabel(source: string | undefined): string {
   if (source === 'USER_EXPLICIT') return '用户显式输入'
   if (source === 'LLM_PARSED') return 'LLM 解析'
@@ -91,9 +85,6 @@ function sourceLabel(source: string | undefined): string {
         data-testid="ctx-count"
       >
         {{ countText }}
-      </span>
-      <span class="ctx-chip mode-chip" :class="`mode-${agent.dataMode.toLowerCase()}`" :title="modeTitle" data-testid="ctx-mode">
-        {{ agent.dataMode }}
       </span>
     </div>
   </section>
