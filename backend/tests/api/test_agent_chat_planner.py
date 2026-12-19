@@ -24,7 +24,7 @@ def test_confirm_capability_plan_lists_registry_tool_plan_for_full_analysis(clie
     plan = confirmed["capabilityPlan"]
     assert plan["selected"] == ["task.create_analysis"]
     assert confirmed["plannedSkills"] == ["task.create_analysis"]
-    assert plan["registryVersion"] == "1.0.0" and plan["registrySkillCount"] == 14
+    assert plan["registryVersion"] == "1.0.0" and plan["registrySkillCount"] == 15
     assert "task.create_analysis" in plan["registeredSkills"] and "optimization.solve_mclp" in plan["registeredSkills"]
     assert plan["allRegisteredPreconditionsSatisfied"] is True and plan["executionMode"] == "CONVERSATION_PLUS_TASK_EXECUTOR"
     steps = plan["toolPlan"]

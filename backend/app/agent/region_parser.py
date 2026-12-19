@@ -3,6 +3,7 @@
 支持三类区域表达：
 - ADMINISTRATIVE：南山区 / 深圳市南山区 / 广东省
 - ADDRESS_BUFFER：深圳大学附近 3 公里 / 南山医院周边 1.5km / 以深圳大学为中心 3000 米范围
+- USER_LOCATION：我的位置 / 当前位置 / 我现在的位置 + 范围半径（依赖前端上送的浏览器定位）
 - DRAWING_REFERENCE：刚才画的 / 当前区域 / 我框的区域
 
 只负责解析「意图」，不调用地图服务；真正的区域解析由 AgentApplicationService 调用 RegionService 完成。
@@ -35,6 +36,35 @@ _DRAWING_PHRASES = (
     "地图上绘制的",
 )
 _GENERIC_CURRENT_REFERENCES = ("当前区域", "当前已选", "当前所选", "这个区域", "该区域", "此区域", "当前范围", "已选区域", "刚才那个区域", "刚才的区域")
+
+_USER_LOCATION_PHRASES = (
+    "我当前位置",
+    "我的当前位置",
+    "当前位置",
+    "我的位置",
+    "我现在的位置",
+    "我现在位置",
+    "我当前的位置",
+    "我当前所在的位置",
+    "我所在的位置",
+    "我所在位置",
+    "当前定位",
+    "我的定位",
+    "我这里",
+    "我附近",
+    "离我最近",
+    "离我近的",
+    "离我",
+    "距我",
+    "距离我",
+    "我周围",
+)
+
+_USER_LOCATION_RADIUS_PATTERNS = (
+    re.compile(r"(?:当前位置|我的位置|我现在的位置|我当前的位置|我所在的位置|我所在位置|我这里|当前定位|我的定位|我附近|离我最近)[^。；;，,的]{0,16}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
+    re.compile(r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围内|范围|以内|内)?\s*(?:的)?\s*(?:当前位置|我的位置|我现在的位置|我所在的位置|我这里|当前定位|我的定位)"),
+    re.compile(r"(?:离我|距我|距离我|离当前位置)[^。；;，,的]{0,12}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
+)
 
 _POI_KEYWORDS = (
     "大学",
@@ -344,6 +374,26 @@ def _extract_near_radius(text: str) -> float | None:
     return None
 
 
+def is_user_location_prompt(prompt: str) -> bool:
+    text = prompt or ""
+    return any(phrase in text for phrase in _USER_LOCATION_PHRASES)
+
+
+def _extract_user_location_radius(text: str) -> float | None:
+    for pattern in _USER_LOCATION_RADIUS_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            value = _to_meters(match.group(1), match.group(2))
+            if value > 0:
+                return value
+    return None
+
+
+def parse_user_location_intent(prompt: str) -> RegionIntent:
+    radius = _extract_user_location_radius(prompt or "")
+    return RegionIntent(type="USER_LOCATION", radiusMeters=radius, confidence=0.9 if radius is not None else 0.72)
+
+
 def _find_address(normalized: str) -> tuple[str | None, float | None]:
     candidate: str | None = None
     match = _VICINITY_RE.search(normalized)
@@ -398,6 +448,8 @@ def rule_parse_region(prompt: str) -> RegionIntent:
         return RegionIntent()
     if any(phrase in text for phrase in _DRAWING_PHRASES):
         return RegionIntent(type="DRAWING_REFERENCE", confidence=0.85)
+    if is_user_location_prompt(text):
+        return parse_user_location_intent(text)
     normalized = _normalize(text)
     address, radius = _find_address(normalized)
     if address:

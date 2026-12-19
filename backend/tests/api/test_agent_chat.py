@@ -155,6 +155,7 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
         "region.resolve_administrative",
         "region.resolve_address_buffer",
         "region.use_current_drawing",
+        "region.resolve_user_location",
         "task.create_analysis",
         "map.locate_region",
         "data.fetch_pharmacy_poi",

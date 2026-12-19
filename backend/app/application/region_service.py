@@ -184,5 +184,67 @@ class RegionService:
         self.store.add_region(region)
         return region
 
+    # ------------------------------------------------------- user location buffer
+    def create_user_location_buffer(
+        self, longitude: float, latitude: float, radius_meters: float, accuracy_meters: float = 0.0
+    ) -> RegionRecord:
+        """以浏览器上送的 WGS84 当前位置为圆心，在 UTM 米制投影下构造分析缓冲区域。
+
+        不调用高德地理编码，不使用默认城市；坐标无效/半径非法时显式报错。
+        """
+        try:
+            lon = float(longitude)
+            lat = float(latitude)
+            radius = float(radius_meters)
+            accuracy = max(0.0, float(accuracy_meters or 0.0))
+        except (TypeError, ValueError) as exc:
+            raise AppError("INVALID_REQUEST", "当前位置经纬度/半径格式无效", status_code=400) from exc
+        if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+            raise AppError("INVALID_REQUEST", "当前位置经纬度超出有效范围", {"longitude": lon, "latitude": lat}, 400)
+        if not (0 < radius <= 50_000):
+            raise AppError("INVALID_REQUEST", "radiusMeters 必须在 (0, 50000] 范围内", status_code=400)
+        epsg = utm_epsg_for_lonlat(lon, lat)
+        tr = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
+        x, y = tr.transform(lon, lat)
+        buffer_metric = Point(x, y).buffer(radius, quad_segs=32)
+        geom_wgs = unproject_from_metric(buffer_metric, epsg)
+        normalized = self._normalize_or_raise(geojson_from_shape(geom_wgs))
+        radius_label = f"{radius:g} 米"
+        warnings = [
+            "分析区域基于浏览器/设备定位坐标构造的欧氏圆，不代表真实道路可达范围或行政区边界",
+            "浏览器定位精度受设备 GPS/WiFi/网络环境影响"
+            + (f"（前端上报精度约 ±{accuracy:g} 米）" if accuracy > 0 else ""),
+            *normalized.warnings,
+        ]
+        region = RegionRecord(
+            regionId=f"region_{uuid.uuid4().hex[:12]}",
+            regionType=RegionType.ADDRESS_BUFFER,
+            geometryType=normalized.geometry_type,
+            geometry=normalized.geometry,
+            metricCrs=f"EPSG:{epsg}",
+            source="USER_LOCATION",
+            sourceProvider="USER_LOCATION",
+            sourceCoordinateSystem="WGS84",
+            sourceCrs="EPSG:4326",
+            transformationApplied=[
+                "浏览器当前位置 WGS84（EPSG:4326）",
+                f"WGS84->EPSG:{epsg}（UTM 米制投影）",
+                f"Point.buffer({radius:g} m, quad_segs=32) 在米制 CRS 中构造缓冲区",
+                f"EPSG:{epsg}->WGS84 输出标准化 Polygon",
+            ],
+            repairOperations=normalized.repairs,
+            warnings=warnings,
+            areaSquareMeters=round(normalized.area_square_meters, 2),
+            centroid=[round(lon, 8), round(lat, 8)],
+            bbox=[round(v, 8) for v in normalized.bbox],
+            vertexCount=normalized.vertex_count,
+            name=f"我的位置附近 {radius_label}",
+            formattedAddress=f"我的位置附近 {radius_label}",
+            radiusMeters=radius,
+            createdAt=utc_now_iso(),
+        )
+        self.store.add_region(region)
+        return region
+
 
 __all__ = ["RegionService", "project_to_metric"]

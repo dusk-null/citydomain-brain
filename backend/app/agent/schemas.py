@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 class RegionIntent(BaseModel):
     """自然语言中表达的分析区域意图。"""
 
-    type: Literal["ADMINISTRATIVE", "ADDRESS_BUFFER", "DRAWING_REFERENCE", "NONE"] = Field(
+    type: Literal["ADMINISTRATIVE", "ADDRESS_BUFFER", "DRAWING_REFERENCE", "USER_LOCATION", "NONE"] = Field(
         default="NONE",
         description=(
             "区域表达类型：ADMINISTRATIVE=行政区（南山区/深圳市南山区/广东省）；"
             "ADDRESS_BUFFER=地址+半径（深圳大学附近3公里/南山医院周边1.5km）；"
+            "USER_LOCATION=用户说“我的位置/当前位置/我现在的位置/我附近”等依赖浏览器定位的当前位置；"
             "DRAWING_REFERENCE=指代刚才绘制/当前区域/我框的区域；未提及区域填 NONE。"
         ),
     )

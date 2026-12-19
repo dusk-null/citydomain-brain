@@ -10,6 +10,14 @@ from app.domain.parameter import ParameterValue
 from app.domain.region import RegionRecord
 
 
+class AgentUserLocation(BaseModel):
+    """前端浏览器定位上送的当前位置（WGS84）；仅用于用户明确说“当前位置/我的位置”等意图。"""
+
+    longitude: float = Field(..., ge=-180.0, le=180.0, description="经度 WGS84")
+    latitude: float = Field(..., ge=-90.0, le=90.0, description="纬度 WGS84")
+    accuracy: float = Field(default=0.0, ge=0.0, le=1_000_000.0, description="定位精度（米，可选）")
+
+
 class AgentParameterEntry(BaseModel):
     """会话草稿里的参数条目（值 + 来源）；只用于上下文继承，最终由后端重新校验。"""
 
@@ -31,6 +39,7 @@ class AgentParseRequest(BaseModel):
     user_prompt: str = Field(..., alias="userPrompt", min_length=1, max_length=4000)
     current_region_id: str | None = Field(default=None, alias="currentRegionId", max_length=100)
     context: AgentParseContext | None = None
+    user_location: AgentUserLocation | None = Field(default=None, alias="userLocation")
 
 
 class AgentChatRequest(BaseModel):
@@ -48,6 +57,7 @@ class AgentChatRequest(BaseModel):
     user_id: str | None = Field(default=None, alias="userId", max_length=128, description="可选匿名长期记忆键；缺省使用 sessionId")
     confirm: bool = Field(default=False, description="用户点击「开始分析」确认按钮时为 true：跳过重新解析，按会话草稿确认并创建任务")
     data_mode: Literal["REAL", "MOCK"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
+    user_location: AgentUserLocation | None = Field(default=None, alias="userLocation", description="浏览器当前位置（WGS84），用于“当前位置/我的位置”区域解析")
 
     @model_validator(mode="after")
     def _require_message_or_confirm(self) -> AgentChatRequest:

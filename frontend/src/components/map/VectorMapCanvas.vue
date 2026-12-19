@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 
 import type { GeoJSONGeometry, LayerPayload } from '@/api/types'
 import { useAgentStore } from '@/stores/agent'
+import { useGeolocationStore } from '@/stores/geolocation'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
@@ -43,6 +44,7 @@ interface RenderLayer {
 }
 
 const mapStore = useMapStore()
+const geolocationStore = useGeolocationStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
 const agentStore = useAgentStore()
@@ -173,6 +175,11 @@ function locateInitialPosition(): void {
       userLocation.value = [position.coords.longitude, position.coords.latitude]
       userAccuracy.value = Number(position.coords.accuracy) || 0
       userLocated.value = true
+      geolocationStore.setPosition({
+        longitude: position.coords.longitude,
+        latitude: position.coords.latitude,
+        accuracy: Number(position.coords.accuracy) || 0,
+      })
     },
     () => {
       /* 用户未授权 / 定位不可用 / 超时：保留默认中心，不阻断地图 */

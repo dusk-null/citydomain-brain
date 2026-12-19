@@ -14,7 +14,7 @@ from app.agent.conversation.budget import check_time_budget, check_token_budget
 from app.agent.conversation.planner import build_analysis_tool_plan
 from app.agent.conversation.state import AgentConversationState
 from app.agent.facility_count_planner import AUTO_FACILITY_RULE, AUTO_FACILITY_RULE_VERSION, estimate_new_facility_count
-from app.agent.region_parser import normalize_admin_intent
+from app.agent.region_parser import is_user_location_prompt, normalize_admin_intent, parse_user_location_intent
 from app.agent.rule_parser import parse_bare_count
 from app.agent.schemas import RegionIntent
 from app.agent.skills.base import SkillResult
@@ -74,6 +74,11 @@ def _region_reply(region: dict[str, Any], *, reused: bool) -> str:
         )
     if region_type == "ADDRESS_BUFFER":
         radius = _fmt(region.get("radiusMeters")) if region.get("radiusMeters") is not None else "?"
+        if region.get("sourceProvider") == "USER_LOCATION":
+            return (
+                f"已根据你的当前位置解析分析区域：我的位置附近 {radius} 米（浏览器定位 WGS84 → 内部 WGS84；"
+                f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {_area_km2(region)} km²）。已在地图上定位该区域。"
+            )
         return (
             f"{prefix}：{region.get('name') or region.get('formattedAddress') or '地址'}（地址 + 半径 {radius} 米；"
             f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {_area_km2(region)} km²；高德 GCJ-02 → 内部 WGS84）。"
@@ -286,6 +291,11 @@ class ConversationNodes:
             base_region_id = override_region_id
         else:
             intent = RegionIntent.model_validate(state.get("region_intent") or {})
+        prompt_text = state.get("user_message") or ""
+        if is_user_location_prompt(prompt_text):
+            # 明确说“我的位置/当前位置”时优先使用前端上送的浏览器定位，绝不复用旧会话草稿区域
+            intent = parse_user_location_intent(prompt_text)
+            override_region_id = None
         preconditions = {
             "application_supported": True,
             "current_region_available": bool(base_region_id),
@@ -325,6 +335,62 @@ class ConversationNodes:
                 "skill_calls": skill_calls,
                 "warnings": _merge_warnings(warnings),
             }
+
+        if intent.type == "USER_LOCATION":
+            location = state.get("user_location") or {}
+            try:
+                longitude = float(location.get("longitude"))
+                latitude = float(location.get("latitude"))
+                accuracy = float(location.get("accuracy") or 0.0)
+            except (TypeError, ValueError):
+                location = {}
+            if not location:
+                return {
+                    "region_intent": intent.model_dump(mode="json"),
+                    "region_resolved": None,
+                    "region_error": {
+                        "code": "LOCATION_REQUIRED",
+                        "message": "你提到了当前位置，但本轮还没有拿到浏览器定位（或尚未授权）。请在浏览器允许位置权限后重试，或直接告诉我地点（例如“新乡市牧野区…”）",
+                    },
+                    "region_reused": False,
+                    "region_skill": None,
+                    "skill_calls": skill_calls,
+                    "warnings": _merge_warnings(warnings),
+                }
+            radius = intent.radiusMeters
+            if radius is None:
+                return {
+                    "region_intent": intent.model_dump(mode="json"),
+                    "region_resolved": None,
+                    "region_error": {
+                        "code": "REGION_RADIUS_REQUIRED",
+                        "message": "已识别你的当前位置，还需要分析范围半径，例如“我当前位置附近 1 公里”或“离我 500 米内的药店”。",
+                    },
+                    "region_reused": False,
+                    "region_skill": None,
+                    "skill_calls": skill_calls,
+                    "warnings": _merge_warnings(warnings),
+                }
+            if radius <= 0 or radius > 50_000:
+                return {
+                    "region_intent": intent.model_dump(mode="json"),
+                    "region_resolved": None,
+                    "region_error": {
+                        "code": "REGION_RADIUS_INVALID",
+                        "message": "当前位置周边的分析范围必须在 0–50000 米之间，请重新告诉我一个合理半径。",
+                    },
+                    "region_reused": False,
+                    "region_skill": None,
+                    "skill_calls": skill_calls,
+                    "warnings": _merge_warnings(warnings),
+                }
+            result = call_skill(
+                "region.resolve_user_location",
+                {"longitude": longitude, "latitude": latitude, "radiusMeters": float(radius), "accuracyMeters": max(0.0, accuracy)},
+            )
+            out = finish(result)
+            out["region_intent"] = intent.model_dump(mode="json")
+            return out
 
         if intent.type == "ADMINISTRATIVE":
             normalized = normalize_admin_intent(intent)

@@ -125,6 +125,8 @@ export interface AgentChatPayload {
   /** 用户点击「开始分析」确认按钮：true 时可不传 message */
   confirm?: boolean
   dataMode?: DataMode
+  /** 浏览器当前位置（WGS84），仅用于“当前位置/我的位置”等区域意图 */
+  userLocation?: { longitude: number; latitude: number; accuracy?: number }
 }
 
 export interface AgentChatResponse {

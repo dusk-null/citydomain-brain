@@ -18,6 +18,8 @@ class AgentConversationState(TypedDict, total=False):
     current_region_id: str | None
     context_region_id: str | None
     base_region_id: str | None
+    # 浏览器上送的当前位置（WGS84）；仅 USER_LOCATION 意图使用，不持久化到草稿
+    user_location: dict[str, float] | None
     # 阶段 24：LLM 直接调用 Region Skill 后，把已解析 regionId 强制交给后续工作流复用
     region_override_id: str | None
     updated_at: str

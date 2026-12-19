@@ -12,6 +12,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { LayerPayload } from '@/api/types'
 import { useAgentStore } from '@/stores/agent'
+import { useGeolocationStore } from '@/stores/geolocation'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
@@ -24,6 +25,7 @@ const props = defineProps<{ amapKey: string; securityCode: string }>()
 const emit = defineEmits<{ (e: 'fallback', reason: string): void }>()
 
 const mapStore = useMapStore()
+const geolocationStore = useGeolocationStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
 const agentStore = useAgentStore()
@@ -591,7 +593,7 @@ function formatAccuracy(accuracyMeters: number): string {
 }
 
 /** 应用一个定位结果；若后到结果更精确（accuracy 更小）则更新地图、蓝色圆点与精度圈。 */
-function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number): void {
+function applyLocatedPosition(wgsLng: number, wgsLat: number, lng: number, lat: number, accuracyMeters: number): void {
   if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
   const accuracy = Number.isFinite(accuracyMeters) && accuracyMeters > 0 ? accuracyMeters : 0
   // 精度未知（0）不能覆盖已有的精确结果；更差的结果不更新
@@ -644,6 +646,7 @@ function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number):
     userAccuracy.value = accuracy
     zoomLevel.value = 15.3
     userLocated.value = true
+    geolocationStore.setPosition({ longitude: wgsLng, latitude: wgsLat, accuracy })
   } catch (error) {
     console.warn('[AMap] 定位当前位置失败', error)
   }
@@ -661,7 +664,7 @@ function locateInitialPosition(): void {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         const [lng, lat] = wgs84ToGcj02(position.coords.longitude, position.coords.latitude)
-        applyLocatedPosition(lng, lat, Number(position.coords.accuracy) || 0)
+        applyLocatedPosition(position.coords.longitude, position.coords.latitude, lng, lat, Number(position.coords.accuracy) || 0)
       },
       () => {
         /* 用户未授权 / 浏览器定位不可用 / 超时：等待高德定位或保留默认中心 */
@@ -694,7 +697,8 @@ function locateInitialPosition(): void {
             const lat = typeof pos.getLat === 'function' ? pos.getLat() : (pos.lat ?? pos[1])
             if (!Number.isFinite(Number(lng)) || !Number.isFinite(Number(lat))) return
             // 高德 Geolocation 返回 GCJ-02（convert:true），无需再次纠偏
-            applyLocatedPosition(Number(lng), Number(lat), Number(result.accuracy) || 0)
+            const [wgsLng, wgsLat] = gcj02ToWgs84(Number(lng), Number(lat))
+            applyLocatedPosition(wgsLng, wgsLat, Number(lng), Number(lat), Number(result.accuracy) || 0)
           })
         } catch {
           /* 定位插件失败：保留浏览器定位结果 */

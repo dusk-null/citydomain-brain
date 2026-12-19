@@ -15,6 +15,7 @@ import { apiErrorMessage } from '@/api/http'
 import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
 
 import { useChatStore } from './chat'
+import { useGeolocationStore } from './geolocation'
 import { useMapStore } from './map'
 import { useRegionStore } from './region'
 import { useTaskStore } from './task'
@@ -116,6 +117,7 @@ function fmtParam(spec: AgentParameterCatalogItem | undefined, value: unknown): 
 
 export const useAgentStore = defineStore('agent', () => {
   const chat = useChatStore()
+  const geolocationStore = useGeolocationStore()
   const mapStore = useMapStore()
   const regionStore = useRegionStore()
   const taskStore = useTaskStore()
@@ -229,6 +231,13 @@ export const useAgentStore = defineStore('agent', () => {
     actionError.value = null
     streamNode.value = null
     try {
+      let userLocation = geolocationStore.position
+      if (
+        !userLocation &&
+        /(当前位置|我的位置|我现在的位置|我当前的位置|我所在的位置|我所在位置|当前定位|我的定位|我这里|我附近|离我最近|离我近的|我周围)/.test(trimmed)
+      ) {
+        userLocation = await geolocationStore.ensurePosition()
+      }
       const context = buildContext()
       const payload: AgentChatPayload = {
         sessionId: sessionId.value,
@@ -236,6 +245,15 @@ export const useAgentStore = defineStore('agent', () => {
         message: trimmed,
         dataMode: dataMode.value,
         currentRegionId: options.currentRegionId ?? regionStore.current?.regionId ?? null,
+        ...(userLocation
+          ? {
+              userLocation: {
+                longitude: userLocation.longitude,
+                latitude: userLocation.latitude,
+                accuracy: userLocation.accuracy,
+              },
+            }
+          : {}),
         ...(context ? { context } : {}),
       }
       const resp = await chatWithAgentStream(payload, (evt) => {
@@ -423,6 +441,15 @@ export const useAgentStore = defineStore('agent', () => {
           userId: memoryUserId(),
           confirm: true,
           dataMode: dataMode.value,
+          ...(geolocationStore.position
+            ? {
+                userLocation: {
+                  longitude: geolocationStore.position.longitude,
+                  latitude: geolocationStore.position.latitude,
+                  accuracy: geolocationStore.position.accuracy,
+                },
+              }
+            : {}),
           ...(context ? { context } : {}),
         },
         (evt) => {

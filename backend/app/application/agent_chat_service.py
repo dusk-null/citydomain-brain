@@ -247,6 +247,7 @@ class AgentChatService:
             "current_region_id": req.current_region_id,
             "context_region_id": context_region_id,
             "base_region_id": base_region_id,
+            "user_location": req.user_location.model_dump() if req.user_location else None,
             "context_parameters": context_parameters,
             "context_clarification_fields": clarification_fields,
             "updated_at": updated_at,

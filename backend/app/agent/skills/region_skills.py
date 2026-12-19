@@ -34,6 +34,13 @@ class UseCurrentDrawingInput(SkillInput):
     regionId: str = Field(..., min_length=1, max_length=100, description="当前 regionStore / 会话草稿里的区域 ID")
 
 
+class ResolveUserLocationInput(SkillInput):
+    longitude: float = Field(..., ge=-180.0, le=180.0, description="浏览器当前位置经度（WGS84）")
+    latitude: float = Field(..., ge=-90.0, le=90.0, description="浏览器当前位置纬度（WGS84）")
+    radiusMeters: float = Field(..., gt=0, le=50_000, description="当前位置周边用于构造分析区域的半径（米）")
+    accuracyMeters: float = Field(default=0.0, ge=0.0, le=1_000_000.0, description="浏览器上报的定位精度（米，可选）")
+
+
 def _resolve_administrative(payload: ResolveAdministrativeInput, container: Any) -> RegionSkillOutput:
     region = container.region_service.create_administrative(payload.name, payload.city, payload.level)
     return RegionSkillOutput(region=region, reused=False)
@@ -48,6 +55,13 @@ def _use_current_drawing(payload: UseCurrentDrawingInput, container: Any) -> Reg
     # RegionService.get_region 不存在时抛 AppError(REGION_NOT_FOUND)，由 SkillRegistry 记录为 FAILED，不伪装成功
     region = container.region_service.get_region(payload.regionId)
     return RegionSkillOutput(region=region, reused=True)
+
+
+def _resolve_user_location(payload: ResolveUserLocationInput, container: Any) -> RegionSkillOutput:
+    region = container.region_service.create_user_location_buffer(
+        payload.longitude, payload.latitude, payload.radiusMeters, payload.accuracyMeters
+    )
+    return RegionSkillOutput(region=region, reused=False)
 
 
 def build_default_skill_registry() -> SkillRegistry:
@@ -106,6 +120,24 @@ def build_default_skill_registry() -> SkillRegistry:
             permissions=("read:region_store",),
         )
     )
+    registry.register(
+        SkillDefinition(
+            name="region.resolve_user_location",
+            version="1.0.0",
+            title="解析浏览器当前位置缓冲区",
+            description="使用前端上送的浏览器 WGS84 当前位置与半径，在 UTM 米制投影构造欧氏圆缓冲区并返回标准化 Polygon；不调用高德地理编码、不猜测城市",
+            input_model=ResolveUserLocationInput,
+            output_model=RegionSkillOutput,
+            handler=_resolve_user_location,
+            preconditions=("application_supported",),
+            data_dependencies=("browser geolocation (userLocation)",),
+            timeout_seconds=10.0,
+            max_retries=0,
+            retry_policy="NONE",
+            risk_level="MEDIUM",
+            permissions=("read:browser_location", "write:region_store"),
+        )
+    )
     # 阶段 2：确认后的任务创建 Skill（与区域 Skill 一样只调用 Application Service）
     from app.agent.skills.task_skills import register_task_skills
 
@@ -122,5 +154,6 @@ __all__ = [
     "ResolveAdministrativeInput",
     "ResolveAddressBufferInput",
     "UseCurrentDrawingInput",
+    "ResolveUserLocationInput",
     "build_default_skill_registry",
 ]

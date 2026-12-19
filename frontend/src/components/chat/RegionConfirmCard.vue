@@ -21,6 +21,7 @@ const sourceLabel = computed(() => {
   const item = region.value
   if (!item) return ''
   if (item.sourceProvider === 'USER') return `用户绘制/选择（源 ${item.sourceCoordinateSystem}）`
+  if (item.sourceProvider === 'USER_LOCATION') return `浏览器定位（源 ${item.sourceCoordinateSystem}）`
   return `高德地图（源 ${item.sourceCoordinateSystem}）`
 })
 const startedHere = computed(() => Boolean(agent.draft?.startedTaskId) && agent.draft?.startedTaskId === taskStore.taskId)

@@ -38,6 +38,9 @@ _SYSTEM_PROMPT = """你是 CityDomain Brain 城市空间分析平台的需求解
      "以深圳大学为中心 3000 米范围"→address=深圳大学, radiusMeters=3000。
      附近的公里数/米数是【区域范围半径】填 regionIntent.radiusMeters，不是药店服务半径。
    - 指代绘制/当前区域：用户说“刚才画的/当前区域/我框的区域/这个区域”→type=DRAWING_REFERENCE，name/address/radiusMeters 为空。
+   - 用户当前位置：用户说“我的位置/当前位置/我现在的位置/我所在的位置/我附近/离我最近”等 → type=USER_LOCATION，name/address/city 为空；
+     若同一句给出范围半径（如“我当前位置1km的药店/离我500米内的药店”），把该范围填 regionIntent.radiusMeters（1km→1000，1.5公里→1500）；
+     不要把它识别成 DRAWING_REFERENCE，也不要要求用户再说地点。此项依赖前端浏览器定位，后端会校验是否有 userLocation。
    - serviceThresholdMeters 只在用户明确说“服务半径/覆盖阈值/每家药店服务范围”时填写；
      未明确说则必须为 null（不能用区域范围半径或默认值填充）。
 6. 用户只修改某项参数时（如“改成只分析现状”→newFacilityCount=0；“半径改成 1000 米”→serviceThresholdMeters=1000；
