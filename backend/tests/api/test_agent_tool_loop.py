@@ -86,18 +86,21 @@ def test_llm_loop_calls_analysis_workflow_tool_and_creates_real_task(client, mon
             if len(tools) == 0:
                 return AIMessage(content="", tool_calls=[{"name": "analysis_run_workflow", "args": {}, "id": "call_workflow", "type": "tool_call"}])
             payload = json.loads(tools[-1].content)
-            assert payload["ok"] is True and payload["taskId"]
-            return AIMessage(content="已通过分析工作流工具自动评估并开始任务。")
+            assert payload["ok"] is True and payload["taskId"] is None and payload["canConfirm"] is True
+            return AIMessage(content="已通过分析工作流生成待确认草稿，请确认后开始分析。")
 
     bound = WorkflowBound()
     _install_fake_loop(container, bound)
     data = _chat(client, sessionId="loop_analysis", message="分析深圳市南山区药店覆盖", dataMode="MOCK")
-    task = data["taskCreated"]
-    assert task is not None and task["taskId"].startswith("task_")
+    assert data["taskCreated"] is None and data["canConfirm"] is True
+    assert data["confirmationToken"].startswith("confirm_")
     assert data["turnAudit"]["agentLoop"]["toolCalls"] == 1
     assert data["turnAudit"]["agentLoop"]["calls"][0]["tool"] == "analysis_run_workflow"
     assert data["turnAudit"]["agentLoop"]["calls"][0]["status"] == "SUCCESS"
     assert data["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
+    confirmed = _chat(client, sessionId="loop_analysis", confirm=True, dataMode="MOCK", confirmationToken=data["confirmationToken"])
+    task = confirmed["taskCreated"]
+    assert task is not None and task["taskId"].startswith("task_")
     final = wait_task(client, task["taskId"], timeout=30)
     assert final["status"] == "COMPLETED", final.get("error")
 

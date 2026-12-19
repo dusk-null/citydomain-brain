@@ -33,10 +33,14 @@ def test_missing_count_is_auto_estimated_and_analysis_starts_automatically(clien
     assert "自动评估" in params["newFacilityCount"]["validationMessage"]
     assert params["newFacilityCount"]["autoRule"] == AUTO_FACILITY_RULE
     assert data["needsClarification"] is False and data["clarifications"] == []
-    task = data["taskCreated"]
-    assert task is not None and task["taskId"].startswith("task_")  # 无需用户再说“开始分析”
-    assert data["plannedSkills"] == ["task.create_analysis"]
-    assert any(event["type"] == "task_created" for event in data["uiEvents"])
+    # 自动评估不等于用户授权：先生成确认卡，用户确认后才创建任务
+    assert data["taskCreated"] is None and data["canConfirm"] is True
+    assert data["confirmationToken"].startswith("confirm_")
+    assert data["plannedSkills"] == []
+    assert any(event["type"] == "confirmation_required" for event in data["uiEvents"])
+    confirmed = _chat(client, sessionId="auto_start_missing", confirm=True, dataMode="MOCK", confirmationToken=data["confirmationToken"])
+    task = confirmed["taskCreated"]
+    assert task is not None and task["taskId"].startswith("task_")
     final = wait_task(client, task["taskId"], timeout=30)
     assert final["status"] == "COMPLETED", final.get("error")
     assert final["parameters"]["newFacilityCount"]["effectiveValue"] == 2
@@ -87,4 +91,7 @@ def test_henan_university_prompt_geocodes_to_specific_poi_and_auto_starts(client
     assert data["regionResolved"]["regionType"] == "ADDRESS_BUFFER"
     assert data["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
     assert data["needsClarification"] is False
-    assert data["taskCreated"] is not None and data["taskCreated"]["taskId"].startswith("task_")
+    assert data["taskCreated"] is None and data["canConfirm"] is True
+    assert data["confirmationToken"].startswith("confirm_")
+    confirmed = _chat(client, sessionId="auto_henan", confirm=True, dataMode="MOCK", confirmationToken=data["confirmationToken"])
+    assert confirmed["taskCreated"] is not None and confirmed["taskCreated"]["taskId"].startswith("task_")

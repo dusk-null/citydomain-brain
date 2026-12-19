@@ -58,8 +58,13 @@ def test_sqlite_persists_sessions_tasks_results_audit_and_multi_instance_shared_
         assert c3.get(f"/api/v1/tasks/{task_id}/layers").json()["data"]["count"] == layers["count"]
         session = c3.get(f"/api/v1/agent/sessions/{sid}/audit").json()["data"]
         assert session["turnCount"] >= 2 and session["lastTaskId"] == task_id
-        # 会话草稿也持久化：新实例确认无需重新解析区域/参数
-        again = _chat(c3, sessionId=sid, confirm=True, dataMode="MOCK")
+        # 一次性确认凭据不会随重启复用：旧确认被拒绝，但会话草稿仍持久化，可重新生成确认卡
+        stale_confirm = _chat(c3, sessionId=sid, confirm=True, dataMode="MOCK")
+        assert stale_confirm["taskCreated"] is None
+        assert any(event["type"] == "error_card" and event["data"]["code"] == "CONFIRMATION_REQUIRED" for event in stale_confirm["uiEvents"])
+        reparsed = _chat(c3, sessionId=sid, message="分析当前区域药店覆盖，推荐 2 家，服务半径 800 米", currentRegionId=region_id, dataMode="MOCK")
+        assert reparsed["canConfirm"] is True and reparsed["confirmationToken"].startswith("confirm_")
+        again = _chat(c3, sessionId=sid, confirm=True, dataMode="MOCK", confirmationToken=reparsed["confirmationToken"])
         again_id = again["taskCreated"]["taskId"]
         assert wait_task(c3, again_id, timeout=30)["status"] == "COMPLETED"
 

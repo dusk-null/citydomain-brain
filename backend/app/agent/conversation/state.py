@@ -32,6 +32,7 @@ class AgentConversationState(TypedDict, total=False):
 
     # ---- 确认 / 任务创建（阶段 2）
     confirmation_requested: bool
+    confirmation_grant: dict[str, Any] | None
     auto_start_requested: bool
     task_prompt: str
     requested_data_mode: str | None

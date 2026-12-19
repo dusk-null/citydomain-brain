@@ -56,6 +56,7 @@ class AgentChatRequest(BaseModel):
     context: AgentParseContext | None = Field(default=None, description="前端会话草稿（可选）；不传时沿用服务端 sessionId 草稿")
     user_id: str | None = Field(default=None, alias="userId", max_length=128, description="可选匿名长期记忆键；缺省使用 sessionId")
     confirm: bool = Field(default=False, description="用户点击「开始分析」确认按钮时为 true：跳过重新解析，按会话草稿确认并创建任务")
+    confirmation_token: str | None = Field(default=None, alias="confirmationToken", max_length=128, description="服务端签发、绑定待确认会话草稿的一次性确认凭据；LLM 工具无法伪造")
     data_mode: Literal["REAL", "MOCK"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
     user_location: AgentUserLocation | None = Field(default=None, alias="userLocation", description="浏览器当前位置（WGS84），用于“当前位置/我的位置”区域解析")
 
@@ -130,6 +131,7 @@ class AgentChatResponse(BaseModel):
     clarifications: list[dict[str, Any]] = Field(default_factory=list)
     needsClarification: bool = False
     canConfirm: bool = False
+    confirmationToken: str | None = Field(default=None, description="服务端签发的确认凭据；仅当 canConfirm=true 时下发，用户确认时回传")
     draft: dict[str, Any] | None = None
     uiEvents: list[AgentUiEvent] = Field(default_factory=list)
     skillCalls: list[dict[str, Any]] = Field(default_factory=list)

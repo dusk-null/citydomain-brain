@@ -26,7 +26,7 @@ import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from app.agent.conversation.budget import AgentBudgetExceeded
+from app.agent.conversation.budget import AgentBudgetExceeded, AgentLoopStopped
 from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conversation_workflow
 from app.agent.conversational_llm import ConversationalGate
 from app.agent.tool_loop import AgentLoopOutcome, AgentToolLoop
@@ -152,6 +152,7 @@ class AgentChatService:
         last_task_id: str | None = None,
         clarification_rounds: int = 0,
         turn_audit: dict[str, Any] | None = None,
+        pending_confirmation: dict[str, Any] | None = None,
     ) -> None:
         def mutate(session: dict[str, Any]) -> None:
             previous = copy.deepcopy(session)
@@ -171,6 +172,8 @@ class AgentChatService:
                     "turnAuditLog": audit_log,
                     # 阶段 18：最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
                     "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
+                    # 服务端签发的待确认状态：LLM 工具/历史上下文不可见，也不能写入此字段
+                    "pendingConfirmation": copy.deepcopy(pending_confirmation) if pending_confirmation else None,
                 }
             )
 
@@ -210,8 +213,9 @@ class AgentChatService:
         previous_draft = previous.get("draft") if isinstance(previous.get("draft"), dict) else {}
         previous_last_message = str(previous.get("lastMessage") or "").strip()
         ctx = req.context
-        # 阶段 2：确认回合（按钮 confirm=true 或“开始分析/确认/执行”文本）不重新调用 LLM
-        confirmation_requested = bool(req.confirm) or (_is_confirm_text(prompt) and bool(previous_draft))
+        # 确认回合：HTTP 客户端 confirm=true/确认文本只是入口；最终是否接受由服务端待确认状态决定。
+        requested_confirmation = bool(req.confirm) or _is_confirm_text(prompt)
+        manual_context_overrides = bool(ctx is not None and ctx.parameters)
         if ctx is not None:
             context_parameters = {
                 name: {"value": entry.value, "source": entry.source or "LLM_PARSED"}
@@ -220,7 +224,7 @@ class AgentChatService:
             }
             context_region_id = ctx.regionId
             clarification_fields = list(ctx.clarificationFields)
-            if confirmation_requested:
+            if requested_confirmation:
                 base_region_id = previous_draft.get("regionId") or req.current_region_id or ctx.regionId
             else:
                 base_region_id = req.current_region_id or ctx.regionId or previous_draft.get("regionId")
@@ -232,7 +236,7 @@ class AgentChatService:
             }
             context_region_id = previous_draft.get("regionId")
             clarification_fields = list(previous.get("clarificationFields") or [])
-            if confirmation_requested:
+            if requested_confirmation:
                 base_region_id = previous_draft.get("regionId") or req.current_region_id
             else:
                 base_region_id = req.current_region_id or previous_draft.get("regionId")
@@ -240,6 +244,46 @@ class AgentChatService:
         started_monotonic = time.monotonic()
         timeout_seconds = max(0.05, float(getattr(self.container.settings, "agent_turn_timeout_seconds", 60.0)))
         deadline_monotonic = started_monotonic + timeout_seconds
+        previous_clarification_rounds = int(previous.get("clarificationRounds", 0))
+        confirmation_requested = False
+        confirmation_grant: dict[str, Any] | None = None
+        confirmation_error: tuple[str, str] | None = None
+        if requested_confirmation:
+            pending = previous.get("pendingConfirmation")
+            if not previous_draft or not isinstance(pending, dict) or not pending.get("token") or not previous_draft.get("regionId"):
+                confirmation_error = (
+                    "CONFIRMATION_REQUIRED",
+                    "当前会话没有待确认的分析草稿，无法创建任务；请先提交需求并核对区域/参数预览，再点击「开始分析」。",
+                )
+            elif float(pending.get("expiresAt") or 0.0) <= time.time():
+                confirmation_error = ("CONFIRMATION_EXPIRED", "确认已过期，请重新提交需求生成新的确认卡后再确认。")
+            elif req.confirmation_token and req.confirmation_token != pending.get("token"):
+                confirmation_error = ("CONFIRMATION_INVALID", "确认凭据与服务端待确认草稿不匹配，请刷新确认卡后重试。")
+            elif str(pending.get("regionId") or "") != str(base_region_id or ""):
+                confirmation_error = ("CONFIRMATION_STALE", "待确认草稿的区域已变化，请重新生成确认卡后再确认。")
+            else:
+                confirmation_requested = True
+                confirmation_grant = {
+                    "token": str(pending.get("token")),
+                    "regionId": str(base_region_id),
+                    "confirmedAt": utc_now_iso(),
+                }
+        if confirmation_error is not None:
+            code, message = confirmation_error
+            return {
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "updated_at": updated_at,
+                "prompt": prompt,
+                "memory_key": (getattr(req, "user_id", None) or "").strip() or session_id,
+                "previous_last_message": previous_last_message,
+                "confirmation_requested": False,
+                "previous_clarification_rounds": previous_clarification_rounds,
+                "started_monotonic": started_monotonic,
+                "deadline_monotonic": deadline_monotonic,
+                "confirmation_error": (code, message),
+                "initial_state": {},
+            }
         initial_state: dict[str, Any] = {
             "session_id": session_id,
             "turn_id": turn_id,
@@ -261,6 +305,8 @@ class AgentChatService:
             "token_usage": {},
             "tool_calls_used": 0,
         }
+        if confirmation_grant is not None:
+            initial_state["confirmation_grant"] = confirmation_grant
         if confirmation_requested:
             # 已解析草稿直接复用当前 region（不再调用高德/llm）；未解析时沿用上次草稿里的区域意图（可能仍失败并澄清）
             if previous_draft.get("regionId"):
@@ -275,7 +321,8 @@ class AgentChatService:
             "memory_key": (getattr(req, "user_id", None) or "").strip() or session_id,
             "previous_last_message": previous_last_message,
             "confirmation_requested": confirmation_requested,
-            "previous_clarification_rounds": int(previous.get("clarificationRounds", 0)),
+            "previous_clarification_rounds": previous_clarification_rounds,
+            "manual_context_overrides": manual_context_overrides,
             "started_monotonic": started_monotonic,
             "deadline_monotonic": deadline_monotonic,
             "initial_state": initial_state,
@@ -314,10 +361,20 @@ class AgentChatService:
             "needsRegion": bool(final.get("needs_region", False)),
             "taskCreated": task_created.get("taskId") if task_created else None,
         }
+        confirmation_token: str | None = None
         if supported:
             draft = dict(final.get("draft") or {})
             draft["updatedAt"] = updated_at
             final["draft"] = draft
+            pending_confirmation: dict[str, Any] | None = None
+            if bool(final.get("can_confirm")) and draft.get("regionId"):
+                confirmation_token = f"confirm_{uuid.uuid4().hex}"
+                pending_confirmation = {
+                    "token": confirmation_token,
+                    "regionId": str(draft.get("regionId")),
+                    "createdAt": updated_at,
+                    "expiresAt": time.time() + max(30.0, float(getattr(settings, "agent_confirmation_ttl_seconds", 600.0))),
+                }
             if confirmation_requested and previous_last_message:
                 last_message = previous_last_message
             else:
@@ -332,6 +389,7 @@ class AgentChatService:
                 last_task_id=task_created.get("taskId") if task_created else None,
                 clarification_rounds=new_rounds,
                 turn_audit=turn_audit,
+                pending_confirmation=pending_confirmation,
             )
         else:
             # 不支持/错误回合不覆盖会话里已有的有效草稿
@@ -354,6 +412,7 @@ class AgentChatService:
             "clarifications": clarifications,
             "needsClarification": bool(final.get("awaiting_clarification", False)),
             "canConfirm": bool(final.get("can_confirm", False)),
+            "confirmationToken": confirmation_token if supported else None,
             "draft": final.get("draft"),
             "uiEvents": list(final.get("ui_events") or []),
             "skillCalls": list(final.get("skill_calls") or []),
@@ -376,7 +435,7 @@ class AgentChatService:
     # ------------------------------------------------------- failure helpers
     def _precheck_budget(self, prepared: dict[str, Any]) -> tuple[str, str] | None:
         """每轮澄清轮次上限：确认动作不受限（用户可手动补齐后确认）；超限显式失败而非无限追问。"""
-        if prepared.get("confirmation_requested"):
+        if prepared.get("confirmation_requested") or prepared.get("manual_context_overrides"):
             return None
         limit = int(getattr(self.container.settings, "agent_max_clarification_rounds", 6))
         previous_rounds = int(prepared.get("previous_clarification_rounds") or 0)
@@ -394,6 +453,8 @@ class AgentChatService:
         message: str,
         *,
         task_created: dict[str, Any] | None = None,
+        token_usage: dict[str, Any] | None = None,
+        tool_calls_used: int = 0,
     ) -> dict[str, Any]:
         """构造可被 AgentChatResponse 校验的显式失败响应；仅在 task_created 确实存在时接受该任务（不伪造）。"""
         settings = self.container.settings
@@ -440,9 +501,9 @@ class AgentChatService:
             "budget": {
                 "elapsedMs": round(max(0.0, time.monotonic() - float(prepared.get("started_monotonic") or time.monotonic())) * 1000.0, 1),
                 "maxElapsedSeconds": float(getattr(settings, "agent_turn_timeout_seconds", 60.0)),
-                "tokenUsage": {},
+                "tokenUsage": dict(token_usage or {}),
                 "maxTokensPerTurn": int(getattr(settings, "agent_max_tokens_per_turn", 8000)),
-                "toolCallsUsed": 0,
+                "toolCallsUsed": int(tool_calls_used),
                 "maxToolCalls": int(getattr(settings, "agent_max_tool_calls", 4)),
                 "clarificationRounds": int(prepared.get("previous_clarification_rounds") or 0),
                 "maxClarificationRounds": int(getattr(settings, "agent_max_clarification_rounds", 6)),
@@ -629,7 +690,7 @@ class AgentChatService:
     @staticmethod
     def _attach_agent_loop(response: dict[str, Any], outcome: AgentLoopOutcome) -> None:
         trace = {
-            "traceVersion": outcome.llm_audit.get("promptVersion") or "agent_loop_v2.0.0",
+            "traceVersion": outcome.llm_audit.get("promptVersion") or "agent_loop_v3.0.0",
             "steps": outcome.steps,
             "toolCalls": outcome.tool_calls,
             "reflections": outcome.reflections,
@@ -641,16 +702,16 @@ class AgentChatService:
         }
         turn_audit = response.setdefault("turnAudit", {})
         turn_audit["agentLoop"] = trace
-        for budget_key in ("budget",):
-            budget = response.get(budget_key)
+        usage = dict(outcome.token_usage or {})
+        for budget in (response.get("budget"), turn_audit.get("budget")):
             if isinstance(budget, dict):
                 budget["loopToolCalls"] = outcome.tool_calls
                 budget["loopSteps"] = outcome.steps
-        if isinstance(turn_audit.get("budget"), dict):
-            turn_audit["budget"]["loopToolCalls"] = outcome.tool_calls
-            turn_audit["budget"]["loopSteps"] = outcome.steps
+                # ToolLoop 的用量已包含 loop 内模型 + verifier + workflow 工具内模型；直接作为本轮实际用量。
+                if usage:
+                    budget["tokenUsage"] = dict(usage)
 
-    def _try_agent_loop(self, prepared: dict[str, Any]) -> dict[str, Any] | None:
+    def _try_agent_loop(self, prepared: dict[str, Any], *, cancel_check: Any | None = None) -> dict[str, Any] | None:
         """阶段 21：LLM 自主 tool-calling 多步循环；失败/无结果返回 None 交回确定性流程兜底。"""
         if not self.agent_loop.available:
             return None
@@ -683,7 +744,11 @@ class AgentChatService:
                 session_context=loop_context,
                 run_workflow=run_workflow,
                 memory_key=memory_key,
+                budget_state=prepared.get("initial_state"),
+                cancel_check=cancel_check,
             )
+        except AgentLoopStopped:
+            raise
         except Exception:  # noqa: BLE001
             logger.exception("LLM agent tool loop failed; falling back to deterministic workflow")
             return None
@@ -739,8 +804,20 @@ class AgentChatService:
 
     def chat(self, req: AgentChatRequest) -> dict[str, Any]:
         prepared = self._prepare_turn(req)
+        confirmation_error = prepared.get("confirmation_error")
+        if confirmation_error:
+            return self._error_response(prepared, confirmation_error[0], confirmation_error[1])
         if self._should_use_agent_loop(prepared):
-            loop_response = self._try_agent_loop(prepared)
+            try:
+                loop_response = self._try_agent_loop(prepared)
+            except AgentLoopStopped as exc:
+                return self._error_response(
+                    prepared,
+                    exc.code,
+                    exc.message,
+                    token_usage=getattr(exc, "token_usage", None),
+                    tool_calls_used=int(getattr(exc, "tool_calls", 0) or 0),
+                )
             if loop_response is not None:
                 return loop_response
         conversational = self._try_conversational_reply(prepared)
@@ -766,8 +843,17 @@ class AgentChatService:
             return
         session_id = prepared["session_id"]
         turn_id = prepared["turn_id"]
+        confirmation_error = prepared.get("confirmation_error")
+        if confirmation_error:
+            yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": confirmation_error[0], "message": confirmation_error[1]})
+            return
         if self._should_use_agent_loop(prepared):
-            loop_response = self._try_agent_loop(prepared)
+            try:
+                loop_response = self._try_agent_loop(prepared)
+            except AgentLoopStopped as exc:
+                logger.warning("Agent chat stream loop stopped session=%s code=%s tokenUsage=%s", session_id, exc.code, getattr(exc, "token_usage", {}))
+                yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": exc.code, "message": exc.message})
+                return
             if loop_response is not None:
                 yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
                 yield self._sse("agent_result", loop_response)

@@ -341,6 +341,8 @@ export interface QualityReport {
   fallback: DataModeFallback | null
   dataModeDisclosure: string
   datasets: DatasetMetadata[]
+  /** 每个数据集的真实来源/获取方式/状态/时间/完整性（来自后端 dataQuality.provenance） */
+  provenance?: Array<Record<string, any>>
   checks: Array<{ name: string; status: string; note?: string; [key: string]: any }>
   warnings: string[]
 }

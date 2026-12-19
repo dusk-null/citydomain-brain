@@ -91,7 +91,15 @@ def test_osm_online_fallback_parses_real_osm_xml_roads_waterways_bridges_and_cac
         assert ds.provider == "OSM" and ds.data_mode == "REAL"
         assert ds.license_metadata["attribution"] == "© OpenStreetMap contributors"
         assert ds.meta["retrievalMethod"] == "OSM_API_MAP_FALLBACK"
+        assert ds.meta["provenance"]["dataSource"] == "OSM"
+        assert ds.meta["provenance"]["retrievalMethod"] == "OSM_API_MAP_FALLBACK"
+        assert ds.meta["provenance"]["retrievalStatus"] == "SUCCESS"
+        assert ds.meta["provenance"]["fetchedAt"]
         assert "openstreetmap.org/api/0.6/map" in ds.raw_reference
+    # XML 备用只手写解析 way、不解析 relation 水体：必须降级并触发高德近似兜底
+    assert bundle["waterways"].quality_status == "DEGRADED"
+    assert bundle["waterways"].meta["waterCompleteness"] == "PARTIAL"
+    assert bundle["waterways"].meta["provenance"]["completeness"] == "PARTIAL"
     assert requests_seen[0]["url"] == "https://api.openstreetmap.org/api/0.6/map"
     assert requests_seen[0]["params"]["bbox"] == "113.89,35.29,113.92,35.32"
     assert "CityDomainBrain" in requests_seen[0]["ua"] and requests_seen[0]["timeout"] == 12.0
@@ -185,3 +193,209 @@ def test_overpass_realtime_fallback_parses_roads_waterways_bridges_and_caches(mo
     # 同 bbox 第二次走内存缓存
     provider._fetch_overpass_bundle(bbox)  # noqa: SLF001
     assert len(calls) == 1
+
+
+def test_osm_realtime_unavailable_bundle_has_explicit_unavailable_provenance(monkeypatch):
+    import requests
+
+    def fail_get(*args, **kwargs):
+        raise requests.exceptions.ConnectTimeout("simulated network timeout")
+
+    monkeypatch.setattr(requests, "get", fail_get)
+    settings = make_settings(
+        osm_enabled=True,
+        osm_online_fallback_enabled=True,
+        osm_overpass_enabled=False,
+        osm_online_max_attempts=1,
+        osm_online_timeout_seconds=0.01,
+    )
+    provider = OsmProvider(settings)
+    bundle = provider.fetch_bundle((113.89, 35.29, 113.93, 35.33))
+    assert bundle["roads"].feature_count == 0
+    for name in ("roads", "waterways", "bridges"):
+        ds = bundle[name]
+        assert ds.provider == "OSM" and ds.data_mode == "REAL"
+        assert ds.meta["retrievalMethod"] == "OSM_LIVE_UNAVAILABLE"
+        assert ds.meta["provenance"]["retrievalMethod"] == "OSM_LIVE_UNAVAILABLE"
+        assert ds.meta["provenance"]["retrievalStatus"] == "UNAVAILABLE"
+        assert ds.meta["provenance"]["completeness"] == "UNAVAILABLE"
+        assert ds.meta["provenance"]["degradationReason"]
+    assert bundle["waterways"].meta["waterCompleteness"] == "UNAVAILABLE"
+
+
+# ---------------------------------------------------------------- P1-3 relation 水体
+def _ring(center_lon: float, center_lat: float, delta: float = 0.004) -> list[dict[str, float]]:
+    return [
+        {"lon": center_lon - delta, "lat": center_lat - delta},
+        {"lon": center_lon + delta, "lat": center_lat - delta},
+        {"lon": center_lon + delta, "lat": center_lat + delta},
+        {"lon": center_lon - delta, "lat": center_lat + delta},
+        {"lon": center_lon - delta, "lat": center_lat - delta},
+    ]
+
+
+def _relation(center_lon: float = 113.91, center_lat: float = 35.31, *, inner: bool = False, missing: bool = False, invalid: bool = False) -> dict:
+    members = [{"type": "way", "ref": 1, "role": "outer", "geometry": _ring(center_lon, center_lat)}]
+    if inner:
+        members.append({"type": "way", "ref": 2, "role": "inner", "geometry": _ring(center_lon, center_lat, 0.001)})
+    if missing:
+        members.append({"type": "way", "ref": 3, "role": "outer"})
+    if invalid:
+        members = [
+            {
+                "type": "way",
+                "ref": 4,
+                "role": "outer",
+                "geometry": [
+                    {"lon": center_lon - 0.002, "lat": center_lat - 0.002},
+                    {"lon": center_lon + 0.002, "lat": center_lat + 0.002},
+                    {"lon": center_lon + 0.002, "lat": center_lat - 0.002},
+                    {"lon": center_lon - 0.002, "lat": center_lat + 0.002},
+                    {"lon": center_lon - 0.002, "lat": center_lat - 0.002},
+                ],
+            }
+        ]
+    return {"type": "relation", "id": 900, "tags": {"natural": "water", "name": "测试湖"}, "members": members}
+
+
+def _overpass_water_bundle(monkeypatch, elements: list[dict], *, remark: str | None = None):
+    import requests
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            payload = {"elements": elements}
+            if remark:
+                payload["remark"] = remark
+            return payload
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: _Resp())
+    provider = OsmProvider(make_settings(osm_online_fallback_enabled=True, osm_overpass_timeout_seconds=20.0))
+    return provider._fetch_overpass_bundle((113.89, 35.29, 113.93, 35.33))  # noqa: SLF001
+
+
+def test_overpass_relation_only_lake_and_relation_plus_small_river_are_complete(monkeypatch):
+    import json
+
+    from shapely.geometry import shape
+
+    from app.agent.graph.nodes import _needs_water_fallback
+
+    relation_bundle = _overpass_water_bundle(monkeypatch, [_relation()])
+    ds = relation_bundle["waterways"]
+    assert ds.feature_count == 1 and ds.quality_status == "GOOD"
+    feature = ds.geojson["features"][0]
+    assert feature["geometry"]["type"] == "Polygon" and feature["properties"]["osmType"] == "relation"
+    assert ds.meta["waterCompleteness"] == "COMPLETE"
+    assert ds.meta["provenance"]["retrievalMethod"] == "OSM_OVERPASS_LIVE"
+    assert ds.meta["provenance"]["dataSource"] == "OSM"
+    lake_geom = shape(feature["geometry"])
+    assert not _needs_water_fallback("REAL", lake_geom, ds.meta)
+
+    river = {
+        "type": "way",
+        "id": 20,
+        "tags": {"waterway": "stream", "name": "小河"},
+        "geometry": [{"lat": 35.29, "lon": 113.89}, {"lat": 35.30, "lon": 113.90}],
+    }
+    both = _overpass_water_bundle(monkeypatch, [_relation(), river])
+    ds2 = both["waterways"]
+    assert ds2.feature_count == 2
+    assert ds2.meta["waterCompleteness"] == "COMPLETE"
+    assert {f["properties"]["kind"] for f in ds2.geojson["features"]} == {"water_area", "waterway"}
+    # 存在一条河流并不能掩盖 relation 解析失败：PARTIAL/NO_WATER_DATA 必须触发兜底
+    assert _needs_water_fallback("REAL", lake_geom, {"waterCompleteness": "PARTIAL"}) is True
+    assert _needs_water_fallback("REAL", lake_geom, {"waterCompleteness": "NO_WATER_DATA"}) is True
+    assert _needs_water_fallback("REAL", None, {"waterCompleteness": "COMPLETE"}) is True
+    assert _needs_water_fallback("MOCK", lake_geom, {"waterCompleteness": "PARTIAL"}) is False
+    assert json.dumps(ds.meta, ensure_ascii=False, default=str)
+
+
+def test_overpass_relation_with_inner_ring_and_multiple_outer_members(monkeypatch):
+    multi = _relation(inner=True)
+    multi["members"].append({"type": "way", "ref": 5, "role": "outer", "geometry": _ring(113.925, 35.315, 0.002)})
+    ds = _overpass_water_bundle(monkeypatch, [multi])["waterways"]
+    assert ds.feature_count == 1 and ds.quality_status == "GOOD"
+    geom = ds.geojson["features"][0]["geometry"]
+    assert geom["type"] == "MultiPolygon"
+    assert any(len(part) > 0 for part in [p[1:] for p in geom["coordinates"]])  # 含 hole ring
+
+
+def test_overpass_missing_member_and_invalid_ring_mark_partial_without_silent_success(monkeypatch):
+    partial = _overpass_water_bundle(monkeypatch, [_relation(missing=True)])["waterways"]
+    assert partial.meta["waterCompleteness"] == "PARTIAL"
+    assert partial.quality_status == "DEGRADED"
+    issues = partial.meta["waterIssues"]
+    assert any("missing_geometry_outer" in issue for issue in issues)
+    assert any("不完整" in warning and "近似" in warning for warning in partial.warnings)
+
+    invalid = _overpass_water_bundle(monkeypatch, [_relation(invalid=True)])["waterways"]
+    assert invalid.meta["waterCompleteness"] == "PARTIAL"
+    if invalid.feature_count:
+        # 修复后的几何必须有效；不能把自相交多边形直接当精确湖泊
+        from shapely.geometry import shape
+
+        assert shape(invalid.geojson["features"][0]["geometry"]).is_valid
+        assert any("invalid" in issue or "repaired" in issue for issue in invalid.meta["waterIssues"])
+    else:
+        assert any("outer_ring_invalid" in issue for issue in invalid.meta["waterIssues"])
+
+    # Overpass remark 表示响应可能不完整：即使有一条 way 水系也必须降级并触发兜底
+    way = {
+        "type": "way", "id": 21, "tags": {"waterway": "stream"},
+        "geometry": [{"lat": 35.29, "lon": 113.89}, {"lat": 35.30, "lon": 113.90}],
+    }
+    remark_bundle = _overpass_water_bundle(monkeypatch, [way], remark="runtime error: Query timed out")["waterways"]
+    assert remark_bundle.feature_count == 1 and remark_bundle.meta["waterCompleteness"] == "PARTIAL"
+    assert remark_bundle.quality_status == "DEGRADED"
+    assert any("overpass_remark" in issue for issue in remark_bundle.meta["waterIssues"])
+
+
+def test_overpass_relation_and_equivalent_way_are_deduplicated(monkeypatch):
+    relation = _relation()
+    same_way = {"type": "way", "id": 30, "tags": {"natural": "water", "name": "测试湖"}, "geometry": _ring(113.91, 35.31)}
+    ds = _overpass_water_bundle(monkeypatch, [relation, same_way])["waterways"]
+    assert ds.feature_count == 1
+    assert ds.meta["waterDedupedCount"] == 1
+    assert ds.meta["waterCompleteness"] == "COMPLETE"
+
+
+def test_relation_lake_candidates_never_fall_inside_water_including_with_a_stream(monkeypatch):
+    from shapely.geometry import Point, box, shape
+
+    from app.spatial.candidates.generator import generate_candidates
+    from app.spatial.coordinate.projection import project_to_metric
+
+    relation = _relation(113.91, 35.31)
+    river = {
+        "type": "way", "id": 20, "tags": {"waterway": "stream"},
+        "geometry": [{"lat": 35.29, "lon": 113.89}, {"lat": 35.30, "lon": 113.90}],
+    }
+    bundle = _overpass_water_bundle(monkeypatch, [relation, river])
+    region_wgs = box(113.90, 35.30, 113.92, 35.32)
+    region_metric, epsg = project_to_metric(region_wgs)
+    water_features = bundle["waterways"].geojson["features"]
+    lake = project_to_metric(shape(water_features[0]["geometry"]), epsg)[0]
+    water_metric = project_to_metric(shape(water_features[1]["geometry"]), epsg)[0].union(lake)
+    result = generate_candidates(
+        uncovered_metric=region_metric,
+        epsg=epsg,
+        existing_lnglat=[],
+        demand_points=[],
+        threshold_meters=800.0,
+        grid_spacing_meters=120.0,
+        max_candidates=24,
+        min_distance_to_existing_meters=0.0,
+        water_exclusion_buffer_meters=30.0,
+        water_metric=water_metric,
+        roads_metric=None,
+        scoring_weights={"demandDensity": 0.4, "coverageGap": 0.35, "roadAccessibility": 0.25},
+        scoring_version="test",
+        road_score_decay_meters=300.0,
+        facility_label="药店",
+        limitations_common=[],
+    )
+    assert result.candidates
+    assert all(not lake.buffer(30.0).covers(Point(c.x, c.y)) for c in result.candidates)
+    assert any(lake.buffer(300.0).covers(Point(c.x, c.y)) for c in result.candidates)  # 湖边仍有候选，不是把所有点删光

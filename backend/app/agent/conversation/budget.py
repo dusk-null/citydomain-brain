@@ -12,11 +12,25 @@ import time
 from typing import Any
 
 
-class AgentBudgetExceeded(RuntimeError):
+class AgentLoopStopped(RuntimeError):
+    """本轮对话被预算或取消信号终止（可由同步响应/流式错误事件显式披露）。"""
+
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         self.message = message
+        self.token_usage: dict[str, Any] = {}
+        self.tool_calls: int = 0
+        self.steps: int = 0
         super().__init__(message)
+
+
+class AgentBudgetExceeded(AgentLoopStopped):
+    pass
+
+
+class AgentTurnCancelled(AgentLoopStopped):
+    def __init__(self, message: str = "本轮对话已收到取消信号，已停止后续模型/工具调用；未完成的操作不会继续执行。") -> None:
+        super().__init__("AGENT_CANCELLED", message)
 
 
 def elapsed_seconds(state: dict[str, Any]) -> float | None:
@@ -58,4 +72,25 @@ def check_token_budget(usage: dict[str, Any] | None, limit: int) -> None:
         )
 
 
-__all__ = ["AgentBudgetExceeded", "check_time_budget", "check_token_budget", "elapsed_seconds", "token_total"]
+def check_cancel(cancel_check: Any | None) -> None:
+    """调用方注入的协作式取消信号；信号抛出的异常按取消错误显式上抛。"""
+    if cancel_check is None:
+        return
+    try:
+        cancel_check()
+    except AgentLoopStopped:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise AgentTurnCancelled(f"本轮对话已收到取消信号（{type(exc).__name__}），已停止后续模型/工具调用。") from exc
+
+
+__all__ = [
+    "AgentBudgetExceeded",
+    "AgentLoopStopped",
+    "AgentTurnCancelled",
+    "check_cancel",
+    "check_time_budget",
+    "check_token_budget",
+    "elapsed_seconds",
+    "token_total",
+]

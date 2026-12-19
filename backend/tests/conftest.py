@@ -30,7 +30,7 @@ def make_settings(**overrides: Any) -> Settings:
         "osm_online_fallback_enabled": False,
         "network_diagnostics_enabled": False,
         "task_max_workers": 1,
-        "database_url": "",
+        "database_url": "memory",
         "rate_limit_per_minute": 0,
         "sse_poll_interval_seconds": 0.02,
         "sse_heartbeat_seconds": 1.0,

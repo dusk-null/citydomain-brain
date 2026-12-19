@@ -18,7 +18,7 @@ from app.application.spatial_normalizer import SpatialNormalizer
 from app.application.task_service import TaskService
 from app.application.workspace import TaskWorkspace
 from app.applications.registry import ApplicationRegistry
-from app.core.config import Settings
+from app.core.config import MEMORY_DATABASE_URL, Settings
 from app.infrastructure.events import EventPublisher
 from app.infrastructure.executor import TaskExecutor
 from app.infrastructure.sqlite_store import SqliteStore
@@ -32,8 +32,18 @@ class Container:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         database_url = (getattr(settings, "database_url", "") or "").strip()
-        self.persistent_store = database_url.startswith("sqlite:///")
-        self.store = SqliteStore(database_url) if self.persistent_store else InMemoryStore()
+        if database_url.startswith("sqlite:///") and len(database_url) > len("sqlite:///"):
+            self.persistent_store = True
+            self.store = SqliteStore(database_url)
+        elif database_url == MEMORY_DATABASE_URL:
+            # 只有显式 memory://（由配置的 DATABASE_URL=memory 规范化而来）才使用进程内存。
+            self.persistent_store = False
+            self.store = InMemoryStore()
+        else:
+            raise ValueError(
+                "DATABASE_URL 配置无效：仅支持 sqlite:///<文件路径>（默认 SQLite）或显式内存模式 DATABASE_URL=memory；"
+                "不会静默回退到 InMemoryStore"
+            )
         self.publisher = EventPublisher(self.store)
 
         self.amap = AmapProvider(settings)

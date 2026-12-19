@@ -21,6 +21,8 @@ from shapely.validation import make_valid
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset, make_dataset_id
+from app.domain.events import utc_now_iso
+from app.domain.provenance import build_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -538,6 +540,16 @@ class AmapProvider:
         elif truncated:
             quality = "DEGRADED"
             warnings.append(f"高德 POI 检索（{keywords}）达到分页上限 {max_pages} 页：返回 {len(features)} / 接口报告 {total_count} 条，结果可能不完整")
+        fetched_at = utc_now_iso()
+        completeness = "COMPLETE" if features and not truncated else ("PARTIAL" if truncated else "NO_DATA")
+        provenance = build_provenance(
+            data_source="AMAP",
+            retrieval_method="AMAP_POLYGON_SEARCH",
+            retrieval_status="SUCCESS",
+            fetched_at=fetched_at,
+            completeness=completeness,
+            degradation_reason=("；".join(warnings) if warnings else None),
+        )
         return UnifiedDataset(
             dataset_id=make_dataset_id("AMAP", dataset_type),
             dataset_type=dataset_type,
@@ -564,5 +576,6 @@ class AmapProvider:
                 "maxPages": max_pages,
                 "truncated": truncated,
                 "queryPolygonGcj02": polygon,
+                "provenance": provenance,
             },
         )

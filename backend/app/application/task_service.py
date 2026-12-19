@@ -7,12 +7,11 @@ import logging
 import uuid
 from typing import Any
 
+from app.application.ports import EventPublisherPort, TaskStorePort
 from app.core.exceptions import AppError
 from app.domain.enums import TERMINAL_STATUSES, DataMode, TaskStatus, can_transition
 from app.domain.events import utc_now_iso
 from app.domain.task import ClarificationFieldModel, ClarificationState, TaskRecord
-from app.infrastructure.events import EventPublisher
-from app.infrastructure.store import InMemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +20,9 @@ class TaskService:
     def __init__(
         self,
         settings: Any,
-        store: InMemoryStore,
+        store: TaskStorePort,
         applications: Any,
-        publisher: EventPublisher,
+        publisher: EventPublisherPort,
     ) -> None:
         self.settings = settings
         self.store = store

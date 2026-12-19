@@ -140,6 +140,8 @@ export const useAgentStore = defineStore('agent', () => {
   const lastTurnAudit = ref<Record<string, any> | null>(null)
   /** 阶段 10：最近一次确认回合的 Registry 工具计划（capabilityPlan；含 toolPlan/delegatedSkills/skippedSkills） */
   const lastCapabilityPlan = ref<Record<string, any> | null>(null)
+  /** 服务端签发、绑定待确认草稿的确认凭据；无凭据不能进入确认流程（LLM 无法生成/修改此字段） */
+  const confirmationToken = ref<string | null>(null)
 
   const streamStage = computed(() =>
     streamNode.value ? (STREAM_NODE_LABELS[streamNode.value] ?? `正在执行 ${streamNode.value}…`) : '正在理解你的需求、解析区域并定位地图…',
@@ -148,6 +150,7 @@ export const useAgentStore = defineStore('agent', () => {
   const needsClarification = computed(() => clarifications.value.length > 0)
   const needsRegion = computed(() => Boolean(draft.value) && !draft.value?.regionResolved)
   const canConfirm = computed(() => {
+    if (!confirmationToken.value) return false
     const current = draft.value
     if (!current || !current.regionResolved) return false
     if (current.clarifications.length > 0) return false
@@ -210,6 +213,7 @@ export const useAgentStore = defineStore('agent', () => {
     lastUiEvents.value = resp.uiEvents ?? []
     lastTurnAudit.value = resp.turnAudit ?? null
     lastCapabilityPlan.value = resp.capabilityPlan && Object.keys(resp.capabilityPlan).length ? resp.capabilityPlan : null
+    confirmationToken.value = resp.canConfirm && resp.confirmationToken ? resp.confirmationToken : null
     if (!options.preserveStarted) latestTask.value = null
     if (resp.sessionId) {
       sessionId.value = resp.sessionId
@@ -318,6 +322,7 @@ export const useAgentStore = defineStore('agent', () => {
     if (starting.value) return
     if (!draft.value?.regionResolved && !draft.value?.regionId) return
     draft.value = null
+    confirmationToken.value = null
     latestTask.value = null
     actionError.value = null
     draftVersion.value += 1
@@ -440,6 +445,7 @@ export const useAgentStore = defineStore('agent', () => {
           sessionId: sessionId.value,
           userId: memoryUserId(),
           confirm: true,
+          ...(confirmationToken.value ? { confirmationToken: confirmationToken.value } : {}),
           dataMode: dataMode.value,
           ...(geolocationStore.position
             ? {
@@ -502,6 +508,7 @@ export const useAgentStore = defineStore('agent', () => {
     streamStage,
     lastTurnAudit,
     lastCapabilityPlan,
+    confirmationToken,
     clarifications,
     needsClarification,
     needsRegion,

@@ -25,6 +25,7 @@ from app.core.exceptions import AppError, TaskCancelledError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode, TaskStatus
 from app.domain.events import utc_now_iso
+from app.domain.provenance import provenance_from_meta
 from app.domain.task import ClarificationFieldModel, ClarificationState
 from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
 from app.spatial.candidates.generator import generate_candidates
@@ -145,6 +146,12 @@ def _baseline_demand_stats(
     baseline_weight = float(np.sum(demand_w[baseline_mask])) if len(demand_w) else 0.0
     ratio = baseline_weight / total_weight if total_weight > 0 else 0.0
     return total_weight, baseline_weight, int(np.sum(baseline_mask)), ratio
+
+
+def _needs_water_fallback(effective_mode: str, water_metric: Any, water_meta: dict[str, Any] | None) -> bool:
+    """数据完整性策略：仅 provider 明确标记 COMPLETE 且存在精确几何时跳过近似兜底。"""
+    completeness = str((water_meta or {}).get("waterCompleteness") or ("UNAVAILABLE" if water_meta is None else "UNKNOWN"))
+    return effective_mode == "REAL" and (water_metric is None or completeness != "COMPLETE")
 
 
 class WorkflowNodes:
@@ -1018,18 +1025,40 @@ class WorkflowNodes:
         water_metric = _union_metric(ws.datasets.get("waterways"), epsg)
         roads_metric = _union_metric(ws.datasets.get("roads"), epsg)
         fallback_water_warnings: list[str] = []
-        if water_metric is None and str(state.get("effective_data_mode") or "REAL") == "REAL":
+        water_dataset = ws.datasets.get("waterways")
+        water_meta = (water_dataset.meta if water_dataset is not None else {}) or {}
+        water_completeness = str(water_meta.get("waterCompleteness") or ("UNAVAILABLE" if water_dataset is None else "UNKNOWN"))
+        # 不能因为存在一条河流就认为整个区域水体完整：只有 provider 明确返回 COMPLETE 才跳过近似兜底。
+        needs_water_fallback = _needs_water_fallback(str(state.get("effective_data_mode") or "REAL"), water_metric, water_meta)
+        if needs_water_fallback:
             fallback_radius = float(internal.get("waterPoiFallbackRadiusMeters", 250.0))
             fallback_metric = self._amap_water_exclusion_metric(ws, epsg, fallback_radius)
             if fallback_metric is not None:
-                water_metric = fallback_metric
+                had_exact_water = water_metric is not None and not water_metric.is_empty
+                water_metric = unary_union([water_metric, fallback_metric]) if had_exact_water else fallback_metric
                 fallback_water_warnings.append(
-                    f"OSM 水系数据缺失：已用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带作为候选点水体排除近似"
-                    "（只用于避开明显公园/湖面，不等同真实水体边界）"
+                    f"OSM 水系数据{'不完整' if had_exact_water else '缺失或为空'}（completeness={water_completeness}）："
+                    f"已{'额外' if had_exact_water else ''}用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带作为候选点水体排除近似"
+                    "（只用于避开明显公园/湖面，不等同真实水体边界；近似范围不等同精确湖泊边界）"
                 )
+                if water_dataset is not None:
+                    updated_meta = dict(water_meta)
+                    updated_meta["waterFallbackApplied"] = True
+                    updated_meta["approximateWaterExclusion"] = True
+                    provenance = dict(updated_meta.get("provenance") or {})
+                    if provenance:
+                        provenance["approximate"] = True
+                        provenance["degradationReason"] = "；".join(
+                            part for part in (str(provenance.get("degradationReason") or ""), fallback_water_warnings[-1]) if part
+                        )
+                        updated_meta["provenance"] = provenance
+                    water_dataset.meta = updated_meta
+                    water_dataset.warnings = [*water_dataset.warnings, fallback_water_warnings[-1]]
+                    water_dataset.quality_status = "DEGRADED" if water_dataset.feature_count > 0 else "INSUFFICIENT"
             else:
                 fallback_water_warnings.append(
-                    "OSM 水系数据缺失且高德公园/湖泊 POI 兜底无可用约束：候选点未执行水体排除，可能落在湖区/公园，须实地核查"
+                    f"OSM 水系数据不完整或缺失（completeness={water_completeness}）且高德公园/湖泊 POI 兜底无可用约束："
+                    "候选点未完整执行水体排除，可能落在湖区/公园，须实地核查"
                 )
         candidate_result = generate_candidates(
             uncovered_metric=coverage.uncovered_metric,
@@ -1414,6 +1443,44 @@ class WorkflowNodes:
         region_meta.pop("geometry", None)
 
         datasets_meta = [ds.metadata() for ds in ws.datasets.values()]
+        provenance_items: list[dict[str, Any]] = []
+        for dataset_key, dataset in ws.datasets.items():
+            provenance_items.append(
+                {
+                    "dataset": dataset_key,
+                    "datasetId": dataset.dataset_id,
+                    "datasetType": dataset.dataset_type,
+                    "provider": dataset.provider,
+                    "dataMode": dataset.data_mode,
+                    "qualityStatus": dataset.quality_status,
+                    **provenance_from_meta(dataset.meta, default_source=dataset.provider),
+                    "warnings": list(dataset.warnings),
+                }
+            )
+        source_summaries: list[str] = []
+        seen_sources: set[tuple[Any, ...]] = set()
+        for item in provenance_items:
+            signature = (
+                item.get("provider"),
+                item.get("datasetType"),
+                item.get("retrievalMethod"),
+                item.get("fetchedAt"),
+                item.get("completeness"),
+                bool(item.get("approximate")),
+            )
+            if signature in seen_sources:
+                continue
+            seen_sources.add(signature)
+            source_summaries.append(
+                f"{item.get('provider')}/{item.get('datasetType')}：source={item.get('dataSource')}，method={item.get('retrievalMethod')}，"
+                f"status={item.get('retrievalStatus')}，fetchedAt={item.get('fetchedAt') or '未记录'}，"
+                f"completeness={item.get('completeness')}，approximate={bool(item.get('approximate'))}"
+            )
+        temporal_note = (
+            "数据来源/获取时间/完整性取自各数据集 provenance：" + "；".join(source_summaries) + "。未进行外部独立时效性验证。"
+            if provenance_items
+            else "无数据集 provenance 可披露；未进行外部独立时效性验证。"
+        )
         warnings = _merge_warnings(
             state.get("warnings"),
             [w for ds in ws.datasets.values() for w in ds.warnings],
@@ -1434,6 +1501,7 @@ class WorkflowNodes:
                 "本次结果显式使用 MOCK 模拟数据，仅用于演示，不代表任何真实地理事实或真实人口分布" if effective_mode == "MOCK" else "本次结果使用 REAL 真实数据源；获取失败不会静默切换 MOCK"
             ),
             "datasets": datasets_meta,
+            "provenance": provenance_items,
             "checks": [
                 {
                     "name": "coordinateNormalization",
@@ -1478,7 +1546,7 @@ class WorkflowNodes:
                 {
                     "name": "temporalFreshness",
                     "status": "UNKNOWN",
-                    "note": "AMap 为实时检索结果；OSM 为本地 PBF 快照；未进行时效性验证",
+                    "note": temporal_note,
                 },
             ],
             "warnings": warnings,
@@ -1498,23 +1566,39 @@ class WorkflowNodes:
         ]
         if effective_mode == "MOCK":
             extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
-        if "roads" not in ws.datasets:
+        roads_dataset = ws.datasets.get("roads")
+        if roads_dataset is None or roads_dataset.feature_count == 0:
+            road_provenance = provenance_from_meta(roads_dataset.meta if roads_dataset is not None else {}, default_source="OSM")
             extras.append(
-                "道路数据缺失（OSM 本地 PBF 不覆盖该区域且在线 API 不可用/超时）："
+                f"道路数据缺失（OSM 实时来源 {road_provenance.get('retrievalMethod') or 'UNKNOWN'}，"
+                f"状态 {road_provenance.get('retrievalStatus') or 'UNKNOWN'}）："
+                f"{road_provenance.get('degradationReason') or '实时 OSM 数据源未返回可用道路/可能无法覆盖该区域'}。"
                 "本次未计算道路密度、路网连通性与道路可达性评分；覆盖与候选评分仅基于真实药店 POI、需求代理与欧氏距离，未使用 MOCK 数据替代。"
             )
         water_dataset = ws.datasets.get("waterways")
+        water_meta = (water_dataset.meta if water_dataset is not None else {}) or {}
+        water_completeness = str(water_meta.get("waterCompleteness") or ("UNAVAILABLE" if water_dataset is None else "UNKNOWN"))
+        fallback_radius = float(strategy.internal.get("waterPoiFallbackRadiusMeters", 250.0))
+        water_fallback_applied = bool(water_meta.get("waterFallbackApplied")) or any("公园/湖泊/水库/湿地" in str(item) for item in (state.get("warnings") or []))
         if water_dataset is None or water_dataset.feature_count == 0:
-            water_fallback_applied = any("公园/湖泊/水库/湿地" in str(item) for item in (state.get("warnings") or []))
             if water_fallback_applied:
                 extras.append(
-                    "OSM 水系数据缺失：已用高德「公园/湖泊/水库/湿地」POI 的 250 米缓冲带近似排除明显公园/湖面；"
+                    f"OSM 水系数据缺失或为空（completeness={water_completeness}）：已用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带近似排除明显公园/湖面；"
                     "该近似不等同真实水体边界，其余河道/小水体仍可能未覆盖，推荐点必须实地踏勘核查，不能直接作为选址结论。"
                 )
             else:
                 extras.append(
-                    "水系数据缺失：候选点未执行水体排除/滨水风险筛查，可能落在湖泊、河道、公园等不可建设范围；候选点（尤其推荐点）必须实地踏勘核查，不能直接作为选址结论。"
+                    f"水系数据缺失或不可用（completeness={water_completeness}）：候选点未完整执行水体排除/滨水风险筛查，可能落在湖泊、河道、公园等不可建设范围；候选点（尤其推荐点）必须实地踏勘核查，不能直接作为选址结论。"
                 )
+        elif water_fallback_applied or water_meta.get("approximateWaterExclusion"):
+            extras.append(
+                f"OSM 水系数据不完整（completeness={water_completeness}）：保留已获取的真实 OSM 水系几何，并额外用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带近似补漏；"
+                "该近似不等同真实水体边界，不能作为精确湖泊边界；推荐点必须实地踏勘核查。"
+            )
+        elif water_completeness != "COMPLETE":
+            extras.append(
+                f"OSM 水系数据不完整（completeness={water_completeness}）：未获得有效近似兜底，候选点可能落入未解析的湖泊/河道/公园；必须实地踏勘核查，不能直接作为选址结论。"
+            )
         if coverage_only:
             extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
         elif solution is not None and not solution.has_solution:

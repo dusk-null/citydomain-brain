@@ -17,6 +17,7 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode
+from app.domain.provenance import provenance_from_meta
 from app.domain.region import RegionRecord
 from app.providers.amap.client import AmapProvider
 from app.providers.mock.provider import MockDataProvider
@@ -215,11 +216,12 @@ class MapDataService:
         roads = env_bundle["roads"]
         roads_missing = roads.feature_count == 0
         if roads_missing:
-            # 道路是环境感知/道路可达性辅助维度，不是欧氏覆盖与候选生成的必需数据。
-            # 本地 PBF 不覆盖且公共 OSM API 不可用时，保留 REAL 真实 POI 主流程并显式披露退化；
-            # 绝不静默切 MOCK、不伪造道路数据。
+            # 道路是环境感知/道路可达性辅助维度；实时 OSM 未返回时保留 REAL POI 主流程并显式披露退化。
+            road_provenance = provenance_from_meta(roads.meta, default_source="OSM")
             warnings.append(
-                "OSM 在分析区域内未返回道路数据（本地 OSM PBF 不覆盖该区域，且在线 OSM API 不可用/超时）；"
+                f"OSM 实时数据源在分析区域内未返回道路数据（method={road_provenance.get('retrievalMethod') or 'UNKNOWN'}，"
+                f"status={road_provenance.get('retrievalStatus') or 'UNKNOWN'}，"
+                f"reason={road_provenance.get('degradationReason') or '未返回可用道路'}）；"
                 "本次跳过道路密度、路网连通性诊断与道路可达性评分维度，覆盖与候选评分仅使用药店 POI、需求代理与欧氏距离；未使用模拟数据替代"
             )
         else:

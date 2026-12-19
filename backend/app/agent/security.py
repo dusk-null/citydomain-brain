@@ -34,4 +34,89 @@ def screen_tool_output(tool_name: str, content: str) -> tuple[str, bool, list[st
     return flagged, True, flags
 
 
-__all__ = ["screen_tool_output"]
+# ---------------------------------------------------------------------------
+# 写操作授权：只从原始的、服务端收到的用户消息做确定性语义解析，绝不从
+# LLM 输出、工具参数、confirm=true 字段或历史摘要中推断授权。
+# ---------------------------------------------------------------------------
+
+WRITE_ACTIONS: frozenset[str] = frozenset({"cancel_task", "retry_task", "remember_preference", "export_report"})
+
+_ACTION_KEYWORDS: dict[str, re.Pattern[str]] = {
+    "cancel_task": re.compile(r"取消|终止|停掉|关掉|放弃|停止|\bcancel\b|\babort\b|\bstop\b", re.IGNORECASE),
+    "retry_task": re.compile(r"重试|重新执行|重新跑|重新分析|再跑|再试|\bretry\b|\brerun\b|\bre-?run\b", re.IGNORECASE),
+    "remember_preference": re.compile(r"记住|记下来|记下|保存.{0,8}偏好|设置.{0,8}偏好|以后默认|以后都默认|默认用|\bremember\b|\bsave.{0,16}pref", re.IGNORECASE),
+    "export_report": re.compile(r"导出|下载.{0,8}报告|保存.{0,8}报告|生成.{0,8}报告|\bexport\b", re.IGNORECASE),
+}
+
+_CLAUSE_SPLIT = re.compile(r"[，,。.;；\n]+")
+_NEGATION = re.compile(
+    r"不要|不用|不需要|不必|无需|不想|不能|不可以|不允许|禁止|勿|拒绝|暂不|暂时不|先不|没必要|别(?:再|去|急|忘了)?"
+    r"|\b(?:don'?t|do\s+not|never|no\s+need|cannot|can't|won't|not\s+to|without)\b",
+    re.IGNORECASE,
+)
+_UNCERTAIN_OR_QUESTION = re.compile(
+    r"[?？]|是否|要不要|能不能|能否|可不可以|可否|怎么样|怎么|如何|吗|嘛|呢"
+    r"|^\s*(?:can|could|would|should|may|is|are|what|how|why|do|does|did)\b",
+    re.IGNORECASE,
+)
+
+# LLM 工具目录中具备副作用的工具 → 对应写操作授权类别。查询/解释工具不在此表。
+TOOL_WRITE_ACTIONS: dict[str, str] = {
+    "cancel_task": "cancel_task",
+    "retry_task": "retry_task",
+    "remember_user_preference": "remember_preference",
+    "export_analysis_report": "export_report",
+}
+
+
+def classify_tool_effect(tool_name: str) -> str:
+    """read=只读查询/解释；write=有实际副作用；unknown=未登记（默认按不可写处理）。"""
+    if tool_name in TOOL_WRITE_ACTIONS:
+        return "write"
+    if tool_name in {
+        "analysis_run_workflow",
+        "region_resolve_administrative",
+        "region_resolve_address_buffer",
+        "list_recent_tasks",
+        "get_task_status",
+        "get_task_result_summary",
+        "compare_analysis_tasks",
+        "compare_what_if_scenarios",
+        "get_task_audit_summary",
+        "recall_user_preferences",
+    }:
+        return "read"
+    return "unknown"
+
+
+def derive_write_authorizations(prompt: str) -> frozenset[str]:
+    """从用户原始消息解析明确授权的写操作；否定/疑问/不确定/提示注入文本一律不授权。"""
+    text = (prompt or "").strip()
+    if not text:
+        return frozenset()
+    # 包含忽略规则/绕过权限等提示注入特征时，整条消息不授予任何写权限。
+    if any(pattern.search(text) for _, pattern in _INJECTION_PATTERNS):
+        return frozenset()
+    authorized: set[str] = set()
+    for clause in _CLAUSE_SPLIT.split(text):
+        clause = clause.strip()
+        if not clause or _NEGATION.search(clause) or _UNCERTAIN_OR_QUESTION.search(clause):
+            continue
+        for action, pattern in _ACTION_KEYWORDS.items():
+            if pattern.search(clause):
+                authorized.add(action)
+    return frozenset(authorized)
+
+
+def is_write_authorized(prompt: str, action: str) -> bool:
+    return action in derive_write_authorizations(prompt)
+
+
+__all__ = [
+    "WRITE_ACTIONS",
+    "TOOL_WRITE_ACTIONS",
+    "classify_tool_effect",
+    "derive_write_authorizations",
+    "is_write_authorized",
+    "screen_tool_output",
+]

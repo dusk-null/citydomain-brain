@@ -255,11 +255,15 @@ def test_chat_address_buffer_and_multiturn_followups_use_session_draft(client):
     assert "自动评估" in first["parameters"]["newFacilityCount"]["validationMessage"]
     assert first["needsClarification"] is False
     assert first["clarifications"] == []
-    # 用户明确让“分析…”且新增数量由系统自动评估 → 后端直接开始分析（无需手动确认）
-    assert first["taskCreated"] is not None and first["taskCreated"]["taskId"].startswith("task_")
-    assert _event_types(first) == ["region_resolved", "task_created", "agent_text"]
-    assert any(call["name"] == "task.create_analysis" for call in first["skillCalls"])
+    # 即使新增数量由系统自动评估，创建任务也必须经过服务端待确认状态 + 用户确认
+    assert first["taskCreated"] is None and first["canConfirm"] is True
+    assert first["confirmationToken"].startswith("confirm_")
+    assert _event_types(first) == ["region_resolved", "confirmation_required", "agent_text"]
+    assert not any(call["name"] == "task.create_analysis" for call in first["skillCalls"])
     first_region_id = first["regionResolved"]["regionId"]
+    confirmed = _chat(client, sessionId="chat_addr", confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
+    assert confirmed["taskCreated"] is not None and confirmed["taskCreated"]["taskId"].startswith("task_")
+    assert wait_task(client, confirmed["taskCreated"]["taskId"], timeout=30)["status"] == "COMPLETED"
 
     # 多轮：不传 context/currentRegionId，仅 sessionId 沿用服务端草稿（区域 + 参数）
     second = _chat(client, sessionId="chat_addr", message="改成只分析现状")
@@ -458,23 +462,23 @@ def test_chat_confirm_with_pending_clarification_does_not_create_task(client):
     assert first["taskCreated"] is None
 
     attempted = _chat(client, sessionId="chat_confirm_pending", message="开始分析", dataMode="MOCK")
-    assert attempted["supported"] is True
+    assert attempted["supported"] is False
     assert attempted["taskCreated"] is None
     assert attempted["plannedSkills"] == [] and attempted["capabilityPlan"] == {}
-    assert attempted["needsClarification"] is True and attempted["canConfirm"] is False
-    assert attempted["parseSource"] == "CONFIRMATION"
-    assert [call["name"] for call in attempted["skillCalls"]] == ["region.use_current_drawing"]
-    assert "clarification_required" in _event_types(attempted) and "task_created" not in _event_types(attempted)
+    assert attempted["skillCalls"] == [] and attempted["canConfirm"] is False
+    assert any(event["type"] == "error_card" and event["data"]["code"] == "CONFIRMATION_REQUIRED" for event in attempted["uiEvents"])
+    assert attempted["parseSource"] == "ERROR"
     assert len(container.store._tasks) == 0  # noqa: SLF001 - 缺参确认不能建任务
 
 
 def test_chat_confirmation_text_without_any_draft_does_not_create_task(client):
     container = client.app.state.container
     data = _chat(client, sessionId="chat_no_draft", message="开始分析", dataMode="MOCK")
-    assert data["supported"] is True
+    assert data["supported"] is False
     assert data["taskCreated"] is None and data["plannedSkills"] == []
-    assert data["regionResolved"] is None and data["regionError"]["code"] == "REGION_REQUIRED"
-    assert data["parseSource"] != "CONFIRMATION"
+    assert data["regionResolved"] is None and data["regionError"] is None
+    assert data["parseSource"] == "ERROR"
+    assert any(event["type"] == "error_card" and event["data"]["code"] == "CONFIRMATION_REQUIRED" for event in data["uiEvents"])
     assert len(container.store._tasks) == 0  # noqa: SLF001
 
 

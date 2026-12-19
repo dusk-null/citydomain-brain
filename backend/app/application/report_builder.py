@@ -93,6 +93,25 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     for ds in evidence.get("datasets", []) or []:
         provider_counts[ds.get("provider", "?")] = provider_counts.get(ds.get("provider", "?"), 0) + int(ds.get("featureCount", 0) or 0)
     data_section.append("数据集（裁剪后要素数）：" + "；".join(f"{k2}（{v}）" for k2, v in provider_counts.items()) + "。")
+    provenance_items = (quality.get("provenance") if isinstance(quality, dict) else None) or []
+    if not provenance_items:
+        for ds in evidence.get("datasets", []) or []:
+            meta = ds.get("meta") if isinstance(ds.get("meta"), dict) else {}
+            prov = meta.get("provenance") if isinstance(meta.get("provenance"), dict) else {}
+            if prov:
+                provenance_items.append({"provider": ds.get("provider"), "datasetType": ds.get("datasetType"), **prov})
+    if provenance_items:
+        data_section.append("数据来源与获取状态（provenance，来自真实数据集元数据）：")
+        for item in provenance_items:
+            line = (
+                f"- {item.get('provider')}/{item.get('datasetType')}：source={item.get('dataSource')}，"
+                f"method={item.get('retrievalMethod')}，status={item.get('retrievalStatus')}，"
+                f"fetchedAt={item.get('fetchedAt') or '未记录'}，completeness={item.get('completeness')}，"
+                f"approximate={bool(item.get('approximate'))}"
+            )
+            if item.get("degradationReason"):
+                line += f"；degradationReason={item.get('degradationReason')}"
+            data_section.append(line + "。")
     data_section.append(f"坐标口径：来源坐标体系见表；内部统一为 WGS84（EPSG:4326，GeoJSON [经度, 纬度]）；米制计算使用 {coverage.get('metricCrs', region.get('metricCrs', 'UTM'))}。")
     data_section.append(
         f"区域来源：{region.get('source', 'USER')}（源坐标体系 {region.get('sourceCoordinateSystem', 'WGS84')}），"

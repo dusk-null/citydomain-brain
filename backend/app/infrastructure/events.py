@@ -5,14 +5,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.application.ports import TaskStorePort
 from app.domain.events import EventEnvelope, new_event
-from app.infrastructure.store import InMemoryStore
 
 logger = logging.getLogger(__name__)
 
 
 class EventPublisher:
-    def __init__(self, store: InMemoryStore) -> None:
+    def __init__(self, store: TaskStorePort) -> None:
         self.store = store
 
     def publish(self, task_id: str, event_type: str, data: dict[str, Any] | None = None) -> EventEnvelope:

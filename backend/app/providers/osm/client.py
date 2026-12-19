@@ -15,6 +15,9 @@ from typing import Any
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset, make_dataset_id
+from app.domain.events import utc_now_iso
+from app.domain.provenance import OSM_API_MAP_FALLBACK, OSM_LIVE_UNAVAILABLE, OSM_OVERPASS_LIVE, build_provenance
+from app.spatial.geometry.multipolygon import assemble_water_relation
 
 logger = logging.getLogger(__name__)
 
@@ -156,13 +159,18 @@ class OsmProvider:
         # 实时源全部失败/为空：返回空数据集（由 MapDataService 显式道路缺失降级并披露，不静默 MOCK）
         reason = "；".join(errors) or "实时 OSM 数据源未返回道路"
         retrieval = "OSM 实时数据源（Overpass / OSM API 0.6）；未使用本地 PBF"
+        fetched_at = utc_now_iso()
+        unavailable_prov = build_provenance(
+            data_source="OSM", retrieval_method=OSM_LIVE_UNAVAILABLE, retrieval_status="UNAVAILABLE",
+            fetched_at=fetched_at, completeness="UNAVAILABLE", degradation_reason=reason,
+        )
         return {
             "roads": self._dataset(
                 dataset_type="ROAD",
                 features=[],
                 empty_warning=f"OSM 实时拉取未返回道路：{reason}",
                 empty_quality="INSUFFICIENT",
-                extra={"networkType": "all-road-highway", "retrievalMethod": "OSM_LIVE_UNAVAILABLE"},
+                extra={"networkType": "all-road-highway", "retrievalMethod": OSM_LIVE_UNAVAILABLE, "provenance": unavailable_prov},
                 raw_reference=retrieval,
             ),
             "waterways": self._dataset(
@@ -170,7 +178,7 @@ class OsmProvider:
                 features=[],
                 empty_warning="OSM 实时拉取未返回水系数据（实时源失败或区域内无水体）",
                 empty_quality="INSUFFICIENT",
-                extra={"retrievalMethod": "OSM_LIVE_UNAVAILABLE"},
+                extra={"retrievalMethod": OSM_LIVE_UNAVAILABLE, "provenance": unavailable_prov, "waterCompleteness": "UNAVAILABLE", "waterIssues": ["OSM 实时数据源不可用"]},
                 raw_reference=retrieval,
             ),
             "bridges": self._dataset(
@@ -178,15 +186,18 @@ class OsmProvider:
                 features=[],
                 empty_warning="OSM 实时拉取未返回 bridge/tunnel 标签",
                 empty_quality="DEGRADED",
-                extra={"retrievalMethod": "OSM_LIVE_UNAVAILABLE"},
+                extra={"retrievalMethod": OSM_LIVE_UNAVAILABLE, "provenance": unavailable_prov},
                 raw_reference=retrieval,
             ),
         }
 
     # ------------------------------------------------------- Overpass realtime fallback
     def _fetch_overpass_bundle(self, bbox: tuple[float, float, float, float]) -> dict[str, UnifiedDataset]:
-        """OSM 实时 Overpass API 查询：实时拉取真实道路/水系/桥隧。"""
+        """OSM 实时 Overpass API 查询：实时拉取真实道路/水系/桥隧（水系含 way 与 multipolygon relation）。"""
         import requests
+        from shapely.geometry import mapping, shape
+        from shapely.ops import transform as shapely_transform
+        from shapely.validation import make_valid
 
         min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox)
         if not (min_lon < max_lon and min_lat < max_lat):
@@ -213,6 +224,8 @@ class OsmProvider:
             f"  way[\"waterway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"bridge\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"tunnel\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  relation[\"natural\"=\"water\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  relation[\"landuse\"=\"reservoir\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             ");\n"
             "out geom;\n"
         )
@@ -250,8 +263,52 @@ class OsmProvider:
         roads_features: list[dict[str, Any]] = []
         water_features: list[dict[str, Any]] = []
         bridge_features: list[dict[str, Any]] = []
-        for element in payload.get("elements") or []:
-            if element.get("type") != "way":
+        fetched_at = utc_now_iso()
+        water_issues: list[str] = []
+        water_relation_count = 0
+        parsed_relation_count = 0
+        raw_remark = payload.get("remark")
+        if raw_remark:
+            water_issues.append(f"overpass_remark:{str(raw_remark)[:200]}")
+        elements = payload.get("elements")
+        if not isinstance(elements, list):
+            elements = []
+            water_issues.append("overpass_elements_missing")
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            element_type = element.get("type")
+            tags = element.get("tags") or {}
+            if element_type == "relation":
+                natural = str(tags.get("natural") or "").lower()
+                landuse = str(tags.get("landuse") or "").lower()
+                if natural != "water" and landuse != "reservoir":
+                    continue
+                water_relation_count += 1
+                relation_id = element.get("id")
+                geometry_obj, issues = assemble_water_relation(element.get("members"))
+                for issue in issues:
+                    water_issues.append(f"relation[{relation_id}]:{issue}")
+                if geometry_obj is None or geometry_obj.is_empty:
+                    continue
+                water_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": mapping(geometry_obj),
+                        "properties": {
+                            "name": tags.get("name"),
+                            "natural": tags.get("natural"),
+                            "water": tags.get("water"),
+                            "landuse": tags.get("landuse"),
+                            "kind": "water_area",
+                            "osmType": "relation",
+                            "osmId": relation_id,
+                        },
+                    }
+                )
+                parsed_relation_count += 1
+                continue
+            if element_type != "way":
                 continue
             coordinates: list[list[float]] = []
             for point in element.get("geometry") or []:
@@ -262,8 +319,9 @@ class OsmProvider:
                     continue
                 coordinates.append([lon, lat])
             if len(coordinates) < 2:
+                if str(tags.get("natural") or "").lower() == "water" or str(tags.get("landuse") or "").lower() == "reservoir" or "waterway" in tags:
+                    water_issues.append(f"way[{element.get('id')}]:missing_geometry")
                 continue
-            tags = element.get("tags") or {}
             if "highway" in tags:
                 roads_features.append(
                     {
@@ -276,21 +334,38 @@ class OsmProvider:
             landuse = str(tags.get("landuse") or "").lower()
             if natural == "water" or landuse == "reservoir":
                 closed = len(coordinates) >= 4 and coordinates[0] == coordinates[-1]
-                geometry = (
-                    {"type": "Polygon", "coordinates": [coordinates]}
-                    if closed
-                    else {"type": "LineString", "coordinates": coordinates}
-                )
+                if closed:
+                    raw_geometry = {"type": "Polygon", "coordinates": [coordinates]}
+                    try:
+                        poly = shape(raw_geometry)
+                        if not poly.is_valid:
+                            repaired = make_valid(poly)
+                            if repaired.geom_type in ("Polygon", "MultiPolygon") and not repaired.is_empty:
+                                water_issues.append(f"way[{element.get('id')}]:invalid_water_area_repaired")
+                                raw_geometry = mapping(repaired)
+                            else:
+                                water_issues.append(f"way[{element.get('id')}]:invalid_water_area")
+                                raw_geometry = {"type": "LineString", "coordinates": coordinates}
+                        else:
+                            raw_geometry = mapping(poly)
+                    except Exception:  # noqa: BLE001
+                        water_issues.append(f"way[{element.get('id')}]:invalid_water_area")
+                        raw_geometry = {"type": "LineString", "coordinates": coordinates}
+                else:
+                    water_issues.append(f"way[{element.get('id')}]:water_area_not_closed")
+                    raw_geometry = {"type": "LineString", "coordinates": coordinates}
                 water_features.append(
                     {
                         "type": "Feature",
-                        "geometry": geometry,
+                        "geometry": raw_geometry,
                         "properties": {
                             "name": tags.get("name"),
                             "natural": tags.get("natural"),
                             "water": tags.get("water"),
                             "landuse": tags.get("landuse"),
                             "kind": "water_area",
+                            "osmType": "way",
+                            "osmId": element.get("id"),
                         },
                     }
                 )
@@ -299,7 +374,7 @@ class OsmProvider:
                     {
                         "type": "Feature",
                         "geometry": {"type": "LineString", "coordinates": coordinates},
-                        "properties": {"name": tags.get("name"), "waterway": tags.get("waterway"), "kind": "waterway"},
+                        "properties": {"name": tags.get("name"), "waterway": tags.get("waterway"), "kind": "waterway", "osmType": "way", "osmId": element.get("id")},
                     }
                 )
             bridge = tags.get("bridge") not in (None, "no")
@@ -319,30 +394,93 @@ class OsmProvider:
                         },
                     }
                 )
+        # 去重：同一水体可能既有 way 又被 relation 的 outer 引用；按归一化几何去重，避免重复计数。
+        deduped_water: list[dict[str, Any]] = []
+        seen_water_geometry: set[bytes] = set()
+        deduped_count = 0
+        for feature in water_features:
+            if (feature.get("properties") or {}).get("kind") == "water_area":
+                try:
+                    # 坐标在 JSON 浮点表示中可能有 1e-16 级差异；统一到 1e-7 度（约 1cm）后比较归一化几何。
+                    canonical = shapely_transform(lambda x, y: (round(x, 7), round(y, 7)), shape(feature["geometry"]))
+                    geometry_key = canonical.normalize().wkb
+                except Exception:  # noqa: BLE001
+                    geometry_key = None
+                if geometry_key is not None:
+                    if geometry_key in seen_water_geometry:
+                        deduped_count += 1
+                        continue
+                    seen_water_geometry.add(geometry_key)
+            deduped_water.append(feature)
+        water_features = deduped_water
+        if water_issues:
+            water_completeness = "PARTIAL"
+        elif not water_features:
+            water_completeness = "NO_WATER_DATA"
+        else:
+            water_completeness = "COMPLETE"
+        if water_relation_count > parsed_relation_count:
+            water_issues.append("overpass_water_relation_not_parsed")
+            water_completeness = "PARTIAL"
+        water_warning = ""
+        if water_completeness != "COMPLETE":
+            water_warning = (
+                f"OSM 水系数据不完整（{water_completeness}，issues={len(water_issues)}）："
+                + "；".join(water_issues[:6])
+                + "。候选点需结合高德公园/湖泊 POI 近似排除并实地核查，不能把近似范围当作精确湖泊边界。"
+            )
         retrieval = f"Overpass API 实时查询（{self.overpass_api_url}；bbox={min_lon},{min_lat},{max_lon},{max_lat}）"
+        road_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_OVERPASS_LIVE, fetched_at=fetched_at,
+            completeness="COMPLETE" if roads_features else "NO_DATA",
+            degradation_reason=None if roads_features else "Overpass 实时查询未返回道路",
+        )
+        water_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_OVERPASS_LIVE, fetched_at=fetched_at,
+            completeness=water_completeness, degradation_reason=water_warning or None,
+            extra={"relationCount": water_relation_count, "parsedRelationCount": parsed_relation_count, "issues": water_issues},
+        )
+        bridge_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_OVERPASS_LIVE, fetched_at=fetched_at,
+            completeness="COMPLETE" if bridge_features else "NO_DATA",
+            degradation_reason=None if bridge_features else "Overpass 实时查询未发现 bridge/tunnel 标签",
+        )
+        water_dataset = self._dataset(
+            dataset_type="WATERWAY",
+            features=water_features,
+            empty_warning="Overpass 实时查询未返回区域内水系数据（可能无水体或数据缺失）",
+            empty_quality="INSUFFICIENT",
+            extra={
+                "retrievalMethod": OSM_OVERPASS_LIVE,
+                "bbox": [min_lon, min_lat, max_lon, max_lat],
+                "provenance": water_provenance,
+                "waterCompleteness": water_completeness,
+                "waterIssues": water_issues,
+                "waterRelationCount": water_relation_count,
+                "waterParsedRelationCount": parsed_relation_count,
+                "waterDedupedCount": deduped_count,
+            },
+            raw_reference=retrieval,
+        )
+        if water_warning:
+            water_dataset.warnings = [*water_dataset.warnings, water_warning]
+            water_dataset.quality_status = "DEGRADED" if water_features else "INSUFFICIENT"
         result = {
             "roads": self._dataset(
                 dataset_type="ROAD",
                 features=roads_features,
                 empty_warning="Overpass 实时查询未返回区域内道路数据",
                 empty_quality="INSUFFICIENT",
-                extra={"networkType": "all-road-highway", "retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                extra={"networkType": "all-road-highway", "retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat], "provenance": road_provenance},
                 raw_reference=retrieval,
             ),
-            "waterways": self._dataset(
-                dataset_type="WATERWAY",
-                features=water_features,
-                empty_warning="Overpass 实时查询未返回区域内水系数据（可能无水体或数据缺失）",
-                empty_quality="INSUFFICIENT",
-                extra={"retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
-                raw_reference=retrieval,
-            ),
+            "waterways": water_dataset,
             "bridges": self._dataset(
                 dataset_type="BRIDGE_TUNNEL",
                 features=bridge_features,
                 empty_warning="Overpass 实时查询未发现 bridge/tunnel 标签：跨河连通性证据不足",
                 empty_quality="DEGRADED",
-                extra={"retrievalMethod": "OSM_OVERPASS_LIVE", "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                extra={"retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat], "provenance": bridge_provenance},
                 raw_reference=retrieval,
             ),
         }
@@ -480,29 +618,54 @@ class OsmProvider:
                 props["kind"] = kind
                 bridge_features.append({**feature, "properties": props})
         retrieval = f"OSM API 0.6 map 在线实时兜底（{self.online_api_url}?bbox={min_lon},{min_lat},{max_lon},{max_lat}）"
+        fetched_at = utc_now_iso()
+        water_partial_reason = "OSM API 0.6 XML 备用仅解析 way，未解析 relation 水体；需结合高德公园/湖泊 POI 近似排除并实地核查"
+        road_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_API_MAP_FALLBACK, fetched_at=fetched_at,
+            completeness="COMPLETE" if roads_features else "NO_DATA",
+            degradation_reason=None if roads_features else "OSM API 在线备用未返回道路",
+        )
+        water_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_API_MAP_FALLBACK, fetched_at=fetched_at,
+            completeness="PARTIAL", degradation_reason=water_partial_reason,
+        )
+        bridge_provenance = build_provenance(
+            data_source="OSM", retrieval_method=OSM_API_MAP_FALLBACK, fetched_at=fetched_at,
+            completeness="COMPLETE" if bridge_features else "NO_DATA",
+            degradation_reason=None if bridge_features else "OSM API 在线备用未发现 bridge/tunnel 标签",
+        )
+        water_dataset = self._dataset(
+            dataset_type="WATERWAY",
+            features=water_features,
+            empty_warning="OSM API 在线兜底未返回区域内水系数据（可能无水体或数据缺失）",
+            empty_quality="INSUFFICIENT",
+            extra={
+                "retrievalMethod": OSM_API_MAP_FALLBACK,
+                "bbox": list(bbox),
+                "provenance": water_provenance,
+                "waterCompleteness": "PARTIAL",
+                "waterIssues": ["osm_api_relations_not_parsed"],
+            },
+            raw_reference=retrieval,
+        )
+        water_dataset.warnings = [*water_dataset.warnings, water_partial_reason]
+        water_dataset.quality_status = "DEGRADED" if water_features else "INSUFFICIENT"
         online_result = {
             "roads": self._dataset(
                 dataset_type="ROAD",
                 features=roads_features,
                 empty_warning="OSM API 在线兜底未返回区域内道路数据",
                 empty_quality="INSUFFICIENT",
-                extra={"networkType": "all-road-highway", "retrievalMethod": "OSM_API_MAP_FALLBACK", "bbox": list(bbox)},
+                extra={"networkType": "all-road-highway", "retrievalMethod": OSM_API_MAP_FALLBACK, "bbox": list(bbox), "provenance": road_provenance},
                 raw_reference=retrieval,
             ),
-            "waterways": self._dataset(
-                dataset_type="WATERWAY",
-                features=water_features,
-                empty_warning="OSM API 在线兜底未返回区域内水系数据（可能无水体或数据缺失）",
-                empty_quality="INSUFFICIENT",
-                extra={"retrievalMethod": "OSM_API_MAP_FALLBACK", "bbox": list(bbox)},
-                raw_reference=retrieval,
-            ),
+            "waterways": water_dataset,
             "bridges": self._dataset(
                 dataset_type="BRIDGE_TUNNEL",
                 features=bridge_features,
                 empty_warning="OSM API 在线兜底未发现 bridge/tunnel 标签：跨河连通性证据不足",
                 empty_quality="DEGRADED",
-                extra={"retrievalMethod": "OSM_API_MAP_FALLBACK", "bbox": list(bbox)},
+                extra={"retrievalMethod": OSM_API_MAP_FALLBACK, "bbox": list(bbox), "provenance": bridge_provenance},
                 raw_reference=retrieval,
             ),
         }

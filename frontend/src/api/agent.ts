@@ -124,6 +124,8 @@ export interface AgentChatPayload {
   context?: AgentParseContext
   /** 用户点击「开始分析」确认按钮：true 时可不传 message */
   confirm?: boolean
+  /** 服务端签发的待确认凭据（从 AgentChatResponse.confirmationToken 回传）；LLM 工具无法伪造 */
+  confirmationToken?: string | null
   dataMode?: DataMode
   /** 浏览器当前位置（WGS84），仅用于“当前位置/我的位置”等区域意图 */
   userLocation?: { longitude: number; latitude: number; accuracy?: number }
@@ -146,6 +148,8 @@ export interface AgentChatResponse {
   clarifications?: ClarificationField[]
   needsClarification?: boolean
   canConfirm?: boolean
+  /** 服务端签发、绑定待确认草稿的确认凭据；canConfirm=true 时下发 */
+  confirmationToken?: string | null
   draft?: AgentDraftPayload | null
   uiEvents?: AgentUiEvent[]
   skillCalls?: AgentSkillCall[]

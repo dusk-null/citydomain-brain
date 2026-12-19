@@ -43,12 +43,12 @@ def test_clarification_round_limit_returns_error_card_without_task(client, monke
     assert "上限" in blocked["reply"] and blocked["budget"]["errorCode"] == "CLARIFICATION_LIMIT_EXCEEDED"
     assert blocked["draft"] is None
 
-    # 用户手动补齐后确认应绕过澄清轮次限制并成功创建任务（不是永久封死）
+    # 用户手动补齐参数后先重新生成确认卡（绕过旧澄清轮次），再显式确认创建任务（不是永久封死）
     region_id = first["regionResolved"]["regionId"]
-    confirmed = _chat(
+    recovered = _chat(
         client,
         sessionId=sid,
-        confirm=True,
+        message="分析深圳市南山区药店覆盖",
         dataMode="MOCK",
         context={
             "regionId": region_id,
@@ -57,6 +57,15 @@ def test_clarification_round_limit_returns_error_card_without_task(client, monke
                 "serviceThresholdMeters": {"value": 800, "source": "USER_EXPLICIT"},
             },
         },
+    )
+    assert recovered["supported"] is True and recovered["canConfirm"] is True and recovered["taskCreated"] is None
+    assert recovered["confirmationToken"].startswith("confirm_")
+    confirmed = _chat(
+        client,
+        sessionId=sid,
+        confirm=True,
+        dataMode="MOCK",
+        confirmationToken=recovered["confirmationToken"],
     )
     assert confirmed["taskCreated"] is not None
     assert confirmed["taskCreated"]["taskId"].startswith("task_")

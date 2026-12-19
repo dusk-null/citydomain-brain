@@ -18,6 +18,8 @@ from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 from app.domain.dataset import UnifiedDataset, make_dataset_id
+from app.domain.events import utc_now_iso
+from app.domain.provenance import build_provenance
 from app.spatial.coordinate.projection import project_to_metric, unproject_from_metric
 from app.spatial.geometry.validator import geojson_from_shape
 
@@ -99,6 +101,12 @@ class MockDataProvider:
             license_metadata=dict(MOCK_LICENSE),
             raw_reference=f"mock://{salt}",
             geojson={"type": "FeatureCollection", "features": features},
+            meta={
+                "provenance": build_provenance(
+                    data_source="MOCK_GENERATOR", retrieval_method="MOCK_SYNTHETIC", retrieval_status="SIMULATED",
+                    fetched_at=utc_now_iso(), completeness="SYNTHETIC", degradation_reason=warning,
+                )
+            },
         )
 
     def fetch_pharmacies(self, region_geom: BaseGeometry) -> UnifiedDataset:
@@ -210,6 +218,12 @@ class MockDataProvider:
                 license_metadata=dict(MOCK_LICENSE),
                 raw_reference=f"mock://{dataset_type.lower()}",
                 geojson={"type": "FeatureCollection", "features": features},
+                meta={
+                    "provenance": build_provenance(
+                        data_source="MOCK_GENERATOR", retrieval_method="MOCK_SYNTHETIC", retrieval_status="SIMULATED",
+                        fetched_at=utc_now_iso(), completeness="SYNTHETIC", degradation_reason=warning,
+                    )
+                },
             )
 
         return {

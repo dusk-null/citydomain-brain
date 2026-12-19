@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { KNOWN_EVENT_TYPE_SET, TERMINAL_EVENT_TYPES } from '@/api/events'
-import { ApiError, apiErrorMessage, toApiError } from '@/api/http'
+import { ApiError, apiAuthHeaders, apiErrorMessage, toApiError } from '@/api/http'
 import {
   cancelTask as apiCancelTask,
   getCandidates,
@@ -24,6 +24,7 @@ import type {
   TaskStatus,
 } from '@/api/types'
 import { parseSseBuffer } from '@/utils/sse'
+import { buildTaskStreamHeaders, isAuthFailureCode, registerTaskEvent, shouldReconnectTaskStream } from '@/utils/taskStream'
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting' | 'paused' | 'closed'
 
@@ -112,6 +113,15 @@ export const useTaskStore = defineStore('task', () => {
     streamState.value = nextState
   }
 
+  /** 401/403 属于终止状态：展示明确错误并关闭流，不进入重连循环。 */
+  function stopForAuthFailure(apiError: ApiError, context: string): boolean {
+    if (!isAuthFailureCode(apiError.code)) return false
+    error.value = `${context}认证失败（${apiError.code}）：${apiError.message}。请检查 API 令牌或重新登录后刷新页面。`
+    diagnostics.value.push(error.value)
+    closeStream('closed')
+    return true
+  }
+
   function stopStream(): void {
     closeStream('idle')
   }
@@ -160,13 +170,14 @@ export const useTaskStore = defineStore('task', () => {
     } catch (err) {
       if (taskId.value !== current) return
       const apiError = toApiError(err)
+      if (stopForAuthFailure(apiError, '查询任务状态')) return
       if (apiError.code === 'TASK_NOT_FOUND') {
-        error.value = '任务不存在或已过期（MVP 使用进程内存储，后端重启后任务不会保留）'
+        error.value = '任务不存在或已过期，请确认任务 ID 或重新发起分析'
         closeStream('closed')
         return
       }
       diagnostics.value.push(`重连前查询任务状态失败：${apiErrorMessage(err)}`)
-      scheduleReconnect()
+      if (shouldReconnectTaskStream(apiError.code)) scheduleReconnect()
     }
   }
 
@@ -204,8 +215,7 @@ export const useTaskStore = defineStore('task', () => {
       diagnostics.value.push(`收到其他任务的事件（${envelope.taskId}），已忽略`)
       return
     }
-    if (seenEventIds.has(envelope.eventId)) return // 按 eventId 去重
-    seenEventIds.add(envelope.eventId)
+    if (!registerTaskEvent(seenEventIds, envelope.eventId)) return // 按 eventId 去重（重连后不重复处理）
     lastEventId = raw.id ?? envelope.eventId
     events.value.push(envelope)
 
@@ -284,7 +294,7 @@ export const useTaskStore = defineStore('task', () => {
     try {
       const response = await fetch(url, {
         method: 'GET',
-        headers: { Accept: 'text/event-stream' },
+        headers: buildTaskStreamHeaders(apiAuthHeaders()),
         cache: 'no-store',
         signal: controller.signal,
       })
@@ -338,13 +348,14 @@ export const useTaskStore = defineStore('task', () => {
     } catch (err) {
       if (controller.signal.aborted || intentionalClose || taskId.value !== current) return
       const apiError = toApiError(err)
+      if (stopForAuthFailure(apiError, '连接任务事件流')) return
       if (apiError.code === 'TASK_NOT_FOUND') {
-        error.value = '任务不存在或已过期（MVP 使用进程内存储，后端重启后任务不会保留）'
+        error.value = '任务不存在或已过期，请确认任务 ID 或重新发起分析'
         closeStream('closed')
         return
       }
       diagnostics.value.push(`事件流连接失败：${apiError.message}`)
-      scheduleReconnect()
+      if (shouldReconnectTaskStream(apiError.code)) scheduleReconnect()
     } finally {
       if (abortController === controller) abortController = null
     }
@@ -381,8 +392,9 @@ export const useTaskStore = defineStore('task', () => {
 
   function handleLoadError(err: unknown): void {
     const apiError = toApiError(err)
+    if (stopForAuthFailure(apiError, '加载任务结果')) return
     if (apiError.code === 'TASK_NOT_FOUND') {
-      error.value = '任务不存在或已过期（MVP 使用进程内存储，后端重启后任务不会保留）'
+      error.value = '任务不存在或已过期，请确认任务 ID 或重新发起分析'
       closeStream('closed')
       return
     }
@@ -420,6 +432,7 @@ export const useTaskStore = defineStore('task', () => {
     } catch (err) {
       if (seq !== finalizeSequence || taskId.value !== current) return
       const apiError = toApiError(err)
+      if (stopForAuthFailure(apiError, '加载任务结果')) return
       if (apiError.code === 'RESULT_NOT_READY' || apiError.code === 'TASK_NOT_FOUND') {
         handleLoadError(err)
       } else if (apiError.code === 'NETWORK_ERROR') {

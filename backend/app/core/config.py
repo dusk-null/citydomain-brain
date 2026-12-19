@@ -8,9 +8,12 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'data' / 'citydomain.sqlite3').as_posix()}"
+MEMORY_DATABASE_URL = "memory://"
 
 
 class Settings(BaseSettings):
@@ -37,7 +40,9 @@ class Settings(BaseSettings):
     deepseek_parse_max_attempts: int = 2
     # 对话回合预算/循环上限（阶段 6）：超限显式失败（error_card/agent_error），不伪装成功
     agent_turn_timeout_seconds: float = 60.0
-    agent_max_tokens_per_turn: int = 8000
+    # ToolLoop 一轮可能同时包含工具选择模型 + analysis_run_workflow 内的解析模型；
+    # 预算按“本轮实际累计 token”统一计量，默认值需容纳这两次真实模型调用（旧值 8000 会被正常请求耗尽）。
+    agent_max_tokens_per_turn: int = 16000
     agent_max_tool_calls: int = 4
     # 阶段 21：LLM 自主多工具循环（function calling）；测试默认关闭，仅走确定性兼容路径
     agent_loop_enabled: bool = True
@@ -49,6 +54,8 @@ class Settings(BaseSettings):
     llm_circuit_fail_threshold: int = 3
     llm_circuit_reset_seconds: float = 30.0
     agent_max_clarification_rounds: int = 6
+    # 服务端待确认草稿的有效期；过期必须重新提交需求生成新的确认卡/凭据
+    agent_confirmation_ttl_seconds: float = 600.0
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True
     # 是否允许 LLM 对结构化证据做语言润色（结果中的数字与结论始终来自确定性计算）
@@ -66,13 +73,13 @@ class Settings(BaseSettings):
 
     data_mode: str = "REAL"
     osm_enabled: bool = True
-    # 本地 PBF 不覆盖分析区域（如广东省外）时，使用真实 OSM API 0.6 map 在线兜底（不使用 MOCK/假数据）
+    # OSM 实时主源为 Overpass；OSM API 0.6 map 仅作备用（不使用 MOCK/假数据）
     osm_online_fallback_enabled: bool = True
     osm_online_api_url: str = "https://api.openstreetmap.org/api/0.6/map"
     osm_online_timeout_seconds: float = 12.0
     osm_online_max_attempts: int = 2
     osm_online_failure_cooldown_seconds: float = 300.0
-    # 阶段 32：实时拉取（Overpass API）——本地 PBF 无该区域时优先在线查询真实道路/水系
+    # 实时拉取（Overpass API）：查询真实道路/水系（含 multipolygon relation 水体）
     osm_overpass_enabled: bool = True
     osm_overpass_api_url: str = "https://overpass.openstreetmap.fr/api/interpreter"
     osm_overpass_timeout_seconds: float = 25.0
@@ -81,8 +88,8 @@ class Settings(BaseSettings):
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True
 
-    # 阶段 19：默认 SQLite 持久化（重启恢复/多实例共享）；空字符串可显式切回进程内存（测试/临时演示）
-    database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'citydomain.sqlite3').as_posix()}"
+    # 默认 SQLite 持久化（重启恢复/多实例共享）；空值按默认 SQLite 处理；显式内存必须写 memory。
+    database_url: str = DEFAULT_DATABASE_URL
     redis_url: str = ""
 
     task_max_workers: int = 2
@@ -99,6 +106,26 @@ class Settings(BaseSettings):
     sse_heartbeat_seconds: float = 15.0
     mclp_time_limit_seconds: float = 5.0
     cors_origins: str = "http://127.0.0.1:5173,http://localhost:5173"
+
+    @model_validator(mode="after")
+    def _normalize_database_url(self) -> Settings:
+        """空 DATABASE_URL 不改变默认 SQLite；只接受 sqlite:/// 路径或显式 memory；非法值解析即失败。"""
+        raw = (self.database_url or "").strip()
+        if not raw:
+            self.database_url = DEFAULT_DATABASE_URL
+        elif raw.lower() in {"memory", "memory://", "in-memory", "inmemory"}:
+            self.database_url = MEMORY_DATABASE_URL
+        elif raw.startswith("sqlite:///"):
+            path_part = raw[len("sqlite:///") :].strip()
+            if not path_part:
+                raise ValueError("DATABASE_URL 配置无效：sqlite:/// 后必须提供数据库文件路径；如需内存模式请显式设置 DATABASE_URL=memory")
+            self.database_url = raw
+        else:
+            raise ValueError(
+                "DATABASE_URL 配置无效：仅支持 sqlite:///<文件路径>（默认 SQLite）或显式内存模式 DATABASE_URL=memory；"
+                "不允许静默回退 InMemoryStore"
+            )
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

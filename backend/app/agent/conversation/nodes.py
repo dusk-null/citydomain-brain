@@ -22,13 +22,6 @@ from app.agent.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
-_ANALYSIS_INTENT_KEYWORDS = ("分析", "评估", "选址", "覆盖", "推荐", "测算", "规划", "看看", "帮我")
-
-
-def _has_analysis_intent(text: str) -> bool:
-    return any(keyword in (text or "") for keyword in _ANALYSIS_INTENT_KEYWORDS)
-
-
 _SOURCE_LABELS = {
     "USER_EXPLICIT": "用户显式输入",
     "LLM_PARSED": "LLM 解析·待确认",
@@ -538,7 +531,6 @@ class ConversationNodes:
         # 阶段 17：用户/LLM 都没有给出 newFacilityCount 时，不再追问；由确定性「区域面积配额法」自动评估。
         # 注意：这条默认只补 missing 的 newFacilityCount；用户/LLM 显式给出（含非法值）时绝不覆盖。
         parameter_values: dict[str, Any] = resolution.to_api()
-        auto_filled = False
         count_item = parameter_values.get("newFacilityCount")
         count_valid = isinstance(count_item, dict) and count_item.get("validationStatus") == "VALID" and count_item.get("effectiveValue") is not None
         count_supplied = "newFacilityCount" in explicit_inputs or "newFacilityCount" in parsed_inputs or "newFacilityCount" in auto_inputs
@@ -564,7 +556,6 @@ class ConversationNodes:
                     "autoRule": AUTO_FACILITY_RULE,
                     "autoRuleVersion": AUTO_FACILITY_RULE_VERSION,
                 }
-                auto_filled = True
                 clarifications = [c for c in clarifications if c.get("parameterName") != "newFacilityCount"]
             else:
                 logger.warning("自动评估 newFacilityCount 未通过规格校验：%s", error_message)
@@ -582,7 +573,8 @@ class ConversationNodes:
                     "allowedValues": None,
                 }
             )
-        auto_start_requested = bool(auto_filled and _has_analysis_intent(str(state.get("user_message") or "")))
+        # 写操作保护：即使系统自动评估了新增数量，也必须由用户显式确认；不再根据“分析…”等模糊意图自动开始任务。
+        auto_start_requested = False
         return {
             "parameter_values": parameter_values,
             "parameter_catalog": strategy.parameter_schema(),
@@ -629,10 +621,7 @@ class ConversationNodes:
         if clarifications:
             parts.append(_clarification_sentence(clarifications))
         elif can_confirm:
-            if state.get("auto_start_requested"):
-                parts.append("已按自动评估的新增数量与当前区域/参数开始分析（无需手动确认）。")
-            else:
-                parts.append("回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。")
+            parts.append("请核对区域与参数后，点击「开始分析」确认；只有服务端验证确认状态后才会创建并执行分析任务。")
         reply = "".join(parts)
 
         ui_events: list[dict[str, Any]] = []
@@ -716,9 +705,7 @@ class ConversationNodes:
             return {"next_action": "unsupported"}
         if state.get("awaiting_clarification") or state.get("needs_region"):
             return {"next_action": "needs_clarification"}
-        if state.get("can_confirm") and state.get("validation_passed") and (
-            state.get("confirmation_requested") or state.get("auto_start_requested")
-        ):
+        if state.get("can_confirm") and state.get("validation_passed") and state.get("confirmation_requested"):
             return {"next_action": "execute"}
         if not state.get("confirmation_requested"):
             return {"next_action": "await_confirmation"}
@@ -767,6 +754,20 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("next_action") != "execute":
             return {}
+        grant = state.get("confirmation_grant")
+        if not isinstance(grant, dict) or not grant.get("token"):
+            reply = "创建分析任务前需要用户明确确认：请点击「开始分析」确认卡；LLM 不能代替用户确认。"
+            events = list(state.get("ui_events") or []) + [
+                {"type": "error_card", "data": {"code": "CONFIRMATION_REQUIRED", "message": reply}},
+                {"type": "agent_text", "data": {"text": reply}},
+            ]
+            return {
+                "task_created": None,
+                "reply": reply,
+                "ui_events": events,
+                "can_confirm": False,
+                "next_action": "confirmation_required",
+            }
         existing_events = list(state.get("ui_events") or [])
         # 确认成功/失败后替换掉等待确认阶段的 confirmation_required/agent_text，保留 region_resolved 等上下文
         kept_events = [event for event in existing_events if event.get("type") not in ("confirmation_required", "agent_text")]
