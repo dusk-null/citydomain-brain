@@ -32,6 +32,7 @@ const rootRef = ref<HTMLDivElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
 const ready = ref(false)
 const userLocated = ref(false)
+const userAccuracy = ref(0)
 const mouseToolReady = ref(false)
 const renderedLayerIds = ref<string[]>([])
 const zoomLevel = ref<number>(12)
@@ -43,6 +44,8 @@ let amapApi: any = null
 let mapInstance: any = null
 let mouseTool: any = null
 let userLocationMarker: any = null
+let userAccuracyCircle: any = null
+let bestUserAccuracy = Number.POSITIVE_INFINITY
 let resizeObserver: ResizeObserver | null = null
 
 const overlayGroups = new Map<string, any[]>()
@@ -582,49 +585,125 @@ function fitToContent(): void {
   }
 }
 
-/** 初次进入且还没有分析区域/结果时，尝试把地图定位到浏览器当前位置（用户授权后）。 */
+function formatAccuracy(accuracyMeters: number): string {
+  if (!Number.isFinite(accuracyMeters) || accuracyMeters <= 0) return ''
+  return accuracyMeters >= 1000 ? `${(accuracyMeters / 1000).toFixed(1)} km` : `±${Math.round(accuracyMeters)} m`
+}
+
+/** 应用一个定位结果；若后到结果更精确（accuracy 更小）则更新地图、蓝色圆点与精度圈。 */
+function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number): void {
+  if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
+  const accuracy = Number.isFinite(accuracyMeters) && accuracyMeters > 0 ? accuracyMeters : 0
+  // 精度未知（0）不能覆盖已有的精确结果；更差的结果不更新
+  if (bestUserAccuracy < Number.POSITIVE_INFINITY && (accuracy <= 0 || accuracy >= bestUserAccuracy)) return
+  try {
+    mapInstance.setZoomAndCenter(15.3, [lng, lat])
+    try {
+      userLocationMarker?.setMap?.(null)
+      userAccuracyCircle?.setMap?.(null)
+    } catch {
+      /* ignore */
+    }
+    const accuracyText = formatAccuracy(accuracy)
+    const label = accuracyText ? `我的位置 · 约 ${accuracyText}` : '我的位置'
+    // 当前位置蓝色圆点 + 精度范围圈（样式使用内联，避免 Vue scoped CSS 无法作用于 AMap 动态 DOM）
+    const content = [
+      '<div style="position:relative;width:14px;height:14px;">',
+      '<span style="position:absolute;left:-7px;top:-7px;width:28px;height:28px;border-radius:50%;background:rgba(37,99,235,0.18);"></span>',
+      '<span style="position:relative;display:block;width:12px;height:12px;margin:1px;border-radius:50%;background:#2563eb;border:2px solid #ffffff;box-sizing:border-box;box-shadow:0 0 0 1px rgba(37,99,235,0.8),0 2px 6px rgba(0,0,0,0.32);"></span>',
+      `<span style="position:absolute;left:18px;top:-4px;white-space:nowrap;font-size:11px;font-weight:600;color:#1d4ed8;background:rgba(255,255,255,0.92);border:1px solid #bfdbfe;border-radius:999px;padding:1px 6px;line-height:16px;box-shadow:0 1px 4px rgba(0,0,0,0.12);">${label}</span>`,
+      '</div>',
+    ].join('')
+    userLocationMarker = new amapApi.Marker({
+      position: [lng, lat],
+      map: mapInstance,
+      anchor: 'center',
+      title: label,
+      zIndex: 200,
+      content,
+    })
+    if (accuracy > 0) {
+      try {
+        userAccuracyCircle = new amapApi.Circle({
+          map: mapInstance,
+          center: [lng, lat],
+          radius: accuracy,
+          strokeColor: '#2563eb',
+          strokeWeight: 1,
+          strokeOpacity: 0.55,
+          fillColor: '#3b82f6',
+          fillOpacity: 0.12,
+          zIndex: 120,
+          bubble: true,
+        })
+      } catch {
+        userAccuracyCircle = null
+      }
+    }
+    bestUserAccuracy = accuracy
+    userAccuracy.value = accuracy
+    zoomLevel.value = 15.3
+    userLocated.value = true
+  } catch (error) {
+    console.warn('[AMap] 定位当前位置失败', error)
+  }
+}
+
+/**
+ * 初次进入且还没有分析区域/结果时，尝试把地图定位到当前位置（用户授权后）。
+ * 同时尝试浏览器 Geolocation（WGS84 → GCJ02）与高德 Geolocation 插件（GCJ02）；
+ * 先到先显示，后到的更精确结果（accuracy 更小）会覆盖粗定位；失败静默保留默认中心。
+ */
 function locateInitialPosition(): void {
   if (regionStore.current || taskStore.result) return
-  if (typeof navigator === 'undefined' || !navigator.geolocation) return
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
-      try {
-        // 浏览器定位为 WGS84；高德底图显示需要 GCJ-02
+  bestUserAccuracy = Number.POSITIVE_INFINITY
+  if (typeof navigator !== 'undefined' && navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
         const [lng, lat] = wgs84ToGcj02(position.coords.longitude, position.coords.latitude)
-        mapInstance.setZoomAndCenter(15.3, [lng, lat])
-        if (!userLocationMarker) {
-          // 当前位置蓝色圆点光标（样式使用内联，避免 Vue scoped CSS 无法作用于 AMap 动态 DOM）
-          const content = [
-            '<div style="position:relative;width:14px;height:14px;">',
-            '<span style="position:absolute;left:-7px;top:-7px;width:28px;height:28px;border-radius:50%;background:rgba(37,99,235,0.18);"></span>',
-            '<span style="position:relative;display:block;width:12px;height:12px;margin:1px;border-radius:50%;background:#2563eb;border:2px solid #ffffff;box-sizing:border-box;box-shadow:0 0 0 1px rgba(37,99,235,0.8),0 2px 6px rgba(0,0,0,0.32);"></span>',
-            '<span style="position:absolute;left:18px;top:-4px;white-space:nowrap;font-size:11px;font-weight:600;color:#1d4ed8;background:rgba(255,255,255,0.92);border:1px solid #bfdbfe;border-radius:999px;padding:1px 6px;line-height:16px;box-shadow:0 1px 4px rgba(0,0,0,0.12);">我的位置</span>',
-            '</div>',
-          ].join('')
-          userLocationMarker = new amapApi.Marker({
-            position: [lng, lat],
-            map: mapInstance,
-            anchor: 'center',
-            title: '我的位置',
-            zIndex: 200,
-            content,
+        applyLocatedPosition(lng, lat, Number(position.coords.accuracy) || 0)
+      },
+      () => {
+        /* 用户未授权 / 浏览器定位不可用 / 超时：等待高德定位或保留默认中心 */
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    )
+  }
+  try {
+    if (typeof amapApi?.plugin === 'function') {
+      amapApi.plugin('AMap.Geolocation', () => {
+        if (unmounted || regionStore.current || taskStore.result) return
+        try {
+          const geolocation = new amapApi.Geolocation({
+            enableHighAccuracy: true,
+            timeout: 10000,
+            maximumAge: 0,
+            convert: true,
+            showButton: false,
+            showMarker: false,
+            showCircle: false,
+            panToLocation: false,
+            zoomToAccuracy: false,
+            noIpLocate: 1,
+            needAddress: false,
           })
-        } else {
-          userLocationMarker.setPosition?.([lng, lat])
-          userLocationMarker.setMap?.(mapInstance)
+          geolocation.getCurrentPosition((status: string, result: any) => {
+            if (status !== 'complete' || !result?.position) return
+            const pos = result.position
+            const lng = typeof pos.getLng === 'function' ? pos.getLng() : (pos.lng ?? pos[0])
+            const lat = typeof pos.getLat === 'function' ? pos.getLat() : (pos.lat ?? pos[1])
+            if (!Number.isFinite(Number(lng)) || !Number.isFinite(Number(lat))) return
+            // 高德 Geolocation 返回 GCJ-02（convert:true），无需再次纠偏
+            applyLocatedPosition(Number(lng), Number(lat), Number(result.accuracy) || 0)
+          })
+        } catch {
+          /* 定位插件失败：保留浏览器定位结果 */
         }
-        zoomLevel.value = 15.3
-        userLocated.value = true
-      } catch (error) {
-        console.warn('[AMap] 定位当前位置失败', error)
-      }
-    },
-    () => {
-      /* 用户未授权 / 定位不可用 / 超时：保留默认中心，不阻断地图 */
-    },
-    { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 },
-  )
+      })
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 function zoomBy(factor: number): void {
@@ -776,7 +855,13 @@ onBeforeUnmount(() => {
   } catch {
     /* ignore */
   }
+  try {
+    userAccuracyCircle?.setMap?.(null)
+  } catch {
+    /* ignore */
+  }
   userLocationMarker = null
+  userAccuracyCircle = null
   try {
     mouseTool?.close(true)
   } catch {
@@ -800,6 +885,7 @@ onBeforeUnmount(() => {
     :class="[`draw-${mapStore.drawMode}`]"
     :data-ready="ready ? 'true' : 'false'"
     :data-geolocated="userLocated ? 'true' : 'false'"
+    :data-user-accuracy="userAccuracy ? Math.round(userAccuracy) : ''"
     :data-rendered-layers="renderedLayerIds.join(',')"
     @contextmenu.prevent="onMapContextMenu"
   >

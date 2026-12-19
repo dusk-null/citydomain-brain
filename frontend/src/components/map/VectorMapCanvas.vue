@@ -56,6 +56,7 @@ const scale = ref(8_000_000)
 const userHasMoved = ref(false)
 const userLocated = ref(false)
 const userLocation = ref<[number, number] | null>(null)
+const userAccuracy = ref(0)
 const panning = ref(false)
 const draggingRect = ref(false)
 let panStart: ScreenPoint | null = null
@@ -100,6 +101,21 @@ function lngLatToScreen(lng: number, lat: number): ScreenPoint {
 const userLocationScreen = computed<ScreenPoint | null>(() => {
   const loc = userLocation.value
   return loc ? lngLatToScreen(loc[0], loc[1]) : null
+})
+
+const userAccuracyScreenRadius = computed<number>(() => {
+  const loc = userLocation.value
+  const accuracy = userAccuracy.value
+  if (!loc || !Number.isFinite(accuracy) || accuracy <= 0) return 0
+  const metersPerWorld = Math.max(1e-9, Math.cos((loc[1] * Math.PI) / 180) * 40075016.686)
+  return (accuracy / metersPerWorld) * scale.value
+})
+
+const userAccuracyLabel = computed<string>(() => {
+  const accuracy = userAccuracy.value
+  if (!Number.isFinite(accuracy) || accuracy <= 0) return '我的位置'
+  const text = accuracy >= 1000 ? `${(accuracy / 1000).toFixed(1)} km` : `±${Math.round(accuracy)} m`
+  return `我的位置 · 约 ${text}`
 })
 
 function screenToLngLat(sx: number, sy: number): [number, number] {
@@ -155,6 +171,7 @@ function locateInitialPosition(): void {
       scale.value = clampScale(8_000_000)
       userHasMoved.value = false
       userLocation.value = [position.coords.longitude, position.coords.latitude]
+      userAccuracy.value = Number(position.coords.accuracy) || 0
       userLocated.value = true
     },
     () => {
@@ -811,9 +828,10 @@ onBeforeUnmount(() => {
       </g>
       <!-- 当前位置蓝色圆点光标 -->
       <g v-if="userLocationScreen" class="user-location" :transform="`translate(${userLocationScreen.x} ${userLocationScreen.y})`" pointer-events="none">
+        <circle v-if="userAccuracyScreenRadius > 0" :r="userAccuracyScreenRadius" fill="rgba(59,130,246,0.12)" stroke="rgba(37,99,235,0.55)" stroke-width="1" stroke-dasharray="4 3" />
         <circle r="14" fill="rgba(37,99,235,0.18)" />
         <circle r="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.5" />
-        <text x="14" y="4" font-size="11" font-weight="600" fill="#1d4ed8" stroke="#ffffff" stroke-width="3" paint-order="stroke">我的位置</text>
+        <text x="14" y="4" font-size="11" font-weight="600" fill="#1d4ed8" stroke="#ffffff" stroke-width="3" paint-order="stroke">{{ userAccuracyLabel }}</text>
       </g>
     </svg>
 

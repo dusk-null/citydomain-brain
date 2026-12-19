@@ -27,7 +27,7 @@
 | Vue 3 + TypeScript 三栏工作台、**Agent 对话主入口**（自然语言解析区域/参数 → 地图定位 → 区域确认卡/澄清卡 → 确认后才创建任务；**阶段 5 `/agent/chat/stream` 逐节点 SSE 进度**、任务卡 `AgentTaskCard`）、**高德地图 JS API 2.0 底图（GCJ-02 显示 + WGS84↔GCJ-02 纠偏，失败自动回退内置 SVG 矢量地图）**、地图浏览/矩形/多边形圈选（右键取消选中）、图层控制/懒加载、候选详情、What-if、ECharts、窄屏标签布局 | 已实现并通过浏览器 E2E 与生产构建（对话解析 + 确认流程 + stream 进度、AMap 与内置矢量引擎均已验证） |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现（真实 OSM 实测）；**网络距离覆盖未启用**（仅欧氏覆盖） |
 
-**验证结果**：后端 `308 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过（JS 1,436.13 kB / gzip 489.87 kB）；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（阶段 19–23 最新 REAL 河南任务 `task_a1f8a8da33264959` 约 12.6 s 完成：40 药店/175 需求锚点/316 道路/9 水系/10 桥隧，全部 REAL；SQLite 持久化 + LLM tool loop + 网络可达性/网络 MCLP 证据；详见 `docs/agent-phase19-23-gap-closure.md`）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
+**验证结果**：后端 `308 passed, 1 skipped`、Ruff 全通过、`pip check` 无冲突；前端 typecheck / ESLint / Node 测试 10 项（SSE 解析 5 + GCJ/WGS 转换 5）/ 生产构建全部通过（JS 1,438.03 kB / gzip 490.49 kB）；真实 Chrome 的 **高德 JS API 2.0 底图 + Agent 对话主入口** E2E 通过（自然语言行政区/地址+半径/绘制区域指代 → 地图自动定位 → 区域确认卡/澄清卡 → 用户确认后才创建任务；`改成只分析现状` → `newFacilityCount=0` 仅现状覆盖；候选/道路懒加载/刷新恢复）；REAL 高德+OSM+DeepSeek 任务在 AMap 引擎与新对话流程下实测通过（阶段 19–23 最新 REAL 河南任务 `task_a1f8a8da33264959` 约 12.6 s 完成：40 药店/175 需求锚点/316 道路/9 水系/10 桥隧，全部 REAL；SQLite 持久化 + LLM tool loop + 网络可达性/网络 MCLP 证据；详见 `docs/agent-phase19-23-gap-closure.md`）；内置 SVG 矢量地图兜底也已在空 Key 模式下验证。
 
 > 详细阶段对照见 [开发完成报告](docs/development-report.md)，测试与验收记录见 [测试报告](docs/test-report.md)，性能数据见 [性能报告](docs/performance-report.md)，接口补充与实现语义见 [实现说明](docs/implementation-notes.md)。
 

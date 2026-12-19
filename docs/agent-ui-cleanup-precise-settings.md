@@ -118,3 +118,18 @@
 - `AMapMapCanvas.vue`：`userLocationMarker = new amapApi.Marker({position:[gcjLng,gcjLat], map, anchor:'center', title:'我的位置', zIndex:200, content: inlineHtml})`；重复定位时 `setPosition`；组件卸载时 `setMap(null)` 清理。
 - `VectorMapCanvas.vue`：`userLocation` 保存 WGS84 经纬度，`userLocationScreen` 随平移/缩放实时映射到屏幕坐标；SVG 中绘制蓝色圆点、光晕与“我的位置”标签（`pointer-events="none"`，不拦截地图拖拽/点击/右键）。
 - 验证：Playwright 模拟北京定位 (39.9042, 116.4074) + geolocation 权限，`data-geolocated=true`、`我的位置` 文本出现、`.map-empty` 隐藏；截图 `docs/screenshots/00-location-initial.png` 可见蓝色圆点在王府井附近，缩放 15.3。未授权定位时不会显示该标记，默认地图/E2E 流程不受影响。
+
+### 定位精度改进
+
+用户反馈定位不够准确。浏览器 Geolocation（尤其桌面 WiFi/IP）本身可能只有城市/街区级精度；已做以下增强：
+
+- **新鲜定位**：`enableHighAccuracy: true, timeout: 10000, maximumAge: 0`（不再使用 5 分钟缓存）。
+- **高德 Geolocation 插件 + 浏览器定位双通道**：
+  - 浏览器 `navigator.geolocation`：WGS84 → GCJ02 后应用；
+  - AMap `AMap.Geolocation` 插件（`convert: true`，结果已是 GCJ02；`noIpLocate: 1` 禁用 IP 粗定位；不显示 AMap 默认按钮/标记）；
+  - **按 accuracy 择优**：先到的结果显示，后到的 `accuracy` 更小（更精确）时覆盖粗定位；`accuracy` 未知（0）不会覆盖已有精确结果；
+  - 两者都失败/拒绝授权时保留默认中心。
+- **精度可视化**：圆点旁标签显示 `我的位置 · 约 ±{accuracy} m`（≥1000 米显示 km），并在地图上画出半透明精度范围圈（高德 `AMap.Circle` / 矢量 SVG 圆）；精度越差圈越大，用户可直观判断是否可信。
+- 根节点新增 `data-user-accuracy` 便于自动化检查。
+- 验证：Playwright `geolocation: {latitude:39.9042, longitude:116.4074, accuracy:25}`，输出 `GEOLOCATION-ACCURACY: 25 LABEL: 我的位置 · 约 ±25 m`，无 console error；截图已更新显示精度圈/±25 m 标签。
+- 说明：桌面电脑没有 GPS 时，系统定位精度受 WiFi/网络位置服务限制；如果仍偏差较大，可尝试在系统/浏览器允许精确位置，或（后续可做）手动拖动“我的位置”校正/重新定位。前端不支持直接访问 GPS 原始数据，只能依赖浏览器/高德返回的 `accuracy`。
