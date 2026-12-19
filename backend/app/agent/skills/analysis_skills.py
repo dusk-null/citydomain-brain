@@ -2,7 +2,7 @@
 
 - 新增 7 个真正可独立执行的工具：map.locate_region、data.fetch_pharmacy_poi、
   data.fetch_roads、data.fetch_waterways、spatial.normalize、environment.detect、explanation.compose。
-- 每个 handler 只调用 container.toolbox（AnalysisToolbox Application 服务）；不实现 GIS 算法。
+- 每个 handler 只调用 services.toolbox（AnalysisToolbox Application 服务）；不实现 GIS 算法。
 - 这些工具尚未被对话图 Planner 自动编排；任务执行仍由既有 17 节点 TaskExecutor 运行。
 """
 
@@ -162,12 +162,12 @@ class ComposeExplanationOutput(SkillInput):
     audit: dict[str, Any] = Field(default_factory=dict)
 
 
-def _locate_region(payload: LocateRegionInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.locate_region(payload.regionId)
+def _locate_region(payload: LocateRegionInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.locate_region(payload.regionId)
 
 
-def _fetch_layer(payload: FetchLayerInput, container: Any, layer: str) -> dict[str, Any]:
-    return container.toolbox.fetch_layer(
+def _fetch_layer(payload: FetchLayerInput, services: Any, layer: str) -> dict[str, Any]:
+    return services.toolbox.fetch_layer(
         payload.regionId,
         layer,
         requested_data_mode=payload.requestedDataMode,
@@ -175,24 +175,24 @@ def _fetch_layer(payload: FetchLayerInput, container: Any, layer: str) -> dict[s
     )
 
 
-def _fetch_pharmacies(payload: FetchLayerInput, container: Any) -> dict[str, Any]:
-    return _fetch_layer(payload, container, "pharmacies")
+def _fetch_pharmacies(payload: FetchLayerInput, services: Any) -> dict[str, Any]:
+    return _fetch_layer(payload, services, "pharmacies")
 
 
-def _fetch_roads(payload: FetchLayerInput, container: Any) -> dict[str, Any]:
-    return _fetch_layer(payload, container, "roads")
+def _fetch_roads(payload: FetchLayerInput, services: Any) -> dict[str, Any]:
+    return _fetch_layer(payload, services, "roads")
 
 
-def _fetch_waterways(payload: FetchLayerInput, container: Any) -> dict[str, Any]:
-    return _fetch_layer(payload, container, "waterways")
+def _fetch_waterways(payload: FetchLayerInput, services: Any) -> dict[str, Any]:
+    return _fetch_layer(payload, services, "waterways")
 
 
-def _normalize(payload: NormalizeDatasetsInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.normalize_datasets(payload.regionId, payload.datasets)
+def _normalize(payload: NormalizeDatasetsInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.normalize_datasets(payload.regionId, payload.datasets)
 
 
-def _coverage_euclidean(payload: CoverageEuclideanInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.coverage_euclidean(
+def _coverage_euclidean(payload: CoverageEuclideanInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.coverage_euclidean(
         payload.regionId,
         payload.pharmaciesDataset,
         payload.thresholdMeters,
@@ -201,8 +201,8 @@ def _coverage_euclidean(payload: CoverageEuclideanInput, container: Any) -> dict
     )
 
 
-def _generate_candidates(payload: CandidateGenerateInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.generate_candidates(
+def _generate_candidates(payload: CandidateGenerateInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.generate_candidates(
         payload.regionId,
         payload.pharmaciesDataset,
         payload.thresholdMeters,
@@ -213,8 +213,8 @@ def _generate_candidates(payload: CandidateGenerateInput, container: Any) -> dic
     )
 
 
-def _solve_mclp(payload: SolveMclpInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.solve_mclp(
+def _solve_mclp(payload: SolveMclpInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.solve_mclp(
         payload.weights,
         payload.covering,
         payload.k,
@@ -223,8 +223,8 @@ def _solve_mclp(payload: SolveMclpInput, container: Any) -> dict[str, Any]:
     )
 
 
-def _detect_environment(payload: DetectEnvironmentInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.detect_environment(
+def _detect_environment(payload: DetectEnvironmentInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.detect_environment(
         payload.regionId,
         payload.datasets,
         network_stats=payload.networkStats,
@@ -233,8 +233,8 @@ def _detect_environment(payload: DetectEnvironmentInput, container: Any) -> dict
     )
 
 
-def _compose_explanation(payload: ComposeExplanationInput, container: Any) -> dict[str, Any]:
-    return container.toolbox.compose_explanation(payload.evidence, payload.templateSummary)
+def _compose_explanation(payload: ComposeExplanationInput, services: Any) -> dict[str, Any]:
+    return services.toolbox.compose_explanation(payload.evidence, payload.templateSummary)
 
 
 def register_analysis_skills(registry: SkillRegistry) -> None:

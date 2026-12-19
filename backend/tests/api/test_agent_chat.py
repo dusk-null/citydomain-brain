@@ -190,12 +190,12 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
         assert isinstance(item["outputSchema"], dict)
 
     # 未注册工具必须被白名单拒绝，不执行任何逻辑
-    unknown = registry.execute("shell.exec", {"command": "whoami"}, container=container, preconditions={"application_supported": True})
+    unknown = registry.execute("shell.exec", {"command": "whoami"}, services=container.application_services, preconditions={"application_supported": True})
     assert unknown.status == "FAILED" and unknown.attempts == 0
     assert unknown.error and unknown.error["code"] == "SKILL_NOT_REGISTERED"
 
     # 输入 schema 校验（禁止未知字段 + 必填缺失）
-    invalid = registry.execute("region.resolve_administrative", {"unexpected": "x"}, container=container, preconditions={"application_supported": True})
+    invalid = registry.execute("region.resolve_administrative", {"unexpected": "x"}, services=container.application_services, preconditions={"application_supported": True})
     assert invalid.status == "FAILED" and invalid.attempts == 0
     assert invalid.error and invalid.error["code"] == "SKILL_INPUT_INVALID"
     assert invalid.error["details"]["errors"]
@@ -206,7 +206,7 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
     rejected = registry.execute(
         "region.use_current_drawing",
         {"regionId": "region_x"},
-        container=container,
+        services=container.application_services,
         preconditions={"application_supported": True},
     )
     assert rejected.status == "FAILED" and rejected.attempts == 0 and rejected.output is None

@@ -11,7 +11,9 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.graph.checkpoint import save_checkpoint_after_node, wrap_checkpoint_node
 from app.agent.graph.nodes import WorkflowNodes
 from app.agent.graph.state import AnalysisState
-from app.application.ports import EventPublisherPort, RequestParserPort, TaskStorePort
+from app.application.agent_parameter_governance import ParameterGovernanceService
+from app.application.agent_request_parsing import RequestParsingService
+from app.application.ports import EventPublisherPort, TaskStorePort
 from app.application.services import ApplicationServices
 
 NODE_NAMES: tuple[str, ...] = (
@@ -63,7 +65,8 @@ def build_workflow(
     task_store: TaskStorePort,
     publisher: EventPublisherPort,
     application: ApplicationServices,
-    parser: RequestParserPort,
+    request_parsing_service: RequestParsingService,
+    parameter_governance: ParameterGovernanceService,
     explainer: Any,
     capabilities: Any,
     skills: Any,
@@ -74,7 +77,8 @@ def build_workflow(
         task_store=task_store,
         publisher=publisher,
         application=application,
-        parser=parser,
+        request_parsing_service=request_parsing_service,
+        parameter_governance=parameter_governance,
         explainer=explainer,
         capabilities=capabilities,
         skills=skills,

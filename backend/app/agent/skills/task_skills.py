@@ -40,10 +40,10 @@ class CreateAnalysisTaskOutput(SkillInput):
     progress: float | None = None
 
 
-def _create_analysis_task(payload: CreateAnalysisTaskInput, container: Any) -> CreateAnalysisTaskOutput:
+def _create_analysis_task(payload: CreateAnalysisTaskInput, services: Any) -> CreateAnalysisTaskOutput:
     # 任务 Skill 不直接计算任何 GIS/覆盖/优化指标：只调用 Application Service TaskService.create_task，
     # 由既有单 Worker TaskExecutor + 确定性任务图负责执行、SSE、结果与取消/终态保护。
-    task = container.task_service.create_task(
+    task = services.task_service.create_task(
         session_id=payload.sessionId,
         region_id=payload.regionId,
         application_type=payload.applicationType,
@@ -78,6 +78,7 @@ def register_task_skills(registry: SkillRegistry) -> None:
             timeout_seconds=15.0,
             max_retries=0,
             retry_policy="NONE（任务状态机/终态校验保证不会覆盖终态；重复确认由调用方避免）",
+            effect="write",
             risk_level="MEDIUM",
             permissions=("write:task_store", "submit:task_executor"),
         )

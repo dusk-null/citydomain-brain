@@ -28,13 +28,14 @@ from typing import Any
 
 from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
+from app.application.agent_session_service import AgentSessionService
 from app.application.ports import (
     AgentConversationWorkflowPort,
     AgentLoopOutcomePort,
-    AgentSessionStorePort,
     AgentToolLoopPort,
     ConversationalGatePort,
 )
+from app.core.config import Settings
 from app.domain.events import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -138,87 +139,23 @@ class AgentChatService:
     def __init__(
         self,
         *,
-        settings: Any,
-        session_store: AgentSessionStorePort,
+        settings: Settings,
+        session_service: AgentSessionService,
         conversation_workflow: AgentConversationWorkflowPort,
-        conversation_nodes: Any,
         conversation_node_names: tuple[str, ...],
         conversational_gate: ConversationalGatePort,
         tool_loop: AgentToolLoopPort,
     ) -> None:
         self.settings = settings
-        self.session_store = session_store
+        self.sessions = session_service
         self.graph = conversation_workflow
-        self.nodes = conversation_nodes
         self._conversation_node_names = conversation_node_names
         self.chat_gate = conversational_gate
         self.agent_loop = tool_loop
 
-    # ---------------------------------------------------------------- session
-    def _get_session(self, session_id: str) -> dict[str, Any]:
-        stored = self.session_store.get_agent_session(session_id)
-        return copy.deepcopy(stored) if stored else {}
-
-    def _save_session(
-        self,
-        session_id: str,
-        draft: dict[str, Any],
-        clarification_fields: list[str],
-        last_message: str,
-        *,
-        last_task_id: str | None = None,
-        clarification_rounds: int = 0,
-        turn_audit: dict[str, Any] | None = None,
-        pending_confirmation: dict[str, Any] | None = None,
-    ) -> None:
-        def mutate(session: dict[str, Any]) -> None:
-            previous = copy.deepcopy(session)
-            previous_audit = previous.get("turnAuditLog") if isinstance(previous.get("turnAuditLog"), list) else []
-            audit_log = [*previous_audit[-49:], copy.deepcopy(turn_audit)] if turn_audit else list(previous_audit)
-            session.clear()
-            session.update(
-                {
-                    "draft": copy.deepcopy(draft),
-                    "clarificationFields": list(clarification_fields),
-                    "lastMessage": last_message,
-                    "lastTaskId": last_task_id or previous.get("lastTaskId"),
-                    "updatedAt": draft.get("updatedAt") or utc_now_iso(),
-                    "turnCount": int(previous.get("turnCount", 0)) + 1,
-                    "clarificationRounds": max(0, int(clarification_rounds)),
-                    # 阶段 7/19：会话回合审计（最近 50 轮；SQLite 持久化后重启保留）
-                    "turnAuditLog": audit_log,
-                    # 阶段 18：最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
-                    "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
-                    # 服务端签发的待确认状态：LLM 工具/历史上下文不可见，也不能写入此字段
-                    "pendingConfirmation": copy.deepcopy(pending_confirmation) if pending_confirmation else None,
-                }
-            )
-
-        self.session_store.mutate_agent_session(session_id, mutate)
-
-    def _append_chat_history(self, session_id: str, user_message: str, assistant_message: str) -> None:
-        """记录最近 12 条闲聊/元问题消息；仅用于对话理解，不改变区域/参数/任务状态。"""
-        def mutate(session: dict[str, Any]) -> None:
-            history = list(session.get("chatHistory") or [])
-            if (user_message or "").strip():
-                history.append({"role": "user", "content": user_message.strip()[:4000]})
-            if (assistant_message or "").strip():
-                history.append({"role": "assistant", "content": assistant_message.strip()[:4000]})
-            session["chatHistory"] = history[-12:]
-
-        self.session_store.mutate_agent_session(session_id, mutate)
-
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         """会话回合审计（默认 SQLite 持久化）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
-        session = self._get_session(session_id)
-        turns = list(session.get("turnAuditLog") or [])
-        return {
-            "sessionId": session_id,
-            "count": len(turns),
-            "turnCount": int(session.get("turnCount", 0)),
-            "lastTaskId": session.get("lastTaskId"),
-            "turns": turns,
-        }
+        return self.sessions.get_session_audit(session_id)
 
     # ---------------------------------------------------------- turn plumbing
     def _prepare_turn(self, req: AgentChatRequest) -> dict[str, Any]:
@@ -226,7 +163,7 @@ class AgentChatService:
         turn_id = f"turn_{uuid.uuid4().hex[:12]}"
         updated_at = utc_now_iso()
         prompt = (req.message or "").strip()
-        previous = self._get_session(session_id)
+        previous = self.sessions.get_session(session_id)
         previous_draft = previous.get("draft") if isinstance(previous.get("draft"), dict) else {}
         previous_last_message = str(previous.get("lastMessage") or "").strip()
         ctx = req.context
@@ -398,7 +335,7 @@ class AgentChatService:
                 last_message = prompt or previous_last_message or "分析当前区域药店覆盖情况"
             previous_rounds = int(prepared.get("previous_clarification_rounds") or 0)
             new_rounds = previous_rounds + 1 if bool(final.get("awaiting_clarification", False)) else 0
-            self._save_session(
+            self.sessions.save_session(
                 session_id,
                 draft,
                 [str(field.get("parameterName")) for field in clarifications if field.get("parameterName")],
@@ -622,11 +559,11 @@ class AgentChatService:
 
         if _is_small_talk(prompt):
             response = self._small_talk_response(prepared)
-            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
             return response
 
         meta_question = _is_meta_question(prompt)
-        session = self._get_session(prepared["session_id"])
+        session = self.sessions.get_session(prepared["session_id"])
         has_draft = bool(session.get("draft"))
         # 带明确空间分析线索的消息不经过闲聊判断：避免拖慢分析请求或把“分析…”误判为聊天。
         # 元问题（你是谁/能做什么）单独识别并一定给自然回答，不落入区域解析。
@@ -639,28 +576,28 @@ class AgentChatService:
             reply_text = (decision.reply or "").strip()
             if decision.kind in ("CHIT_CHAT", "UNCLEAR") and reply_text:
                 response = self._small_talk_response(prepared, reply=reply_text, parse_source="LLM_CHAT", llm_audit=audit)
-                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
                 return response
             if meta_question:
                 # 已知元问题不允许因 LLM 分类失误掉进区域解析：回退内置能力说明
                 response = self._small_talk_response(prepared, reply=_META_REPLY, parse_source="SMALL_TALK")
-                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
                 return response
             if decision.kind != "ANALYSIS":
                 # 无分析线索的普通闲聊：即使模型调用失败/没有文本回复，也不能落进区域解析；友好说明未连上模型
                 response = self._small_talk_response(
                     prepared, reply=_LLM_UNAVAILABLE_CHAT_REPLY, parse_source="SMALL_TALK", llm_audit=audit
                 )
-                self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+                self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
                 return response
         elif meta_question:
             response = self._small_talk_response(prepared, reply=_META_REPLY, parse_source="SMALL_TALK")
-            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
             return response
         elif not meta_question:
             # 没有分析线索、也没有可用 LLM：不把闲聊/疑问当区域解析失败
             response = self._small_talk_response(prepared, reply=_LLM_UNAVAILABLE_CHAT_REPLY, parse_source="SMALL_TALK")
-            self._append_chat_history(prepared["session_id"], prompt, response["reply"])
+            self.sessions.append_chat_history(prepared["session_id"], prompt, response["reply"])
             return response
         return None
 
@@ -680,7 +617,7 @@ class AgentChatService:
         lowered = prompt.lower()
         if _message_has_analysis_hint(prompt) or any(hint in lowered for hint in self._LOOP_QUERY_HINTS):
             return True
-        session = self._get_session(prepared["session_id"])
+        session = self.sessions.get_session(prepared["session_id"])
         return bool(session.get("draft") and _looks_like_draft_followup(prompt))
 
     def _loop_session_context(self, session: dict[str, Any]) -> str:
@@ -732,10 +669,10 @@ class AgentChatService:
         """阶段 21：LLM 自主 tool-calling 多步循环；失败/无结果返回 None 交回确定性流程兜底。"""
         if not self.agent_loop.available:
             return None
-        session = self._get_session(prepared["session_id"])
+        session = self.sessions.get_session(prepared["session_id"])
         history = list(session.get("chatHistory") or [])
         memory_key = str(prepared.get("memory_key") or prepared["session_id"])
-        memory = self.session_store.get_agent_memory(memory_key)
+        memory = self.sessions.get_agent_memory(memory_key)
         loop_context = self._loop_session_context(session)
         if memory.get("preferences"):
             loop_context += "; longTermPreferences=" + json.dumps(memory["preferences"], ensure_ascii=False)
@@ -783,7 +720,7 @@ class AgentChatService:
         response = self._small_talk_response(
             prepared, reply=final_text, parse_source="LLM_AGENT", llm_audit=outcome.llm_audit
         )
-        self._append_chat_history(prepared["session_id"], prepared.get("prompt") or "", response["reply"])
+        self.sessions.append_chat_history(prepared["session_id"], prepared.get("prompt") or "", response["reply"])
         self._attach_agent_loop(response, outcome)
         return response
 

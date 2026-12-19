@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.agent.skills.base import SkillDefinition, SkillHandlerError, SkillResult
+from app.application.services import ApplicationServices
 from app.core.exceptions import AppError
 
 
@@ -62,7 +63,7 @@ class SkillRegistry:
         name: str,
         raw_input: dict[str, Any] | None,
         *,
-        container: Any,
+        services: ApplicationServices,
         preconditions: dict[str, bool] | None = None,
     ) -> SkillResult:
         started_all = time.perf_counter()
@@ -101,7 +102,7 @@ class SkillRegistry:
         for attempt in range(skill.max_retries + 1):
             attempts = attempt + 1
             try:
-                raw_output = skill.handler(payload, container)
+                raw_output = skill.handler(payload, services)
                 try:
                     output = skill.output_model.model_validate(raw_output)
                     output_dict = output.model_dump(mode="json")

@@ -16,8 +16,11 @@ from app.agent.registry.capabilities import build_default_registry
 from app.agent.skills.region_skills import build_default_skill_registry
 from app.agent.tool_loop import AgentToolLoop
 from app.application.agent_chat_service import AgentChatService
+from app.application.agent_parameter_governance import ParameterGovernanceService
 from app.application.agent_parse_service import AgentParseService
 from app.application.agent_query_service import AgentQueryService
+from app.application.agent_request_parsing import RequestParsingService
+from app.application.agent_session_service import AgentSessionService
 from app.application.analysis_toolbox import AnalysisToolbox
 from app.application.map_data_service import MapDataService
 from app.application.region_service import RegionService
@@ -73,6 +76,9 @@ class Container:
         # ---- Agent 组件（由容器组装；不持有具体 Store/Provider 引用） ----------------
         self.parser = RequestParser(settings)
         self.explainer = ExplanationGenerator(settings)
+        # 所有 Agent 工作流共享的解析与参数治理（不重复实现）
+        self.request_parsing = RequestParsingService(self.parser)
+        self.parameter_governance = ParameterGovernanceService()
         self.toolbox = AnalysisToolbox(
             settings=settings,
             region_service=self.region_service,
@@ -92,6 +98,7 @@ class Container:
             explainer=self.explainer,
         )
         self.skills = build_default_skill_registry()
+        self.agent_session = AgentSessionService(self.store)
         self.agent_query = AgentQueryService(task_store=self.store, session_store=self.store)
         self.agent_tool_loop = AgentToolLoop(
             settings,
@@ -103,14 +110,14 @@ class Container:
         self.chat_gate = ConversationalGate(settings)
         self.conversation_graph, self.conversation_nodes = build_conversation_workflow(
             application=self.application_services,
-            parser=self.parser,
             skills=self.skills,
+            request_parsing_service=self.request_parsing,
+            parameter_governance=self.parameter_governance,
         )
         self.agent_chat = AgentChatService(
             settings=settings,
-            session_store=self.store,
+            session_service=self.agent_session,
             conversation_workflow=self.conversation_graph,
-            conversation_nodes=self.conversation_nodes,
             conversation_node_names=CONVERSATION_NODE_NAMES,
             conversational_gate=self.chat_gate,
             tool_loop=self.agent_tool_loop,
@@ -118,7 +125,9 @@ class Container:
         self.agent_parse = AgentParseService(
             region_store=self.store,
             region_service=self.region_service,
-            parser=self.parser,
+            request_parsing_service=self.request_parsing,
+            parameter_governance=self.parameter_governance,
+            session_service=self.agent_session,
             applications=self.applications,
         )
 
@@ -127,7 +136,8 @@ class Container:
             task_store=self.store,
             publisher=self.publisher,
             application=self.application_services,
-            parser=self.parser,
+            request_parsing_service=self.request_parsing,
+            parameter_governance=self.parameter_governance,
             explainer=self.explainer,
             capabilities=self.capabilities,
             skills=self.skills,

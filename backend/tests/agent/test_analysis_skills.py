@@ -6,7 +6,7 @@ from tests.conftest import create_task, draw_region, wait_task
 
 
 def _exec(container, name: str, payload: dict):
-    return container.skills.execute(name, payload, container=container)
+    return container.skills.execute(name, payload, services=container.application_services)
 
 
 def test_skill_registry_http_description_exposes_stage8_tools(client):

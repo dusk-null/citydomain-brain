@@ -11,37 +11,21 @@
 from __future__ import annotations
 
 import re
-import threading
 import uuid
 from typing import Any
 
 from app.application.agent_dto import AgentParseRequest
-from app.application.ports import RegionStorePort, RequestParserPort
+from app.application.agent_formatting import format_clarification_sentence, format_params_sentence, format_region_reply
+from app.application.agent_parameter_governance import ParameterGovernanceService
+from app.application.agent_request_parsing import RequestParsingService
+from app.application.agent_session_service import AgentSessionService
+from app.application.ports import RegionStorePort
 from app.core.exceptions import AppError
 from app.domain.events import utc_now_iso
-from app.domain.parameter import ParameterSpec, ResolutionResult
-from app.domain.parsing import ParsedRequest, RegionIntent, parse_bare_count
+from app.domain.parsing import RegionIntent
 from app.domain.region import RegionRecord
 
-_SOURCE_LABELS = {
-    "USER_EXPLICIT": "用户显式输入",
-    "LLM_PARSED": "LLM 解析·待确认",
-    "APPLICATION_DEFAULT": "行业默认值",
-}
-_LEVEL_LABELS = {"DISTRICT": "区/县", "CITY": "地级市", "PROVINCE": "省/自治区"}
 # 行政区重名且没有上级城市时必须澄清，绝不按“默认城市”猜测（需求硬约束）。
-
-
-def _fmt(value: Any) -> str:
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, float):
-        return f"{value:g}"
-    return str(value)
-
-
-def _area_km2(region: RegionRecord) -> str:
-    return f"{region.areaSquareMeters / 1_000_000.0:.2f}"
 
 
 class AgentParseService:
@@ -50,24 +34,26 @@ class AgentParseService:
         *,
         region_store: RegionStorePort,
         region_service: Any,
-        parser: RequestParserPort,
+        request_parsing_service: RequestParsingService,
+        parameter_governance: ParameterGovernanceService,
+        session_service: AgentSessionService,
         applications: Any,
     ) -> None:
         self.region_store = region_store
         self.region_service = region_service
-        self.parser = parser
+        self.request_parsing = request_parsing_service
+        self.parameter_governance = parameter_governance
+        self.sessions = session_service
+        # 兼容既有测试/诊断访问：解析能力由统一 RequestParsingService 持有
+        self.parser = request_parsing_service.parser
         self.applications = applications
-        self._drafts: dict[str, dict[str, Any]] = {}
-        self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ helpers
     def _get_draft(self, session_id: str) -> dict[str, Any]:
-        with self._lock:
-            return dict(self._drafts.get(session_id) or {})
+        return self.sessions.get_draft(session_id)
 
     def _save_draft(self, session_id: str, draft: dict[str, Any]) -> None:
-        with self._lock:
-            self._drafts[session_id] = draft
+        self.sessions.save_draft(session_id, draft)
 
     @staticmethod
     def _normalize_admin_intent(intent: RegionIntent) -> RegionIntent:
@@ -188,76 +174,6 @@ class AgentParseService:
             "还没有选择分析区域。请告诉我要分析的区域，例如“南山区”“深圳市南山区”“深圳大学附近 3 公里”，或先在地图上绘制区域后再告诉我。",
         )
 
-    # ----------------------------------------------------------------- replies
-    def _region_reply(self, region: RegionRecord | None, *, reused: bool) -> str:
-        if region is None:
-            return ""
-        region_type = region.regionType.value if hasattr(region.regionType, "value") else str(region.regionType)
-        prefix = "已沿用当前区域" if reused else "已解析区域"
-        if region_type == "USER_DRAWING":
-            src = region.sourceCoordinateSystem or "WGS84"
-            return (
-                f"已锁定你绘制的区域：{region.geometryType}，面积约 {_area_km2(region)} km²，顶点 {region.vertexCount} 个"
-                f"（源坐标 {src} → 内部 WGS84）。已在地图上定位该区域。"
-            )
-        if region_type == "ADMINISTRATIVE":
-            name = region.name or "行政区"
-            display = f"{region.city}{name}" if region.city and not name.startswith(region.city) else name
-            level_label = _LEVEL_LABELS.get("DISTRICT", "行政区")
-            # 区域记录不直接保存 level；按名称后缀近似展示
-            if name.endswith(("省", "自治区", "特别行政区")):
-                level_label = "省/自治区"
-            elif name.endswith("市"):
-                level_label = "地级市"
-            else:
-                level_label = "区/县"
-            return (
-                f"{prefix}：{display}（行政区·{level_label}；高德 GCJ-02 → 内部 WGS84；"
-                f"{region.geometryType}，面积约 {_area_km2(region)} km²）。已在地图上定位该区域。"
-            )
-        if region_type == "ADDRESS_BUFFER":
-            radius = _fmt(region.radiusMeters) if region.radiusMeters is not None else "?"
-            return (
-                f"{prefix}：{region.name or region.formattedAddress or '地址'}（地址 + 半径 {radius} 米；"
-                f"服务端米制缓冲区 {region.geometryType}，面积约 {_area_km2(region)} km²；高德 GCJ-02 → 内部 WGS84）。"
-                "已在地图上定位该区域。"
-            )
-        return f"{prefix}：{region.name or region.regionId}（{region.geometryType}，约 {_area_km2(region)} km²）。已在地图上定位该区域。"
-
-    def _params_sentence(self, resolution: ResolutionResult) -> str:
-        parts: list[str] = []
-        for name, item in resolution.parameters.items():
-            source_label = _SOURCE_LABELS.get(item.source.value, item.source.value)
-            if item.validationStatus.value != "VALID" or item.effectiveValue is None:
-                continue
-            if name == "serviceThresholdMeters":
-                parts.append(f"服务半径 {_fmt(item.effectiveValue)} 米（{source_label}）")
-            elif name == "newFacilityCount":
-                if int(item.effectiveValue) == 0:
-                    parts.append(f"仅分析现状，不推荐新增药店（{source_label}）")
-                else:
-                    parts.append(f"推荐新增药店 {int(item.effectiveValue)} 家（{source_label}）")
-            else:
-                parts.append(f"{name} = {_fmt(item.effectiveValue)}（{source_label}）")
-        if not parts:
-            return ""
-        return "参数：" + "；".join(parts) + "。"
-
-    def _clarification_sentence(self, clarifications: list[dict[str, Any]]) -> str:
-        asks: list[str] = []
-        for field in clarifications:
-            name = field.get("parameterName")
-            if name == "newFacilityCount":
-                asks.append(
-                    "请补充推荐新增的药店数量（0–12 家；0 表示只分析现状、不推荐新增），可直接回复“只分析现状”或“推荐 2 家”"
-                )
-            elif name == "serviceThresholdMeters":
-                unit = field.get("unit") or "米"
-                asks.append(f"请补充药店服务半径（{field.get('minimum') or 100}–{field.get('maximum') or 5000} {unit}），例如“服务半径 800 米”")
-            else:
-                asks.append(str(field.get("question") or f"请补充 {name}"))
-        return "还需要补充：" + "；".join(asks) + "。"
-
     # -------------------------------------------------------------------- parse
     def parse(self, req: AgentParseRequest) -> dict[str, Any]:
         session_id = (req.session_id or "").strip() or f"session_{uuid.uuid4().hex[:12]}"
@@ -279,16 +195,16 @@ class AgentParseService:
             }
             base_region_id = req.current_region_id or previous.get("regionId")
 
-        outcome = self.parser.parse(prompt, "PHARMACY")
-        parsed: ParsedRequest = outcome.parsed
+        parse_result = self.request_parsing.parse(prompt, "PHARMACY")
+        parsed = parse_result.parsed
         base_response: dict[str, Any] = {
             "sessionId": session_id,
-            "parseSource": outcome.source,
-            "warning": outcome.warning,
+            "parseSource": parse_result.parse_source,
+            "warning": parse_result.parse_warning,
             "updatedAt": utc_now_iso(),
         }
-        if parsed.applicationType == "UNSUPPORTED":
-            reason = parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景。"
+        if not parse_result.supported:
+            reason = parse_result.unsupported_reason or parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景。"
             base_response.update(
                 {
                     "supported": False,
@@ -306,25 +222,13 @@ class AgentParseService:
             return base_response
 
         strategy = self.applications.get("PHARMACY")
-        specs: list[ParameterSpec] = strategy.parameter_specs()
-        known_names = {spec.name for spec in specs}
-        new_parsed: dict[str, Any] = {}
-        if parsed.newFacilityCount is not None:
-            new_parsed["newFacilityCount"] = parsed.newFacilityCount
-        if parsed.serviceThresholdMeters is not None:
-            new_parsed["serviceThresholdMeters"] = parsed.serviceThresholdMeters
-
-        # 澄清追问的短回答（例如只发“2”/“两家”）：结合上下文补齐 newFacilityCount
-        if "newFacilityCount" not in new_parsed:
-            count_spec = next((spec for spec in specs if spec.name == "newFacilityCount"), None)
-            base_count = base_entries.get("newFacilityCount", {}).get("value")
-            base_count_ok = False
-            if base_count is not None and count_spec is not None:
-                base_count_ok = count_spec.validate(base_count)[0]
-            if count_spec is not None and not base_count_ok:
-                value = parse_bare_count(prompt)
-                if value is not None:
-                    new_parsed["newFacilityCount"] = value
+        new_parsed = self.parameter_governance.extract_new_parameters(
+            strategy,
+            parsed,
+            prompt=prompt,
+            base_parameters=base_entries,
+            allow_bare_count=True,
+        )
 
         intent = parsed.regionIntent or RegionIntent()
         previous_intent = previous.get("regionIntent") if isinstance(previous.get("regionIntent"), dict) else None
@@ -342,55 +246,34 @@ class AgentParseService:
             draft_region_id = region.regionId if region is not None else None
 
         # ---------------------------------------------------- parameter resolution
-        explicit_inputs: dict[str, Any] = {}
-        parsed_inputs: dict[str, Any] = {}
-        for name, entry in base_entries.items():
-            if name not in known_names or name in new_parsed:
-                continue
-            value = entry.get("value")
-            if value is None:
-                continue
-            source = entry.get("source")
-            if source == "USER_EXPLICIT":
-                explicit_inputs[name] = value
-            elif source == "LLM_PARSED":
-                parsed_inputs[name] = value
-            # APPLICATION_DEFAULT：丢弃，由 resolve_parameters 按最新 spec 重新填默认值
-        for name, value in new_parsed.items():
-            if name in known_names and value is not None:
-                parsed_inputs[name] = value
-                explicit_inputs.pop(name, None)
-        resolution = strategy.resolve(explicit_inputs, parsed_inputs)
-        clarifications: list[dict[str, Any]] = [c.to_dict() for c in resolution.clarifications]
-        spec_map = {spec.name: spec for spec in specs}
-        for name, message in resolution.explicit_errors.items():
-            spec = spec_map.get(name)
-            clarifications.append(
-                {
-                    "parameterName": name,
-                    "question": f"参数 {name} 的显式输入不合法（{message}）。请重新提供{('：' + spec.description) if spec else '合法值'}。",
-                    "reason": f"用户显式参数未通过校验：{message}",
-                    "suggestedValue": spec.default if spec else None,
-                    "minimum": spec.minimum if spec else None,
-                    "maximum": spec.maximum if spec else None,
-                    "unit": spec.unit if spec else None,
-                    "allowedValues": None,
-                }
-            )
-        needs_clarification = bool(clarifications)
-        params_api = resolution.to_api()
+        explicit_inputs, parsed_inputs, auto_inputs = self.parameter_governance.build_inputs(
+            strategy,
+            context_parameters=base_entries,
+            new_parsed=new_parsed,
+        )
+        governed = self.parameter_governance.resolve_parameters(
+            strategy,
+            explicit=explicit_inputs,
+            parsed=parsed_inputs,
+            auto=auto_inputs,
+            auto_estimate_count=False,
+            explicit_errors_as_clarifications=True,
+        )
+        clarifications = governed.clarifications
+        needs_clarification = governed.awaiting_clarification
+        params_api = governed.parameters
         can_confirm = bool(
             region is not None
             and not needs_clarification
-            and all(item.validationStatus.value == "VALID" and item.effectiveValue is not None for item in resolution.parameters.values())
+            and all(item.get("validationStatus") == "VALID" and item.get("effectiveValue") is not None for item in params_api.values())
         )
 
         # ---------------------------------------------------------- draft & reply
         saved_params: dict[str, dict[str, Any]] = {}
-        for name, item in resolution.parameters.items():
-            if item.source.value == "APPLICATION_DEFAULT":
+        for name, item in governed.parameters.items():
+            if item.get("source") == "APPLICATION_DEFAULT":
                 continue
-            saved_params[name] = {"value": item.value, "source": item.source.value}
+            saved_params[name] = {"value": item.get("value"), "source": item.get("source")}
         region_intent_dump = intent.model_dump(mode="json")
         draft = {
             "regionId": draft_region_id,
@@ -402,15 +285,15 @@ class AgentParseService:
 
         reply_parts: list[str] = []
         if region is not None:
-            reply_parts.append(self._region_reply(region, reused=reused_region))
+            reply_parts.append(format_region_reply(region.model_dump(mode="json"), reused=reused_region, user_location_phrase=False))
         elif region_error is not None:
             message = region_error["message"].rstrip("。；; ")
             reply_parts.append(f"区域解析未完成：{message}。")
-        params_sentence = self._params_sentence(resolution)
+        params_sentence = format_params_sentence(params_api)
         if params_sentence:
             reply_parts.append(params_sentence)
         if needs_clarification:
-            reply_parts.append(self._clarification_sentence(clarifications))
+            reply_parts.append(format_clarification_sentence(clarifications))
         elif can_confirm:
             reply_parts.append("回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。")
         reply = "".join(reply_parts)

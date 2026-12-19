@@ -7,132 +7,35 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
+from app.agent.common import merge_warnings as _merge_warnings
 from app.agent.conversation.planner import build_analysis_tool_plan
+from app.agent.conversation.region_stage import ConversationRegionResolver
 from app.agent.conversation.state import AgentConversationState
-from app.agent.facility_count_planner import AUTO_FACILITY_RULE, AUTO_FACILITY_RULE_VERSION, estimate_new_facility_count
-from app.agent.region_parser import is_user_location_prompt, normalize_admin_intent, parse_user_location_intent
-from app.agent.schemas import RegionIntent
-from app.agent.skills.base import SkillResult
 from app.agent.skills.registry import SkillRegistry
 from app.application.agent_budget import check_time_budget, check_token_budget
-from app.application.ports import RequestParserPort
+from app.application.agent_formatting import format_clarification_sentence, format_params_sentence, format_region_reply
+from app.application.agent_parameter_governance import ParameterGovernanceService, validate_governed_parameters
+from app.application.agent_request_parsing import RequestParsingService
 from app.application.services import ApplicationServices
-from app.domain.parsing import parse_bare_count
-
-logger = logging.getLogger(__name__)
-
-_SOURCE_LABELS = {
-    "USER_EXPLICIT": "用户显式输入",
-    "LLM_PARSED": "LLM 解析·待确认",
-    "AUTO_ESTIMATED": "自动评估·面积配额法",
-    "APPLICATION_DEFAULT": "行业默认值",
-}
-
-
-def _fmt(value: Any) -> str:
-    if isinstance(value, bool):
-        return str(value)
-    if isinstance(value, float):
-        return f"{value:g}"
-    return str(value)
-
-
-def _area_km2(region: dict[str, Any]) -> str:
-    return f"{float(region.get('areaSquareMeters') or 0.0) / 1_000_000.0:.2f}"
-
-
-def _region_reply(region: dict[str, Any], *, reused: bool) -> str:
-    region_type = str(region.get("regionType") or "")
-    prefix = "已沿用当前区域" if reused else "已解析区域"
-    if region_type == "USER_DRAWING":
-        source = region.get("sourceCoordinateSystem") or "WGS84"
-        return (
-            f"已锁定你绘制的区域：{region.get('geometryType')}，面积约 {_area_km2(region)} km²，"
-            f"顶点 {region.get('vertexCount')} 个（源坐标 {source} → 内部 WGS84）。已在地图上定位该区域。"
-        )
-    if region_type == "ADMINISTRATIVE":
-        name = region.get("name") or "行政区"
-        city = region.get("city") or ""
-        display = f"{city}{name}" if city and not name.startswith(city) else name
-        if name.endswith(("省", "自治区", "特别行政区")):
-            level_label = "省/自治区"
-        elif name.endswith("市"):
-            level_label = "地级市"
-        else:
-            level_label = "区/县"
-        return (
-            f"{prefix}：{display}（行政区·{level_label}；高德 GCJ-02 → 内部 WGS84；"
-            f"{region.get('geometryType')}，面积约 {_area_km2(region)} km²）。已在地图上定位该区域。"
-        )
-    if region_type == "ADDRESS_BUFFER":
-        radius = _fmt(region.get("radiusMeters")) if region.get("radiusMeters") is not None else "?"
-        if region.get("sourceProvider") == "USER_LOCATION":
-            return (
-                f"已根据你的当前位置解析分析区域：我的位置附近 {radius} 米（浏览器定位 WGS84 → 内部 WGS84；"
-                f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {_area_km2(region)} km²）。已在地图上定位该区域。"
-            )
-        return (
-            f"{prefix}：{region.get('name') or region.get('formattedAddress') or '地址'}（地址 + 半径 {radius} 米；"
-            f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {_area_km2(region)} km²；高德 GCJ-02 → 内部 WGS84）。"
-            "已在地图上定位该区域。"
-        )
-    return f"{prefix}：{region.get('name') or region.get('regionId')}（{region.get('geometryType')}，约 {_area_km2(region)} km²）。已在地图上定位该区域。"
-
-
-def _params_sentence(parameters: dict[str, dict[str, Any]]) -> str:
-    parts: list[str] = []
-    for name, item in parameters.items():
-        source = str(item.get("source") or "")
-        source_label = _SOURCE_LABELS.get(source, source)
-        if item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
-            continue
-        if name == "serviceThresholdMeters":
-            parts.append(f"服务半径 {_fmt(item.get('effectiveValue'))} 米（{source_label}）")
-        elif name == "newFacilityCount":
-            if int(item["effectiveValue"]) == 0:
-                parts.append(f"仅分析现状，不推荐新增药店（{source_label}）")
-            else:
-                parts.append(f"推荐新增药店 {int(item['effectiveValue'])} 家（{source_label}）")
-        else:
-            parts.append(f"{name} = {_fmt(item.get('effectiveValue'))}（{source_label}）")
-    return "参数：" + "；".join(parts) + "。" if parts else ""
-
-
-def _clarification_sentence(clarifications: list[dict[str, Any]]) -> str:
-    asks: list[str] = []
-    for field in clarifications:
-        name = field.get("parameterName")
-        if name == "newFacilityCount":
-            asks.append("请补充推荐新增的药店数量（0–12 家；0 表示只分析现状、不推荐新增），可直接回复“只分析现状”或“推荐 2 家”")
-        elif name == "serviceThresholdMeters":
-            unit = field.get("unit") or "米"
-            asks.append(
-                f"请补充药店服务半径（{field.get('minimum') or 100}–{field.get('maximum') or 5000} {unit}），例如“服务半径 800 米”"
-            )
-        else:
-            asks.append(str(field.get("question") or f"请补充 {name}"))
-    return "还需要补充：" + "；".join(asks) + "。"
-
-
-def _merge_warnings(*groups: Any) -> list[str]:
-    merged: list[str] = []
-    for group in groups:
-        if not group:
-            continue
-        for item in group if isinstance(group, list) else [group]:
-            if item and item not in merged:
-                merged.append(str(item))
-    return merged
+from app.domain.parsing import ParsedRequest
 
 
 class ConversationNodes:
-    def __init__(self, *, application: ApplicationServices, parser: RequestParserPort, skills: SkillRegistry) -> None:
+    def __init__(
+        self,
+        *,
+        application: ApplicationServices,
+        skills: SkillRegistry,
+        request_parsing_service: RequestParsingService,
+        parameter_governance: ParameterGovernanceService,
+    ) -> None:
         self.application = application
-        self.parser = parser
         self._skills = skills
+        self.request_parsing = request_parsing_service
+        self.parameter_governance = parameter_governance
+        self.region_resolver = ConversationRegionResolver(application=application, skills=skills)
 
     @property
     def skills(self) -> SkillRegistry:
@@ -191,36 +94,20 @@ class ConversationNodes:
                 "needs_region": False,
                 "can_confirm": False,
             }
-        outcome = self.parser.parse(prompt, "PHARMACY")
+        parse_result = self.request_parsing.parse(prompt, "PHARMACY")
         # Token 预算：LLM 返回后立即校验；超限则不采用该结果（不进入区域/参数/任务创建）
-        usage = outcome.token_usage or {}
+        usage = parse_result.token_usage
         check_token_budget(usage, int(getattr(self.application.settings, "agent_max_tokens_per_turn", 0)))
         check_time_budget(state)
-        parsed = outcome.parsed
-        parsed_dump = parsed.model_dump(mode="json")
+        parsed = parse_result.parsed
         region_intent_dump = parsed.regionIntent.model_dump(mode="json")
-        warnings = _merge_warnings([outcome.warning] if outcome.warning else [])
+        warnings = _merge_warnings(list(parse_result.warnings))
         base: dict[str, Any] = {
             "token_usage": usage,
-            "llm_audit": {
-                "source": outcome.source,
-                "skipped": False,
-                "model": outcome.model,
-                "temperature": outcome.temperature,
-                "seed": outcome.seed,
-                "promptVersion": outcome.prompt_version,
-                "rawOutput": outcome.raw_output,
-                "tokenUsage": usage,
-                "attempts": outcome.attempts,
-                "fallbackReason": outcome.fallback_reason or outcome.warning,
-                "validation": {
-                    "status": "PASSED" if outcome.source == "LLM" else ("NOT_CALLED" if outcome.source == "RULE" else "FALLBACK_TO_RULE"),
-                    "errors": [],
-                },
-            },
-            "parse_source": outcome.source,
-            "parse_warning": outcome.warning,
-            "parsed_intent": parsed_dump,
+            "llm_audit": parse_result.llm_audit,
+            "parse_source": parse_result.parse_source,
+            "parse_warning": parse_result.parse_warning,
+            "parsed_intent": parse_result.parsed_intent,
             "region_intent": region_intent_dump,
             "warnings": warnings,
             "skill_calls": [],
@@ -253,251 +140,20 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("supported") is False:
             return {}
-        parsed = state.get("parsed_intent") or {}
-        extracted: dict[str, Any] = {}
-        for name in ("newFacilityCount", "serviceThresholdMeters"):
-            value = parsed.get(name)
-            if value is not None:
-                extracted[name] = value
-        # 澄清追问的短回答（“2” / “两家”）：仅当上下文没有有效 newFacilityCount 且本轮 prompt 是纯数量回答
-        if "newFacilityCount" not in extracted:
-            strategy = self.application.applications.get("PHARMACY")
-            spec = next((item for item in strategy.parameter_specs() if item.name == "newFacilityCount"), None)
-            base_entry = (state.get("context_parameters") or {}).get("newFacilityCount") or {}
-            base_value = base_entry.get("value") if isinstance(base_entry, dict) else None
-            base_source = base_entry.get("source") if isinstance(base_entry, dict) else None
-            base_count_valid = bool(base_value is not None and spec is not None and spec.validate(base_value)[0])
-            # 上下文无有效数量，或当前数量只是系统 AUTO_ESTIMATED 默认值：允许用户用“2/两家”等纯数量短回答覆盖自动评估
-            if spec is not None and (not base_count_valid or base_source == "AUTO_ESTIMATED"):
-                value = parse_bare_count(state.get("user_message") or "")
-                if value is not None:
-                    extracted["newFacilityCount"] = value
+        strategy = self.application.applications.get("PHARMACY")
+        parsed_model = ParsedRequest.model_validate(state.get("parsed_intent") or {})
+        extracted = self.parameter_governance.extract_new_parameters(
+            strategy,
+            parsed_model,
+            prompt=state.get("user_message") or "",
+            base_parameters=state.get("context_parameters") or {},
+            allow_bare_count=True,
+        )
         return {"extracted_parameters": extracted}
 
     # ---------------------------------------------------- resolve_region_intent
     def resolve_region_intent(self, state: AgentConversationState) -> dict[str, Any]:
-        check_time_budget(state)
-        if state.get("supported") is False:
-            return {}
-        base_region_id = state.get("base_region_id")
-        override_region_id = state.get("region_override_id")
-        if override_region_id:
-            # 阶段 24：LLM tool loop 已实际调用 Region Skill 并返回 regionId；
-            # 本工作流强制用该区域走 region.use_current_drawing 校验，不重新地理编码/改用户参数解析结果。
-            intent = RegionIntent(type="DRAWING_REFERENCE")
-            base_region_id = override_region_id
-        else:
-            intent = RegionIntent.model_validate(state.get("region_intent") or {})
-        prompt_text = state.get("user_message") or ""
-        if is_user_location_prompt(prompt_text):
-            # 明确说“我的位置/当前位置”时优先使用前端上送的浏览器定位，绝不复用旧会话草稿区域
-            intent = parse_user_location_intent(prompt_text)
-            override_region_id = None
-        preconditions = {
-            "application_supported": True,
-            "current_region_available": bool(base_region_id),
-        }
-        skill_calls: list[dict[str, Any]] = list(state.get("skill_calls") or [])
-        warnings: list[str] = list(state.get("warnings") or [])
-
-        def call_skill(name: str, raw_input: dict[str, Any]) -> SkillResult:
-            result = self.skills.execute(name, raw_input, container=self.application, preconditions=preconditions)
-            skill_calls.append(result.to_dict())
-            if result.error:
-                warnings.append(f"Skill {name} 执行状态 {result.status}：{result.error.get('message')}")
-            return result
-
-        def finish(result: SkillResult | None, *, generated_skill: str | None = None) -> dict[str, Any]:
-            if result is not None and result.success and result.output:
-                region = result.output.get("region") or {}
-                # “已沿用当前区域”仅用于用户未表达新区域、静默沿用会话区域的场景；
-                # 明确指代/手动选择/当前区域 skill 复用不应改变回执措辞（与 /agent/parse 语义一致）。
-                reused = bool(intent.type == "NONE" and base_region_id and region.get("regionId") == base_region_id)
-                return {
-                    "region_resolved": region,
-                    "region_error": None,
-                    "region_reused": reused,
-                    "region_skill": result.name,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            error = (result.error if result is not None else None) or {}
-            code = str(error.get("code") or "REGION_RESOLUTION_FAILED")
-            message = str(error.get("message") or "区域解析失败")
-            return {
-                "region_resolved": None,
-                "region_error": {"code": code, "message": message},
-                "region_reused": False,
-                "region_skill": result.name if result is not None else generated_skill,
-                "skill_calls": skill_calls,
-                "warnings": _merge_warnings(warnings),
-            }
-
-        if intent.type == "USER_LOCATION":
-            location = state.get("user_location") or {}
-            try:
-                longitude = float(location.get("longitude"))
-                latitude = float(location.get("latitude"))
-                accuracy = float(location.get("accuracy") or 0.0)
-            except (TypeError, ValueError):
-                location = {}
-            if not location:
-                return {
-                    "region_intent": intent.model_dump(mode="json"),
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "LOCATION_REQUIRED",
-                        "message": "你提到了当前位置，但本轮还没有拿到浏览器定位（或尚未授权）。请在浏览器允许位置权限后重试，或直接告诉我地点（例如“新乡市牧野区…”）",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            radius = intent.radiusMeters
-            if radius is None:
-                return {
-                    "region_intent": intent.model_dump(mode="json"),
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "REGION_RADIUS_REQUIRED",
-                        "message": "已识别你的当前位置，还需要分析范围半径，例如“我当前位置附近 1 公里”或“离我 500 米内的药店”。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            if radius <= 0 or radius > 50_000:
-                return {
-                    "region_intent": intent.model_dump(mode="json"),
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "REGION_RADIUS_INVALID",
-                        "message": "当前位置周边的分析范围必须在 0–50000 米之间，请重新告诉我一个合理半径。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            result = call_skill(
-                "region.resolve_user_location",
-                {"longitude": longitude, "latitude": latitude, "radiusMeters": float(radius), "accuracyMeters": max(0.0, accuracy)},
-            )
-            out = finish(result)
-            out["region_intent"] = intent.model_dump(mode="json")
-            return out
-
-        if intent.type == "ADMINISTRATIVE":
-            normalized = normalize_admin_intent(intent)
-            if not normalized.name:
-                return {
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "ADMIN_NAME_REQUIRED",
-                        "message": "没有识别到具体的行政区名称，请补充完整名称，例如“深圳市南山区”或“广东省”。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            level = normalized.level if normalized.level in ("DISTRICT", "CITY", "PROVINCE") else "DISTRICT"
-            result = call_skill(
-                "region.resolve_administrative",
-                {"name": normalized.name, "city": normalized.city, "level": level},
-            )
-            if not result.success and result.error and result.error.get("code") == "REGION_NOT_FOUND":
-                # 不猜测默认城市：保留高德返回的歧义/未找到信息，并提示补充上级城市
-                result.error["message"] = f"{result.error.get('message')}（请补充上级城市或使用完整名称，例如“深圳市南山区”；不会猜测默认城市）"
-            return finish(result)
-
-        if intent.type == "ADDRESS_BUFFER":
-            address = (intent.address or "").strip()
-            if not address:
-                return {
-                    "region_resolved": None,
-                    "region_error": {"code": "ADDRESS_REQUIRED", "message": "请告诉我地址或地标名称，例如“河南师范大学平原湖校区附近 3 公里”。"},
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            radius = intent.radiusMeters
-            if radius is None:
-                return {
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "REGION_RADIUS_REQUIRED",
-                        "message": f"已识别地址“{address}”，还需要分析范围半径。请补充，例如“{address}附近 3 公里”。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            if radius <= 0 or radius > 50_000:
-                return {
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "REGION_RADIUS_INVALID",
-                        "message": f"地址“{address}”周边的分析范围必须在 0–50000 米之间，请重新告诉我一个合理半径。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
-            result = call_skill(
-                "region.resolve_address_buffer",
-                {"address": address, "city": intent.city or None, "radiusMeters": float(radius)},
-            )
-            return finish(result)
-
-        if intent.type == "DRAWING_REFERENCE":
-            # 没有当前区域时仍调用白名单 Skill，由 Registry 的 current_region_available 前置条件拒绝（可审计）
-            result = self.skills.execute(
-                "region.use_current_drawing",
-                {"regionId": base_region_id or ""},
-                container=self.application,
-                preconditions=preconditions,
-            )
-            skill_calls.append(result.to_dict())
-            if result.error:
-                warnings.append(f"Skill {result.name} 执行状态 {result.status}：{result.error.get('message')}")
-            if not result.success:
-                error_code = (result.error or {}).get("code")
-                if error_code in ("SKILL_PRECONDITION_FAILED", "REGION_NOT_FOUND", "SKILL_INPUT_INVALID"):
-                    return {
-                        "region_resolved": None,
-                        "region_error": {
-                            "code": "DRAWING_REGION_MISSING",
-                            "message": "当前还没有可指代的绘制/已选区域（或区域已过期）。请先在地图上绘制区域，或告诉我行政区、地址 + 半径。",
-                        },
-                        "region_reused": False,
-                        "region_skill": result.name,
-                        "skill_calls": skill_calls,
-                        "warnings": _merge_warnings(warnings),
-                    }
-                    # 其他 Skill 失败保留原始错误码，由 finish 处理
-            return finish(result)
-
-        if intent.type == "NONE" and base_region_id:
-            result = call_skill("region.use_current_drawing", {"regionId": base_region_id})
-            return finish(result)
-
-        return {
-            "region_resolved": None,
-            "region_error": {
-                "code": "REGION_REQUIRED",
-                "message": "还没有选择分析区域。请告诉我要分析的区域，例如“深圳市南山区”“河南师范大学平原湖校区附近 3 公里”，或先在地图上绘制区域后再告诉我。",
-            },
-            "region_reused": False,
-            "region_skill": None,
-            "skill_calls": skill_calls,
-            "warnings": _merge_warnings(warnings),
-        }
+        return self.region_resolver.resolve(state)
 
     # ------------------------------------------------------ resolve_parameters
     def resolve_parameters(self, state: AgentConversationState) -> dict[str, Any]:
@@ -505,87 +161,30 @@ class ConversationNodes:
         if state.get("supported") is False:
             return {}
         strategy = self.application.applications.get("PHARMACY")
-        specs = strategy.parameter_specs()
-        known_names = {spec.name for spec in specs}
-        explicit_inputs: dict[str, Any] = {}
-        parsed_inputs: dict[str, Any] = {}
-        auto_inputs: dict[str, Any] = {}
         extracted = state.get("extracted_parameters") or {}
-        for name, entry in (state.get("context_parameters") or {}).items():
-            if name not in known_names or name in extracted or not isinstance(entry, dict):
-                continue
-            value = entry.get("value")
-            if value is None:
-                continue
-            source = entry.get("source")
-            if source == "USER_EXPLICIT":
-                explicit_inputs[name] = value
-            elif source == "LLM_PARSED":
-                parsed_inputs[name] = value
-            elif source == "AUTO_ESTIMATED":
-                auto_inputs[name] = value
-        for name, value in extracted.items():
-            if name in known_names and value is not None:
-                parsed_inputs[name] = value
-                explicit_inputs.pop(name, None)
-        resolution = strategy.resolve(explicit_inputs, parsed_inputs, auto_inputs)
-        clarifications: list[dict[str, Any]] = [field.to_dict() for field in resolution.clarifications]
-        spec_map = {spec.name: spec for spec in specs}
-
-        # 阶段 17：用户/LLM 都没有给出 newFacilityCount 时，不再追问；由确定性「区域面积配额法」自动评估。
-        # 注意：这条默认只补 missing 的 newFacilityCount；用户/LLM 显式给出（含非法值）时绝不覆盖。
-        parameter_values: dict[str, Any] = resolution.to_api()
-        count_item = parameter_values.get("newFacilityCount")
-        count_valid = isinstance(count_item, dict) and count_item.get("validationStatus") == "VALID" and count_item.get("effectiveValue") is not None
-        count_supplied = "newFacilityCount" in explicit_inputs or "newFacilityCount" in parsed_inputs or "newFacilityCount" in auto_inputs
+        explicit_inputs, parsed_inputs, auto_inputs = self.parameter_governance.build_inputs(
+            strategy,
+            context_parameters=state.get("context_parameters") or {},
+            new_parsed=extracted,
+        )
         region_resolved = state.get("region_resolved") or {}
         area_square_meters = float(region_resolved.get("areaSquareMeters") or 0.0) if isinstance(region_resolved, dict) else 0.0
-        if not count_supplied and not count_valid and region_resolved and area_square_meters > 0:
-            threshold_item = parameter_values.get("serviceThresholdMeters") or {}
-            threshold_value = threshold_item.get("effectiveValue") if isinstance(threshold_item, dict) else None
-            if threshold_value is None:
-                service_spec = spec_map.get("serviceThresholdMeters")
-                threshold_value = service_spec.default if service_spec is not None else 800.0
-            k_value, rationale = estimate_new_facility_count(area_square_meters, float(threshold_value))
-            count_spec = spec_map.get("newFacilityCount")
-            ok_flag, normalized, error_message = count_spec.validate(k_value) if count_spec is not None else (True, k_value, None)
-            if ok_flag:
-                parameter_values["newFacilityCount"] = {
-                    "value": normalized,
-                    "source": "AUTO_ESTIMATED",
-                    "userConfirmed": False,
-                    "validationStatus": "VALID",
-                    "effectiveValue": normalized,
-                    "validationMessage": rationale,
-                    "autoRule": AUTO_FACILITY_RULE,
-                    "autoRuleVersion": AUTO_FACILITY_RULE_VERSION,
-                }
-                clarifications = [c for c in clarifications if c.get("parameterName") != "newFacilityCount"]
-            else:
-                logger.warning("自动评估 newFacilityCount 未通过规格校验：%s", error_message)
-        for name, message in resolution.explicit_errors.items():
-            spec = spec_map.get(name)
-            clarifications.append(
-                {
-                    "parameterName": name,
-                    "question": f"参数 {name} 的显式输入不合法（{message}）。请重新提供{('：' + spec.description) if spec else '合法值'}。",
-                    "reason": f"用户显式参数未通过校验：{message}",
-                    "suggestedValue": spec.default if spec else None,
-                    "minimum": spec.minimum if spec else None,
-                    "maximum": spec.maximum if spec else None,
-                    "unit": spec.unit if spec else None,
-                    "allowedValues": None,
-                }
-            )
-        # 写操作保护：即使系统自动评估了新增数量，也必须由用户显式确认；不再根据“分析…”等模糊意图自动开始任务。
-        auto_start_requested = False
+        governed = self.parameter_governance.resolve_parameters(
+            strategy,
+            explicit=explicit_inputs,
+            parsed=parsed_inputs,
+            auto=auto_inputs,
+            region_area_square_meters=area_square_meters,
+            auto_estimate_count=True,
+            explicit_errors_as_clarifications=True,
+        )
         return {
-            "parameter_values": parameter_values,
-            "parameter_catalog": strategy.parameter_schema(),
-            "clarifications": clarifications,
-            "awaiting_clarification": bool(clarifications),
-            "explicit_errors": dict(resolution.explicit_errors),
-            "auto_start_requested": auto_start_requested,
+            "parameter_values": governed.parameters,
+            "parameter_catalog": governed.parameter_catalog,
+            "clarifications": governed.clarifications,
+            "awaiting_clarification": governed.awaiting_clarification,
+            "explicit_errors": governed.explicit_errors,
+            "auto_start_requested": governed.auto_start_requested,
         }
 
     # ------------------------------------------------------- validate_parameters
@@ -597,10 +196,8 @@ class ConversationNodes:
         clarifications = state.get("clarifications") or []
         region = state.get("region_resolved")
         region_error = state.get("region_error")
-        validation_errors: dict[str, str] = {}
-        for name, item in parameters.items():
-            if item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
-                validation_errors[name] = str(item.get("validationMessage") or "缺少有效值")
+        strategy = self.application.applications.get("PHARMACY")
+        validation_errors = validate_governed_parameters(strategy, parameters, require_all=False)
         validation_passed = not validation_errors and not clarifications
         needs_region = region is None
         can_confirm = bool(region is not None and validation_passed)
@@ -609,10 +206,10 @@ class ConversationNodes:
 
         parts: list[str] = []
         if region is not None:
-            parts.append(_region_reply(region, reused=reused))
+            parts.append(format_region_reply(region, reused=reused))
         elif region_error:
             parts.append(f"区域解析未完成：{str(region_error.get('message') or '区域解析失败').rstrip('。；; ')}。")
-        params_sentence = _params_sentence(parameters)
+        params_sentence = format_params_sentence(parameters)
         if params_sentence:
             parts.append(params_sentence)
         auto_messages = [
@@ -623,7 +220,7 @@ class ConversationNodes:
         if auto_messages:
             parts.append("自动评估依据：" + auto_messages[0].rstrip("。") + "。")
         if clarifications:
-            parts.append(_clarification_sentence(clarifications))
+            parts.append(format_clarification_sentence(clarifications))
         elif can_confirm:
             parts.append("请核对区域与参数后，点击「开始分析」确认；只有服务端验证确认状态后才会创建并执行分析任务。")
         reply = "".join(parts)
@@ -828,7 +425,7 @@ class ConversationNodes:
         result = self.skills.execute(
             "task.create_analysis",
             skill_input,
-            container=self.application,
+            services=self.application,
             preconditions={"region_resolved": bool(region), "analysis_plan_ready": bool(state.get("validation_passed"))},
         )
         skill_calls.append(result.to_dict())

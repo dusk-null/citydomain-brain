@@ -41,24 +41,24 @@ class ResolveUserLocationInput(SkillInput):
     accuracyMeters: float = Field(default=0.0, ge=0.0, le=1_000_000.0, description="浏览器上报的定位精度（米，可选）")
 
 
-def _resolve_administrative(payload: ResolveAdministrativeInput, container: Any) -> RegionSkillOutput:
-    region = container.region_service.create_administrative(payload.name, payload.city, payload.level)
+def _resolve_administrative(payload: ResolveAdministrativeInput, services: Any) -> RegionSkillOutput:
+    region = services.region_service.create_administrative(payload.name, payload.city, payload.level)
     return RegionSkillOutput(region=region, reused=False)
 
 
-def _resolve_address_buffer(payload: ResolveAddressBufferInput, container: Any) -> RegionSkillOutput:
-    region = container.region_service.create_address_buffer(payload.address, payload.city, payload.radiusMeters)
+def _resolve_address_buffer(payload: ResolveAddressBufferInput, services: Any) -> RegionSkillOutput:
+    region = services.region_service.create_address_buffer(payload.address, payload.city, payload.radiusMeters)
     return RegionSkillOutput(region=region, reused=False)
 
 
-def _use_current_drawing(payload: UseCurrentDrawingInput, container: Any) -> RegionSkillOutput:
+def _use_current_drawing(payload: UseCurrentDrawingInput, services: Any) -> RegionSkillOutput:
     # RegionService.get_region 不存在时抛 AppError(REGION_NOT_FOUND)，由 SkillRegistry 记录为 FAILED，不伪装成功
-    region = container.region_service.get_region(payload.regionId)
+    region = services.region_service.get_region(payload.regionId)
     return RegionSkillOutput(region=region, reused=True)
 
 
-def _resolve_user_location(payload: ResolveUserLocationInput, container: Any) -> RegionSkillOutput:
-    region = container.region_service.create_user_location_buffer(
+def _resolve_user_location(payload: ResolveUserLocationInput, services: Any) -> RegionSkillOutput:
+    region = services.region_service.create_user_location_buffer(
         payload.longitude, payload.latitude, payload.radiusMeters, payload.accuracyMeters
     )
     return RegionSkillOutput(region=region, reused=False)
@@ -80,6 +80,7 @@ def build_default_skill_registry() -> SkillRegistry:
             timeout_seconds=30.0,
             max_retries=0,
             retry_policy="NONE（Provider 内已有有限退避重试）",
+            effect="prepare",
             risk_level="MEDIUM",
             permissions=("read:amap_regions", "write:region_store"),
         )
@@ -98,6 +99,7 @@ def build_default_skill_registry() -> SkillRegistry:
             timeout_seconds=30.0,
             max_retries=0,
             retry_policy="NONE（Provider 内已有有限退避重试）",
+            effect="prepare",
             risk_level="MEDIUM",
             permissions=("read:amap_regions", "write:region_store"),
         )
@@ -116,6 +118,7 @@ def build_default_skill_registry() -> SkillRegistry:
             timeout_seconds=5.0,
             max_retries=0,
             retry_policy="NONE",
+            effect="prepare",
             risk_level="LOW",
             permissions=("read:region_store",),
         )
@@ -134,6 +137,7 @@ def build_default_skill_registry() -> SkillRegistry:
             timeout_seconds=10.0,
             max_retries=0,
             retry_policy="NONE",
+            effect="prepare",
             risk_level="MEDIUM",
             permissions=("read:browser_location", "write:region_store"),
         )

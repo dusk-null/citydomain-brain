@@ -7,6 +7,7 @@ Application/Domain 服务；返回可序列化的部分 State 更新；重对象
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -14,13 +15,15 @@ from pyproj import Transformer
 from shapely.geometry import shape
 from shapely.ops import unary_union
 
+from app.agent.graph.finalization_nodes import FinalizationNodesMixin
 from app.agent.graph.state import AnalysisState
-from app.agent.post_validation import POST_VALIDATION_VERSION, validate_outputs
-from app.agent.registry.capabilities import build_default_registry
-from app.application.layer_builder import build_layers
+from app.agent.registry.capabilities import CapabilityRegistry
+from app.agent.skills.registry import SkillRegistry
+from app.application.agent_parameter_governance import ParameterGovernanceService, validate_governed_parameters
+from app.application.agent_request_parsing import RequestParsingService
 from app.application.map_data_service import bbox_wgs84_to_gcj02
-from app.application.ports import EventPublisherPort, RequestParserPort, TaskStorePort
-from app.application.report_builder import TEMPLATE_VERSION, build_report_bundle
+from app.application.ports import EventPublisherPort, ExplanationPort, TaskStorePort
+from app.application.report_builder import TEMPLATE_VERSION
 from app.application.services import ApplicationServices
 from app.application.workspace import TaskWorkspace
 from app.core.exceptions import AppError, TaskCancelledError
@@ -156,18 +159,19 @@ def _needs_water_fallback(effective_mode: str, water_metric: Any, water_meta: di
     return effective_mode == "REAL" and (water_metric is None or completeness != "COMPLETE")
 
 
-class WorkflowNodes:
+class WorkflowNodes(FinalizationNodesMixin):
     def __init__(
         self,
         *,
         task_store: TaskStorePort,
         publisher: EventPublisherPort,
         application: ApplicationServices,
-        parser: RequestParserPort,
-        explainer: Any,
-        capabilities: Any,
-        skills: Any,
-        workspace_getter: Any,
+        request_parsing_service: RequestParsingService,
+        parameter_governance: ParameterGovernanceService,
+        explainer: ExplanationPort,
+        capabilities: CapabilityRegistry,
+        skills: SkillRegistry,
+        workspace_getter: Callable[[str], TaskWorkspace],
     ) -> None:
         self.store: TaskStorePort = task_store
         self.publisher: EventPublisherPort = publisher
@@ -176,7 +180,8 @@ class WorkflowNodes:
         self.applications = application.applications
         self.map_data = application.map_data
         self.normalizer = application.normalizer
-        self.parser = parser
+        self.request_parsing = request_parsing_service
+        self.parameter_governance = parameter_governance
         self.explainer = explainer
         self.capabilities = capabilities
         self.skills = skills
@@ -313,7 +318,7 @@ class WorkflowNodes:
                     "timeLimitSeconds": float(time_limit),
                     "candidateCount": len(pool),
                 },
-                container=self.application,
+                services=self.application,
                 preconditions={},
             )
             self._audit_skill(task_id, "run_optimization_network", skill_result)
@@ -386,68 +391,40 @@ class WorkflowNodes:
     def parse_intent(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "PARSING_INTENT")
-        outcome = self.parser.parse(state.get("user_prompt", ""), state.get("application_type", "PHARMACY"))
-        parsed = outcome.parsed
-        # 审计：LLM 原始输出、模型名、温度、seed、Prompt 版本、token 用量、尝试次数、校验/回退结果
-        self.store.append_audit(
-            task_id,
-            {
-                "stage": "parse_intent",
-                "kind": "llm_parse",
-                "source": outcome.source,
-                "model": outcome.model,
-                "temperature": outcome.temperature,
-                "seed": outcome.seed,
-                "promptVersion": outcome.prompt_version,
-                "rawOutput": outcome.raw_output,
-                "tokenUsage": outcome.token_usage,
-                "attempts": outcome.attempts,
-                "fallbackUsed": outcome.source != "LLM",
-                "fallbackReason": outcome.fallback_reason or outcome.warning,
-                "validation": {
-                    "status": "PASSED" if outcome.source == "LLM" else ("NOT_CALLED" if outcome.source == "RULE" else "FALLBACK_TO_RULE"),
-                    "errors": [],
-                },
-                "parsedOutput": parsed.model_dump(mode="json"),
-            },
-        )
-        if parsed.applicationType == "UNSUPPORTED":
+        parse_result = self.request_parsing.parse(state.get("user_prompt", ""), state.get("application_type", "PHARMACY"))
+        parsed = parse_result.parsed
+        # 审计：与 ConversationNodes/AgentParseService 共用同一解析审计结构
+        self.store.append_audit(task_id, {"stage": "parse_intent", "kind": "llm_parse", **parse_result.llm_audit})
+        if not parse_result.supported:
             raise AppError(
                 "UNSUPPORTED_APPLICATION",
-                parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景",
+                parse_result.unsupported_reason or parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景",
                 {"applicationType": "UNSUPPORTED", "requestedApplicationType": state.get("application_type")},
                 status_code=422,
             )
         warnings = list(state.get("warnings", []))
-        if outcome.warning:
-            warnings.append(outcome.warning)
+        if parse_result.parse_warning:
+            warnings.append(parse_result.parse_warning)
         parsed_intent = {
             "applicationType": "PHARMACY",
             "goal": parsed.goal,
             "confidence": float(parsed.confidence),
-            "source": outcome.source,
+            "source": parse_result.parse_source,
             "extracted": {
                 "newFacilityCount": parsed.newFacilityCount,
                 "serviceThresholdMeters": parsed.serviceThresholdMeters,
             },
         }
         self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
-        return {"parsed_intent": parsed_intent, "parse_source": outcome.source, "warnings": _merge_warnings(warnings)}
+        return {"parsed_intent": parsed_intent, "parse_source": parse_result.parse_source, "warnings": _merge_warnings(warnings)}
 
     def extract_parameters(self, state: AnalysisState) -> dict[str, Any]:
         self._checkpoint(state["task_id"])
-        # 对话确认链路：/agent/parse 已解析并在草稿中确认的 LLM_PARSED 值随任务携带，优先于对 userPrompt 的再次解析；
-        # 用户显式修改仍通过 analysisConfig（USER_EXPLICIT）并在 resolve_parameters 中覆盖。
         carried = self.store.get_parsed_config(state["task_id"])
-        extracted_raw = (state.get("parsed_intent") or {}).get("extracted", {})
-        extracted: dict[str, Any] = {}
-        for name in ("newFacilityCount", "serviceThresholdMeters"):
-            if name in carried and carried[name] is not None:
-                extracted[name] = carried[name]
-                continue
-            value = extracted_raw.get(name)
-            if value is not None:
-                extracted[name] = value
+        extracted = self.parameter_governance.extraction_from_task(
+            parsed_intent=state.get("parsed_intent"),
+            carried_parsed=carried,
+        )
         return {"extracted_parameters": extracted}
 
     def resolve_parameters(self, state: AnalysisState) -> dict[str, Any]:
@@ -456,19 +433,26 @@ class WorkflowNodes:
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
         explicit = self.store.get_explicit_config(task_id)
         auto = self.store.get_auto_config(task_id)
-        resolution = strategy.resolve(explicit, state.get("extracted_parameters", {}), auto=auto)
-        if resolution.explicit_errors:
+        governed = self.parameter_governance.resolve_parameters(
+            strategy,
+            explicit=explicit,
+            parsed=state.get("extracted_parameters", {}),
+            auto=auto,
+            auto_estimate_count=False,
+            explicit_errors_as_clarifications=False,
+        )
+        if governed.explicit_errors:
             raise AppError(
                 "ANALYSIS_CONFIG_INVALID",
-                "显式参数不合法：" + "；".join(f"{k}: {v}" for k, v in resolution.explicit_errors.items()),
-                {"errors": resolution.explicit_errors},
+                "显式参数不合法：" + "；".join(f"{k}: {v}" for k, v in governed.explicit_errors.items()),
+                {"errors": governed.explicit_errors},
                 status_code=422,
             )
-        parameters_api = resolution.to_api()
-        clarifications = [c.to_dict() for c in resolution.clarifications]
+        parameters_api = governed.parameters
+        clarifications = governed.clarifications
         self.store.update_task(
             task_id,
-            lambda t: setattr(t, "parameters", {k: v.model_copy(deep=True) for k, v in resolution.parameters.items()}),
+            lambda t: setattr(t, "parameters", {k: v.model_copy(deep=True) for k, v in governed.parameter_models.items()}),
         )
         self.publisher.publish(
             task_id,
@@ -476,14 +460,14 @@ class WorkflowNodes:
             {
                 "parameters": parameters_api,
                 "clarifications": clarifications,
-                "needsClarification": resolution.needs_clarification,
+                "needsClarification": governed.awaiting_clarification,
                 "precedence": "USER_EXPLICIT > LLM_PARSED > AUTO_ESTIMATED > APPLICATION_DEFAULT",
             },
         )
         return {
             "parameters": parameters_api,
             "clarifications": clarifications,
-            "awaiting_clarification": resolution.needs_clarification,
+            "awaiting_clarification": governed.awaiting_clarification,
         }
 
     def validate_parameters(self, state: AnalysisState) -> dict[str, Any]:
@@ -493,11 +477,7 @@ class WorkflowNodes:
             return {}
         strategy = self.applications.get(state.get("application_type", "PHARMACY"))
         parameters = state.get("parameters", {})
-        errors: dict[str, str] = {}
-        for spec in strategy.parameter_specs():
-            item = parameters.get(spec.name)
-            if not item or item.get("validationStatus") != "VALID" or item.get("effectiveValue") is None:
-                errors[spec.name] = (item or {}).get("validationMessage") or "缺少有效值"
+        errors = validate_governed_parameters(strategy, parameters, require_all=True)
         if errors:
             raise AppError("ANALYSIS_CONFIG_INVALID", "参数校验失败", {"errors": errors}, status_code=422)
         return {}
@@ -550,7 +530,7 @@ class WorkflowNodes:
         viewport_result = self.skills.execute(
             "map.locate_region",
             {"regionId": region.regionId},
-            container=self.application,
+            services=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "acquire_region_data", viewport_result)
@@ -634,7 +614,7 @@ class WorkflowNodes:
         skill_result = self.skills.execute(
             "spatial.normalize",
             {"regionId": region.regionId, "datasets": raw_payload},
-            container=self.application,
+            services=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "normalize_spatial_data", skill_result)
@@ -706,7 +686,7 @@ class WorkflowNodes:
                 "networkDiagnosticsReason": outcome.network_diagnostics_reason if outcome else None,
                 "dataMode": state.get("effective_data_mode", "REAL"),
             },
-            container=self.application,
+            services=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "detect_environment", skill_result)
@@ -838,7 +818,7 @@ class WorkflowNodes:
                 "bufferResolution": int(strategy.internal.get("bufferResolution", 16)),
                 "includeGeometry": True,
             },
-            container=self.application,
+            services=self.application,
             preconditions={},
         )
         self._audit_skill(task_id, "run_coverage_analysis", skill_result)
@@ -1231,7 +1211,7 @@ class WorkflowNodes:
                     "timeLimitSeconds": time_limit,
                     "candidateCount": len(cands_by_index),
                 },
-                container=self.application,
+                services=self.application,
                 preconditions={},
             )
             self._audit_skill(task_id, "run_optimization", skill_result)
@@ -1789,218 +1769,8 @@ class WorkflowNodes:
             "warnings": warnings,
         }
 
-    def generate_explanation(self, state: AnalysisState) -> dict[str, Any]:
-        task_id = state["task_id"]
-        self._enter(task_id, "GENERATING_EXPLANATION")
-        ws = self._ws(task_id)
-        if ws.evidence is None:
-            raise AppError("AGENT_EXECUTION_FAILED", "解释生成缺少证据包", status_code=500)
-        bundle = build_report_bundle(ws.evidence)
-        # 阶段 11：解释组织改由白名单 Skill `explanation.compose`（Registry）执行；
-        # 该 Skill 只调用 ExplanationGenerator.polish（同一算法/数字回查）。工具失败时回退模板，不伪造 LLM 成功。
-        skill_result = self.skills.execute(
-            "explanation.compose",
-            {"evidence": ws.evidence, "templateSummary": bundle["summary"]},
-            container=self.application,
-            preconditions={},
-        )
-        self._audit_skill(task_id, "generate_explanation", skill_result)
-        if skill_result.success and isinstance(skill_result.output, dict):
-            polished = dict(skill_result.output)
-        else:
-            error = skill_result.error or {}
-            polished = {
-                "templateSummary": bundle["summary"],
-                "narration": bundle["summary"],
-                "llmUsed": False,
-                "validation": "FALLBACK_TO_TEMPLATE",
-                "warning": f"解释工具执行失败，已回退确定性模板解释（{error.get('code', 'SKILL_EXECUTION_FAILED')}）",
-                "rejectedNumbers": [],
-                "audit": {
-                    "model": None,
-                    "temperature": None,
-                    "seed": None,
-                    "promptVersion": None,
-                    "rawOutput": None,
-                    "tokenUsage": None,
-                    "attempts": skill_result.attempts,
-                    "validation": "FALLBACK_TO_TEMPLATE",
-                    "fallbackReason": error.get("message"),
-                },
-            }
-        # 审计：润色 LLM 调用元数据（模型名/温度/seed/Prompt 版本/原始输出/token/校验/回退原因）
-        self.store.append_audit(
-            task_id,
-            {
-                "stage": "generate_explanation",
-                "kind": "llm_explanation",
-                **(polished.get("audit") or {}),
-            },
-        )
-        explanation = {
-            "summary": bundle["summary"],
-            "narration": polished.get("narration", bundle["summary"]),
-            "llmUsed": bool(polished.get("llmUsed")),
-            "validation": polished.get("validation", "TEMPLATE_ONLY"),
-            "warning": polished.get("warning"),
-            "rejectedNumbers": polished.get("rejectedNumbers", []),
-        }
-        ws.report_bundle = {"summary": bundle["summary"], "report": bundle["report"], "explanation": explanation}
-        warnings = _merge_warnings(state.get("warnings"), [explanation["warning"]] if explanation["warning"] else [])
-        if warnings != list(state.get("warnings", [])):
-            self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
-        return {
-            "summary": bundle["summary"],
-            "report": bundle["report"],
-            "explanation": explanation,
-            "warnings": warnings,
-        }
-
-    def post_validate(self, state: AnalysisState) -> dict[str, Any]:
-        """确定性后置校验：schema/参数二次校验/解释数值回查/引用ID存在性/禁用表述。
-
-        - schema/参数二次校验失败（内部一致性错误）→ 显式抛 POST_VALIDATION_FAILED，不伪装成功；
-        - 解释类校验失败 → 必须回退为确定性模板解释（llmUsed=False, validation=REJECTED_POST_VALIDATION），
-          并在 warnings/审计日志记录；
-        - 每次校验结果（pass/fallback/errors）追加到任务审计日志。
-        """
-        task_id = state["task_id"]
-        self._enter(task_id, "POST_VALIDATING")
-        ws = self._ws(task_id)
-        evidence = state.get("evidence") or ws.evidence or {}
-        report = state.get("report") or {}
-        explanation = dict(state.get("explanation") or {})
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        template_summary = build_report_bundle(evidence)["summary"] if evidence else ""
-        validation = validate_outputs(
-            evidence=evidence,
-            report=report,
-            explanation=explanation,
-            template_summary=template_summary,
-            strategy=strategy,
-        )
-        essential_errors = [error for error in validation["errors"] if error.get("check") in ("schema", "parameterSpecs")]
-        if essential_errors:
-            self.store.append_audit(
-                task_id,
-                {
-                    "stage": "post_validate",
-                    "kind": "deterministic_validation",
-                    "model": None,
-                    "temperature": None,
-                    "seed": None,
-                    "promptVersion": f"post_validate_v{POST_VALIDATION_VERSION}",
-                    "rawOutput": None,
-                    "tokenUsage": None,
-                    "attempts": 1,
-                    "validation": validation,
-                },
-            )
-            raise AppError(
-                "POST_VALIDATION_FAILED",
-                "后置校验失败：" + "；".join(str(error.get("message")) for error in essential_errors),
-                {"errors": essential_errors, "checks": validation["checks"]},
-                status_code=422,
-            )
-        warnings = list(state.get("warnings") or [])
-        explanation_errors = [error for error in validation["errors"] if error.get("check") not in ("schema", "parameterSpecs")]
-        if explanation_errors:
-            messages = "；".join(str(error.get("message")) for error in explanation_errors)
-            explanation = {
-                **explanation,
-                "narration": template_summary,
-                "llmUsed": False,
-                "validation": "REJECTED_POST_VALIDATION",
-                "warning": f"后置校验未通过，已回退模板化解释：{messages}",
-                "rejectedNumbers": sorted({str(number) for error in explanation_errors for number in (error.get("details", {}).get("numbers") or [])}),
-            }
-            validation["fallbackApplied"] = True
-            validation["fallbackReason"] = messages
-            warnings = _merge_warnings(warnings, [f"后置校验未通过，解释已回退为确定性模板：{messages}"])
-        self.store.append_audit(
-            task_id,
-            {
-                "stage": "post_validate",
-                "kind": "deterministic_validation",
-                "model": None,
-                "temperature": None,
-                "seed": None,
-                "promptVersion": f"post_validate_v{POST_VALIDATION_VERSION}",
-                "rawOutput": None,
-                "tokenUsage": None,
-                "attempts": 1,
-                "validation": validation,
-            },
-        )
-        return {"post_validation": validation, "explanation": explanation, "warnings": warnings}
-
-    def persist_result(self, state: AnalysisState) -> dict[str, Any]:
-        task_id = state["task_id"]
-        self._enter(task_id, "PERSISTING_RESULT")
-        ws = self._ws(task_id)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        effective_mode = state.get("effective_data_mode", "REAL")
-        layers = build_layers(ws, effective_mode=effective_mode)
-        ws.layers = layers
-        evidence = state.get("evidence") or ws.evidence
-        generated_at = utc_now_iso()
-        result_payload = {
-            "taskId": task_id,
-            "applicationType": strategy.applicationType,
-            "displayName": strategy.displayName,
-            "generatedAt": generated_at,
-            "summary": state.get("summary"),
-            "report": state.get("report"),
-            "explanation": state.get("explanation"),
-            "region": evidence["region"] if evidence else {},
-            "parameters": state.get("parameters", {}),
-            "parameterCatalog": strategy.parameter_schema(),
-            "metrics": evidence["metrics"] if evidence else {},
-            "environment": evidence["environment"] if evidence else {},
-            "dataMode": evidence["dataMode"] if evidence else {},
-            "dataQuality": state.get("quality_report", {}),
-            "datasets": evidence["datasets"] if evidence else [],
-            "algorithms": evidence["algorithms"] if evidence else [],
-            "limitations": state.get("limitations", []),
-            "scoring": evidence["scoring"] if evidence else {},
-            "optimization": evidence["metrics"]["optimization"] if evidence else {},
-            "whatIf": evidence["metrics"]["whatIf"] if evidence else [],
-            "selectedCandidateIds": evidence["selectedCandidateIds"] if evidence else [],
-            "postValidation": state.get("post_validation") or {},
-            "audit": {
-                "entries": self.store.get_audit_log(task_id),
-                "count": len(self.store.get_audit_log(task_id)),
-            },
-            "evidence": evidence,
-        }
-        ws.result_payload = result_payload
-        self.store.set_result(task_id, result_payload)
-        if ws.candidate_payload is not None:
-            self.store.set_candidates(task_id, ws.candidate_payload)
-        self.store.set_layers(task_id, layers)
-        for layer in layers:
-            self.publisher.publish(
-                task_id,
-                "layer_ready",
-                {
-                    "layerId": layer["layerId"],
-                    "layerType": layer["layerType"],
-                    "title": layer["title"],
-                    "featureCount": layer["featureCount"],
-                    "coordinateSystem": layer["coordinateSystem"],
-                    "dataMode": layer["dataMode"],
-                    "url": f"/api/v1/tasks/{task_id}/layers/{layer['layerId']}",
-                },
-            )
-        self.store.update_task(
-            task_id,
-            lambda t: (
-                setattr(t, "warnings", list(state.get("warnings", []))),
-                setattr(t, "effectiveDataMode", DataMode(effective_mode)),
-                setattr(t, "dataModeFallback", (ws.acquisition.fallback if ws.acquisition else None)),
-            ),
-        )
-        return {}
 
 
-__all__ = ["WorkflowNodes", "build_default_registry"]
+
+
+__all__ = ["WorkflowNodes"]

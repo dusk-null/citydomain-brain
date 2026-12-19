@@ -2,7 +2,7 @@
 
 全部字段均为可 JSON 序列化的标量/列表/字典（TypedDict）。严禁在此保存
 GeoDataFrame、Shapely Geometry、文件句柄、HTTP Client、Pydantic 模型实例或数据库连接；
-运行时依赖只能通过 Container 在节点内部访问。
+运行时依赖通过 builder/Container 注入的 Application 服务与 Ports 访问，State 不承载服务对象。
 """
 
 from __future__ import annotations

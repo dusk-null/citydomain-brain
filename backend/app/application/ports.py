@@ -178,8 +178,24 @@ class MockMapDataPort(Protocol):
 # Agent 能力端口：Application 定义，具体 LangGraph/ToolLoop 实现在 Agent 层注入
 # ---------------------------------------------------------------------------
 @runtime_checkable
+@runtime_checkable
+class ParseOutcomePort(Protocol):
+    parsed: Any
+    source: str
+    warning: str | None
+    model: str | None
+    temperature: float | None
+    seed: int | None
+    prompt_version: str | None
+    raw_output: str | None
+    token_usage: dict[str, Any] | None
+    attempts: int
+    fallback_reason: str | None
+
+
+@runtime_checkable
 class RequestParserPort(Protocol):
-    def parse(self, prompt: str, application_type: str = "PHARMACY") -> Any: ...
+    def parse(self, prompt: str, application_type: str = "PHARMACY") -> ParseOutcomePort: ...
 
 
 @runtime_checkable
@@ -248,6 +264,7 @@ __all__ = [
     "OsmEnvironmentPort",
     "MockMapDataPort",
     "RequestParserPort",
+    "ParseOutcomePort",
     "ExplanationPort",
     "ConversationalGatePort",
     "AgentConversationWorkflowPort",
