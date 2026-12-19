@@ -170,7 +170,16 @@ class TaskService:
                     status_code=409,
                 )
             updated, previous = self.store.request_cancel(task_id)
-            assert updated is not None and previous is not None
+            if updated is None:
+                if previous is None:
+                    raise AppError("TASK_NOT_FOUND", f"任务不存在或已过期：{task_id}", {"taskId": task_id}, 404)
+                raise AppError(
+                    "TASK_NOT_CANCELLABLE",
+                    "当前任务处于终态，无法取消",
+                    {"taskId": task_id, "status": previous.value},
+                    status_code=409,
+                )
+            assert previous is not None
             self.publisher.publish(
                 task_id,
                 "task_cancelled",

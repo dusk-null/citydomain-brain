@@ -267,6 +267,9 @@ class InMemoryStore:
             if task is None:
                 return None, None
             previous = task.status
+            # 终态不可被后来请求改写；校验和迁移必须在同一把锁/事务内完成。
+            if not can_transition(previous, TaskStatus.CANCELLED):
+                return None, previous
             self.cancel_flags.add(task_id)
             task.status = TaskStatus.CANCELLED
             task.currentStage = "CANCELLED"

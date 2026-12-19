@@ -437,6 +437,9 @@ class SqliteStore:
                 return None, None
             task = TaskRecord.model_validate(_loads(row["payload"]))
             previous = task.status
+            # BEGIN IMMEDIATE 内原子检查：COMPLETED/FAILED/CANCELLED 等终态不可被取消请求覆盖。
+            if not can_transition(previous, TaskStatus.CANCELLED):
+                return None, previous
             task.status = TaskStatus.CANCELLED
             task.currentStage = "CANCELLED"
             task.finishedAt = task.finishedAt or utc_now_iso()
