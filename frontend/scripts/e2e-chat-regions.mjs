@@ -3,7 +3,7 @@
  * A. 地址+半径：“在深圳大学附近 3 公里内分析药店覆盖” → 缺新增数量时自动按面积配额法评估 AUTO_ESTIMATED
  *    → 后端直接开始分析（无需手动确认）→ 任务页真实数据结果；验证 3km ADDRESS_BUFFER / AUTO_ESTIMATED 来源。
  * B. 地图绘制：点地图左上矩形工具绘制 → 自动写回 regionStore + 对话回执“已锁定你绘制的区域”
- *    → 自动评估默认新增数量（不追问）→ 用快捷“只分析现状”覆盖为 0 → 点开始 → GCJ02 绘制源纠偏 → 仅现状覆盖任务
+ *    → 自动评估默认新增数量（不追问）→ 对话输入“只分析现状”覆盖为 0 → 点开始 → GCJ02 绘制源纠偏 → 仅现状覆盖任务
  * C. 对话输入地址+半径（精确设置抽屉已移除）→ 区域确认卡 + 地图定位，不自动创建任务
  * 运行：node scripts/e2e-chat-regions.mjs
  */
@@ -44,7 +44,7 @@ async function newPage(tag) {
   })
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 30000 })
-  await page.waitForSelector('.context-bar', { timeout: 15000 })
+  await page.waitForSelector('.composer-card', { timeout: 15000 })
   return { context, page }
 }
 
@@ -109,22 +109,26 @@ try {
   await B.confirmCard.waitFor({ state: 'visible', timeout: 30000 })
   await pageB.waitForFunction(() => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 15000 })
   await pageB.waitForTimeout(700)
-  const chipsB = await B.text(pageB.locator('.context-bar'))
+  const chatB = await pageB.locator('.chat-list').innerText()
   // 绘制自动同步（静默消息，不含分析动作词）→ 自动评估新增数量但不自动创建任务；不再追问数量
-  if (!chipsB.includes('地图绘制') || chipsB.includes('待补充')) throw new Error(`绘制后上下文异常（应自动评估数量）：${chipsB}`)
+  if (!chatB.includes('地图绘制') || chatB.includes('待补充')) throw new Error(`绘制后对话回执异常（应自动评估数量）：${chatB.slice(-500)}`)
   if ((await B.clarifyCard.count()) !== 0) throw new Error('绘制后不应再出现缺新增数量的澄清卡')
   if (await B.startBtn.isDisabled()) throw new Error('绘制后自动评估参数就绪，开始按钮应可用')
-  const chatB = await pageB.locator('.chat-list').innerText()
   if (!chatB.includes('已锁定你绘制的区域') || !chatB.includes('顶点')) throw new Error('绘制完成后对话未回执“已锁定你绘制的区域（面积/顶点数）”')
   if (!chatB.includes('自动评估')) throw new Error('绘制后对话未说明新增数量由系统自动评估')
   if (!pageB.url().endsWith('/workspace')) throw new Error('绘制区域后不应直接创建任务')
-  log('B drawing auto-synced to conversation; context:', chipsB)
+  log('B drawing auto-synced to conversation (context bar removed; verified via reply/confirm card)')
   await pageB.screenshot({ path: path.join(OUT, '22-drawing-auto-count.png'), animations: 'disabled' })
 
-  // 自动评估只是默认：用户可通过快捷“只分析现状”覆盖为 0 家，再点击开始（手动确认流程仍保留）
-  await pageB.getByRole('button', { name: '只分析现状', exact: true }).click()
+  // 自动评估只是默认：用户在对话输入“只分析现状”覆盖为 0 家，再点击 AI 确认卡里的开始按钮
+  const beforeOnlyCoverage = await pageB.locator('.chat-list article.message:not(.typing-row)').count()
+  await B.composer.fill('只分析现状，不推荐新增药店')
   await B.sendBtn.click()
-  await pageB.waitForFunction(() => document.querySelector('[data-testid="ctx-count"]')?.textContent?.includes('仅分析现状'), null, { timeout: 15000 })
+  await pageB.waitForFunction(
+    (n) => document.querySelectorAll('.chat-list article.message:not(.typing-row)').length >= n + 2 && !document.querySelector('.typing-row'),
+    beforeOnlyCoverage,
+    { timeout: 60000 },
+  )
   if ((await B.clarifyCard.count()) !== 0) throw new Error('只分析现状不应再出现澄清卡')
   if (await B.startBtn.isDisabled()) throw new Error('只分析现状覆盖后开始按钮仍禁用')
   await B.startBtn.click()
@@ -141,7 +145,7 @@ try {
   if (resultB.region.sourceCoordinateSystem !== 'GCJ02') throw new Error(`高德 MouseTool 绘制源应为 GCJ02：${resultB.region.sourceCoordinateSystem}`)
   if (!(resultB.region.transformationApplied ?? []).some((item) => String(item).includes('GCJ02->WGS84'))) throw new Error('绘制区域缺少 GCJ02->WGS84 专用纠偏链')
   if (resultB.region.coordinateSystem !== 'WGS84') throw new Error('内部坐标应为 WGS84')
-  if (resultB.parameters.newFacilityCount.effectiveValue !== 0 || resultB.parameters.newFacilityCount.source !== 'LLM_PARSED') throw new Error('绘制流程快捷“只分析现状”覆盖的 count 来源错误')
+  if (resultB.parameters.newFacilityCount.effectiveValue !== 0 || resultB.parameters.newFacilityCount.source !== 'LLM_PARSED') throw new Error('绘制流程对话“只分析现状”覆盖的 count 来源错误')
   if (resultB.optimization.status !== 'SKIPPED_COVERAGE_ONLY') throw new Error('绘制仅现状任务应跳过组合优化')
   const layersB = await pageB.locator('.amap-root').getAttribute('data-rendered-layers')
   if (layersB?.includes('candidates')) throw new Error(`绘制仅现状任务不应有 candidates 图层：${layersB}`)
@@ -159,14 +163,11 @@ try {
   await C.confirmCard.waitFor({ state: 'visible', timeout: 60000 })
   await pageC.waitForFunction(() => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 20000 })
   await pageC.waitForTimeout(800)
-  const chipsC = await C.text(pageC.locator('.context-bar'))
-  if (!chipsC.includes('深圳大学') || !chipsC.includes('地址 + 半径') || !chipsC.includes('半径 800m') || !chipsC.includes('新增 3 家')) {
-    throw new Error(`对话地址解析后上下文未更新：${chipsC}`)
-  }
   const chatC = await pageC.locator('.chat-list').innerText()
   if (!chatC.includes('深圳大学')) throw new Error('对话地址解析后未见区域回执')
+  if (!chatC.includes('服务半径 800 米') || !chatC.includes('推荐新增药店 3 家')) throw new Error(`对话地址解析后参数回执不完整：${chatC.slice(-500)}`)
   if (!pageC.url().endsWith('/workspace')) throw new Error('对话地址解析带显式数量时不应自动创建任务')
-  log('C dialogue address parsing (precise settings removed) synced into conversation; context:', chipsC)
+  log('C dialogue address parsing synced into conversation (context bar/precise settings removed)')
   await pageC.screenshot({ path: path.join(OUT, '16-chat-address-region-sync.png'), animations: 'disabled' })
   await c.context.close()
 

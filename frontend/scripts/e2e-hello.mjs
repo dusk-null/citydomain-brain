@@ -19,7 +19,8 @@ page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: 
 page.on('pageerror', (err) => errors.push(`pageerror: ${String(err)}`))
 try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('.context-bar', { timeout: 30000 })
+  await page.waitForSelector('.composer-card', { timeout: 30000 })
+  if ((await page.locator('.context-bar, .ctx-chip').count()) !== 0) throw new Error('上下文状态条应已移除')
   const input = page.locator('textarea[aria-label="用自然语言描述区域和分析需求"]')
   await input.fill('hello')
   await input.press('Enter')

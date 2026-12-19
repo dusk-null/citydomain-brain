@@ -5,7 +5,6 @@ import { useRoute, useRouter } from 'vue-router'
 import ResultPanel from '@/components/analysis/ResultPanel.vue'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
-import ContextStatusBar from '@/components/chat/ContextStatusBar.vue'
 import TaskProgress from '@/components/chat/TaskProgress.vue'
 import MapCanvas from '@/components/map/MapCanvas.vue'
 import { useAgentStore } from '@/stores/agent'
@@ -139,7 +138,6 @@ onBeforeUnmount(() => {
     <div class="workspace-grid">
       <!-- 左栏：Agent 对话主入口（历史消息 / 确认卡 / 澄清卡 / 输入框 / 快捷提示词） -->
       <aside class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="Agent 对话与参数">
-        <ContextStatusBar />
         <ChatPanel />
         <TaskProgress />
         <ChatComposer />

@@ -19,7 +19,8 @@ page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: 
 page.on('pageerror', (err) => errors.push(`pageerror: ${String(err)}`))
 try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('.context-bar', { timeout: 30000 })
+  await page.waitForSelector('.composer-card', { timeout: 30000 })
+  if ((await page.locator('.context-bar, .ctx-chip').count()) !== 0) throw new Error('上下文状态条应已移除')
   const input = page.locator('textarea[aria-label="用自然语言描述区域和分析需求"]')
   const chat = page.locator('.chat-list')
   const send = async (text) => {
@@ -45,7 +46,7 @@ try {
   if (!text.includes('药店') || !text.includes('分析') || (await page.locator('[data-testid="agent-clarify-card"]').count()) > 0) {
     throw new Error(`“那你能做什么”没有正常对话回复：${text.slice(-500)}`)
   }
-  if ((await page.locator('.context-bar').innerText()).includes('区域解析')) throw new Error('闲聊后上下文不应出现区域解析失败')
+  if ((await page.locator('.error-box').count()) !== 0) throw new Error('闲聊后不应出现区域解析失败提示')
   if (errors.length) throw new Error(errors.join(' ; '))
   await page.screenshot({ path: path.join(OUT, '25-chat-identity-capabilities.png'), animations: 'disabled' })
   log('ALL GOOD — “你是谁/那你能做什么”由 LLM 自然回答，未触发区域解析、澄清卡或任务')

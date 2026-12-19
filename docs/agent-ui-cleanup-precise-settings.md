@@ -87,3 +87,15 @@
   - 任务 `task_2fb35afe9e2d4fef` 结果通过；仅现状任务 `task_969e34f662524991` 通过；刷新恢复通过；
   - 由于前端无数据模式选择，MOCK E2E 通过请求拦截强制 `dataMode=MOCK`，不改变产品行为。
 - `/health` 不再返回 `autoMockFallbackAllowed`，`configuredDataMode=REAL`。
+
+## 第三轮精简（用户验收续 2）：删除上下文状态条
+
+用户指出“区域：未选择 / 半径 默认 800m / 新增数量待解析”仍在，要求删除。
+
+- 删除 `frontend/src/components/chat/ContextStatusBar.vue`；`WorkspaceView.vue` 不再渲染上下文状态条；左栏只保留对话区（历史消息/区域确认卡/澄清卡）+ 任务过程 + 输入框。
+- E2E 适配：`e2e-mock.mjs`、`e2e-chat-regions.mjs`、`e2e-real-chat.mjs`、`e2e-hello.mjs`、`e2e-chat-dialog.mjs`、`e2e-henan-auto.mjs` 不再等待 `.context-bar`/`ctx-*`，并新增“上下文状态条/ctx-chip 数量为 0”的断言；`e2e-mock.mjs` 的参数回显断言改读对话回复与 AI 确认卡文本，右键取消选中改断言确认卡 detach + 地图 region 图层消失；`e2e-chat-regions.mjs` 的“只分析现状”改为对话输入而非已删除的快捷 chip。
+- 验证：前端 typecheck / lint / Node 测试 10 项 / build 通过（JS **1,433.62 kB / gzip 488.98 kB**；CSS 60.16 kB / gzip 11.15 kB）。
+- 重启后的最新服务上：
+  - `e2e-mock.mjs` **ALL GOOD**（初始无 context-bar/ctx-chip；右键取消选中；对话改半径；任务 `task_2326baaadfff4050`；仅现状 `task_049b614052c048df`；刷新恢复）
+  - `e2e-hello.mjs` **ALL GOOD**（Enter 发送 + 友好寒暄 + 未创建任务，且确认上下文状态条已移除）
+- 后端本轮无改动；沿用上一轮全量 **308 passed, 1 skipped, 2048 warnings**。

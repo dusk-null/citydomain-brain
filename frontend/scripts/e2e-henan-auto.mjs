@@ -21,7 +21,8 @@ page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`console: 
 page.on('pageerror', (err) => errors.push(`pageerror: ${String(err)}`))
 try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('.context-bar', { timeout: 30000 })
+  await page.waitForSelector('.composer-card', { timeout: 30000 })
+  if ((await page.locator('.context-bar, .ctx-chip').count()) !== 0) throw new Error('上下文状态条应已移除')
   const input = page.locator('textarea[aria-label="用自然语言描述区域和分析需求"]')
   await input.fill('分析河南师范大学附近2km的药店')
   await input.press('Enter')
@@ -49,9 +50,7 @@ try {
   if (!result.optimization.hasSolution) throw new Error('应产出 MCLP 组合优化结果')
   const roadCount = result.datasets.find((d) => d.datasetType === 'ROAD')?.featureCount ?? 0
   if (roadCount <= 0) throw new Error('OSM 在线兜底应返回真实道路')
-  const chips = (await page.locator('.context-bar').innerText()).replace(/\n+/g, ' | ')
   log('REAL result:', JSON.stringify({ region: region.formattedAddress, areaKm2: +(region.areaSquareMeters / 1e6).toFixed(2), autoCount: count.effectiveValue, roads: roadCount, datasets: result.datasets.map((d) => `${d.datasetType}:${d.provider}:${d.dataMode}`), optimization: result.optimization.status }))
-  log('context chips:', chips)
   if (errors.length) throw new Error(errors.join(' ; '))
   await page.screenshot({ path: path.join(OUT, '24-henan-real-auto.png'), animations: 'disabled' })
   log('ALL GOOD — 自动评估新增数量并直接开始 REAL 分析；未使用 MOCK')

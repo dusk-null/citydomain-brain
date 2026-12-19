@@ -78,13 +78,11 @@ try {
   })
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 30000 })
-  await page.waitForSelector('.context-bar', { timeout: 15000 })
-  if ((await page.locator('.header-meta, .turn-audit, [data-testid="agent-turn-audit"], .precise-drawer, .drawer-body, .quick-chips, .mode-hint, .flow-hint, [data-testid="start-analysis"], select[aria-label="数据模式"], [data-testid="ctx-mode"]').count()) !== 0) {
-    throw new Error('页头状态徽标、本轮审计、精确设置、快捷提示、数据模式、输入区开始按钮/提示应已移除')
+  await page.waitForSelector('.composer-card', { timeout: 15000 })
+  if ((await page.locator('.header-meta, .turn-audit, [data-testid="agent-turn-audit"], .precise-drawer, .drawer-body, .quick-chips, .mode-hint, .flow-hint, [data-testid="start-analysis"], select[aria-label="数据模式"], [data-testid="ctx-mode"], .context-bar, .ctx-chip').count()) !== 0) {
+    throw new Error('页头状态徽标、本轮审计、精确设置、快捷提示、数据模式、输入区开始按钮/提示、上下文状态条应已移除')
   }
-  const initialChips = await text(page.locator('.context-bar'))
-  if (!initialChips.includes('区域：未选择') || initialChips.includes('REAL') || initialChips.includes('MOCK')) throw new Error(`初始上下文不正确：${initialChips}`)
-  log('workspace loaded (high-DPI AMap ready); removed UI absent; context:', initialChips)
+  log('workspace loaded (high-DPI AMap ready); removed UI includes context status bar; absent')
   await shot('01-workspace-initial.png')
 
   // 1) 对话主入口：一句话同时表达区域 + 需求，先解析定位，不直接创建任务
@@ -96,21 +94,20 @@ try {
   await page.waitForFunction(() => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 20000 })
   await page.waitForTimeout(700)
   if (!page.url().endsWith('/workspace')) throw new Error('解析后不应离开 /workspace，未确认前不得创建任务')
-  const afterParse = await text(page.locator('.context-bar'))
-  for (const needle of ['深圳市南山区', '半径 800m', '新增 3 家']) {
-    if (!afterParse.includes(needle)) throw new Error(`解析后上下文缺少 ${needle}：${afterParse}`)
+  const afterParse = await page.locator('.chat-list').innerText()
+  for (const needle of ['深圳市南山区', '服务半径 800 米', '推荐新增药店 3 家']) {
+    if (!afterParse.includes(needle)) throw new Error(`解析后对话回执缺少 ${needle}：${afterParse.slice(-500)}`)
   }
   const cardText = await text(confirmCard)
   if (!cardText.includes('待确认') || !cardText.includes('开始分析')) {
     throw new Error(`确认卡内容不完整：${cardText}`)
   }
-  log(`admin prompt parsed in ${Date.now() - t0}ms; context:`, afterParse)
+  log(`admin prompt parsed in ${Date.now() - t0}ms; reply verified (context bar removed)`)
   log('agent reply tail:', (await page.locator('.chat-list').innerText()).slice(-220).replace(/\n/g, ' | '))
   await shot('02-conversation-region-confirmed.png')
 
   // 1b) 圈中/解析区域后，右键地图可取消选中（确认卡与地图区域图层消失）
   await page.locator('.amap-root').click({ button: 'right', position: { x: 650, y: 420 } })
-  await page.waitForFunction(() => document.querySelector('[data-testid="ctx-region"]')?.textContent?.includes('区域：未选择'), null, { timeout: 8000 })
   await confirmCard.waitFor({ state: 'detached', timeout: 8000 })
   await page.waitForFunction(() => !(document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 8000 })
   log('right-click on map cleared the selected region and confirm card')
@@ -123,13 +120,17 @@ try {
   await page.waitForTimeout(500)
 
   // 2) 仅用自然语言继续修改服务半径（精确设置表单/抽屉已移除）
+  const beforeRadiusEdit = await page.locator('.chat-list article.message:not(.typing-row)').count()
   await composer.fill('把服务半径改成 1000 米')
   await sendBtn.click()
-  await page.waitForFunction(() => document.querySelector('.context-bar')?.textContent?.includes('半径 1000m'), null, { timeout: 60000 })
-  await page.waitForTimeout(500)
-  const afterEdit = await text(page.locator('.context-bar'))
-  if (!afterEdit.includes('半径 1000m') || !afterEdit.includes('新增 3 家')) throw new Error(`对话修改半径后上下文错误：${afterEdit}`)
-  log('dialogue follow-up changed radius to 1000m (LLM_PARSED); region+count preserved:', afterEdit)
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('.chat-list article.message:not(.typing-row)').length >= n + 2 && !document.querySelector('.typing-row'),
+    beforeRadiusEdit,
+    { timeout: 60000 },
+  )
+  const afterEdit = await page.locator('.chat-list').innerText()
+  if (!afterEdit.includes('服务半径 1000 米') || !afterEdit.includes('推荐新增药店 3 家')) throw new Error(`对话修改半径后回执错误：${afterEdit.slice(-500)}`)
+  log('dialogue follow-up changed radius to 1000m (LLM_PARSED); region+count preserved (verified in reply)')
   await shot('03-dialogue-radius-updated.png')
 
   // 3) 前端不再提供数据模式选择；本 E2E 已通过请求拦截强制下游 MOCK（区域/意图解析仍为真实 DeepSeek + 高德）
@@ -194,16 +195,20 @@ try {
   await page.locator('a.brand').click()
   await page.waitForURL(/\/workspace/, { timeout: 10000 })
   await confirmCard.waitFor({ state: 'visible', timeout: 10000 })
+  const beforeOnlyCoverage = await page.locator('.chat-list article.message:not(.typing-row)').count()
   await composer.fill('改成只分析现状')
   await sendBtn.click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="ctx-count"]')?.textContent?.includes('仅分析现状'), null, { timeout: 60000 })
-  await page.waitForTimeout(700)
-  const afterFollowUp = await text(page.locator('.context-bar'))
-  if (!afterFollowUp.includes('半径 1000m') || !afterFollowUp.includes('深圳市南山区')) {
-    throw new Error(`仅现状追问不应丢失已确认区域/显式半径：${afterFollowUp}`)
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('.chat-list article.message:not(.typing-row)').length >= n + 2 && !document.querySelector('.typing-row'),
+    beforeOnlyCoverage,
+    { timeout: 60000 },
+  )
+  const afterFollowUp = await page.locator('.chat-list').innerText()
+  if (!afterFollowUp.includes('服务半径 1000 米') || !afterFollowUp.includes('深圳市南山区')) {
+    throw new Error(`仅现状追问不应丢失已确认区域/半径：${afterFollowUp.slice(-500)}`)
   }
   if (!page.url().endsWith('/workspace')) throw new Error('仅改参数的追问不应自动创建任务')
-  log('follow-up “改成只分析现状” parsed; context:', afterFollowUp)
+  log('follow-up “改成只分析现状” parsed; reply verified (context bar removed)')
   await shot('08-followup-coverage-only.png')
 
   const result0 = await api(`/tasks/${firstTaskId}/candidates`)

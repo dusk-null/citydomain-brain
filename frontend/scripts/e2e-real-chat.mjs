@@ -36,17 +36,17 @@ try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 30000 })
   await page.waitForSelector('textarea[aria-label="用自然语言描述区域和分析需求"]', { timeout: 15000 })
-  if ((await page.locator('select[aria-label="数据模式"], .quick-chips, .mode-hint, .flow-hint, [data-testid="start-analysis"]').count()) !== 0) {
-    throw new Error('数据模式选择器、快捷提示、提示文案和输入区开始按钮应已移除')
+  if ((await page.locator('select[aria-label="数据模式"], .quick-chips, .mode-hint, .flow-hint, [data-testid="start-analysis"], .context-bar, .ctx-chip').count()) !== 0) {
+    throw new Error('数据模式选择器、快捷提示、提示文案、输入区开始按钮与上下文状态条应已移除')
   }
   await page.locator('textarea[aria-label="用自然语言描述区域和分析需求"]').fill(PROMPT)
   await page.locator('[data-testid="send-prompt"]').click()
   await page.waitForSelector('[data-testid="region-confirm-card"]', { timeout: 60000 })
   await page.waitForTimeout(700)
-  const chips = (await page.locator('.context-bar').innerText()).replace(/\n/g, ' | ')
-  log('confirmed draft context:', chips)
-  if (!chips.includes('深圳大学') || !chips.includes('半径 500m') || !chips.includes('新增 2 家')) {
-    throw new Error(`REAL 解析上下文异常：${chips}`)
+  const draftReply = await page.locator('.chat-list').innerText()
+  log('confirmed draft reply:', draftReply.slice(-300).replace(/\n/g, ' | '))
+  if (!draftReply.includes('深圳大学') || !draftReply.includes('服务半径 500 米') || !draftReply.includes('推荐新增药店 2 家')) {
+    throw new Error(`REAL 解析回复异常：${draftReply.slice(-500)}`)
   }
   if (!page.url().endsWith('/workspace')) throw new Error('解析未确认前不应创建任务')
   await page.screenshot({ path: path.join(OUT, '17-real-confirm.png'), animations: 'disabled' })
