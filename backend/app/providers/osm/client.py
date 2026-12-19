@@ -102,6 +102,8 @@ class OsmProvider:
         self.online_api_url = str(getattr(settings, "osm_online_api_url", "https://api.openstreetmap.org/api/0.6/map"))
         self.online_timeout = float(getattr(settings, "osm_online_timeout_seconds", 30.0))
         self.online_max_attempts = max(1, int(getattr(settings, "osm_online_max_attempts", 3)))
+        self.online_failure_cooldown = max(0.0, float(getattr(settings, "osm_online_failure_cooldown_seconds", 300.0)))
+        self._online_cooldown_until = 0.0
         self.online_max_bbox_area = float(getattr(settings, "osm_online_max_bbox_area_degrees", 0.2))
         self._online_cache: dict[tuple[float, float, float, float], dict[str, UnifiedDataset]] = {}
         self._lock = threading.Lock()
@@ -179,6 +181,8 @@ class OsmProvider:
                 logger.warning("OSM 在线 API 兜底未返回道路 bbox=%s", bbox)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("OSM 在线 API 兜底失败 bbox=%s：%s: %s", bbox, type(exc).__name__, exc)
+                if self.online_failure_cooldown > 0:
+                    self._online_cooldown_until = time.monotonic() + self.online_failure_cooldown
                 warning = f"OSM 本地 PBF 无该区域道路，在线 OSM API 兜底失败：{type(exc).__name__}"
                 result["roads"] = result["roads"].model_copy(update={"warnings": [*result["roads"].warnings, warning]})
         if local_error is not None and result["roads"].feature_count == 0:
@@ -216,6 +220,14 @@ class OsmProvider:
             cached = self._online_cache.get(cache_key)
         if cached is not None:
             return cached
+        remaining = self._online_cooldown_until - time.monotonic()
+        if remaining > 0:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"在线 OSM API 最近请求失败，处于冷却期（约 {int(math.ceil(remaining))} 秒后重试）",
+                {"provider": "OSM_API", "cooldownSeconds": round(remaining, 1)},
+                status_code=503,
+            )
         response = None
         last_error: Exception | None = None
         for attempt in range(1, self.online_max_attempts + 1):

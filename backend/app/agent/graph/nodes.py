@@ -1445,6 +1445,11 @@ class WorkflowNodes:
         ]
         if effective_mode == "MOCK":
             extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
+        if "roads" not in ws.datasets:
+            extras.append(
+                "道路数据缺失（OSM 本地 PBF 不覆盖该区域且在线 API 不可用/超时）："
+                "本次未计算道路密度、路网连通性与道路可达性评分；覆盖与候选评分仅基于真实药店 POI、需求代理与欧氏距离，未使用 MOCK 数据替代。"
+            )
         if coverage_only:
             extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
         elif solution is not None and not solution.has_solution:

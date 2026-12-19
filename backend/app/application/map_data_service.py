@@ -213,21 +213,24 @@ class MapDataService:
         env_bundle = self.osm.fetch_bundle(bbox)  # type: ignore[arg-type]
         timings["osmBundleMs"] = round((time.perf_counter() - t0) * 1000, 2)
         roads = env_bundle["roads"]
-        if roads.feature_count == 0:
-            raise AppError(
-                "DATA_INSUFFICIENT",
-                "OSM 在分析区域内未返回道路数据，无法进行环境感知；未使用模拟数据替代",
-                {"provider": "OSM"},
-                status_code=422,
+        roads_missing = roads.feature_count == 0
+        if roads_missing:
+            # 道路是环境感知/道路可达性辅助维度，不是欧氏覆盖与候选生成的必需数据。
+            # 本地 PBF 不覆盖且公共 OSM API 不可用时，保留 REAL 真实 POI 主流程并显式披露退化；
+            # 绝不静默切 MOCK、不伪造道路数据。
+            warnings.append(
+                "OSM 在分析区域内未返回道路数据（本地 OSM PBF 不覆盖该区域，且在线 OSM API 不可用/超时）；"
+                "本次跳过道路密度、路网连通性诊断与道路可达性评分维度，覆盖与候选评分仅使用药店 POI、需求代理与欧氏距离；未使用模拟数据替代"
             )
-        datasets["roads"] = roads
+        else:
+            datasets["roads"] = roads
         datasets["waterways"] = env_bundle["waterways"]
         datasets["bridges"] = env_bundle["bridges"]
 
         # 4) 路网连通性诊断（条件能力；失败仅披露，不阻断欧氏覆盖主流程）
         network_stats: dict[str, Any] | None = None
         network_reason: str | None = None
-        if self.settings.network_diagnostics_enabled:
+        if self.settings.network_diagnostics_enabled and not roads_missing:
             t0 = time.perf_counter()
             try:
                 network_stats = self.osm.fetch_walking_network_stats(bbox)  # type: ignore[arg-type]
@@ -237,6 +240,8 @@ class MapDataService:
             timings["networkDiagnosticsMs"] = round((time.perf_counter() - t0) * 1000, 2)
             if network_stats is not None and not network_stats.get("available"):
                 network_reason = "; ".join(network_stats.get("warnings", [])) or "数据不足"
+        elif roads_missing:
+            network_reason = "道路数据缺失，未执行路网连通性诊断"
         else:
             network_reason = "网络连通性诊断已通过配置关闭（NETWORK_DIAGNOSTICS_ENABLED=false）"
 

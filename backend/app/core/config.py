@@ -70,8 +70,9 @@ class Settings(BaseSettings):
     # 本地 PBF 不覆盖分析区域（如广东省外）时，使用真实 OSM API 0.6 map 在线兜底（不使用 MOCK/假数据）
     osm_online_fallback_enabled: bool = True
     osm_online_api_url: str = "https://api.openstreetmap.org/api/0.6/map"
-    osm_online_timeout_seconds: float = 30.0
-    osm_online_max_attempts: int = 3
+    osm_online_timeout_seconds: float = 12.0
+    osm_online_max_attempts: int = 2
+    osm_online_failure_cooldown_seconds: float = 300.0
     # OSM API map 单次 bbox 面积上限（平方度）；2km 半径缓冲区约 0.0016，远小于该值
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True
