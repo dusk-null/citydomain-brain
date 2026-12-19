@@ -1,6 +1,6 @@
 /**
  * 对话主入口 E2E（高德 JS API 2.0 + DeepSeek 规则/LLM + MOCK 分析数据）。
- * 覆盖：自然语言解析行政区 → 地图定位/区域确认卡 → 精确设置修改（USER_EXPLICIT）→ 确认后建任务
+ * 覆盖：自然语言解析行政区 → 地图定位/区域确认卡 → 对话继续修改半径（LLM_PARSED）→ 确认后建任务
  *       → LLM_PARSED 来源保留 → 候选/What-if/数据质量/道路懒加载 → 返回工作台 → “改成只分析现状”
  *       → newFacilityCount=0 仅现状覆盖（不生成候选点/不跑 MCLP）→ 刷新后按任务恢复。
  * 运行：node scripts/e2e-mock.mjs（前后端已启动，frontend/.env 已配置 AMap JS Key）。
@@ -65,10 +65,12 @@ try {
   await page.goto(`${BASE}/workspace`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => document.querySelector('.amap-root')?.getAttribute('data-ready') === 'true', null, { timeout: 30000 })
   await page.waitForSelector('.context-bar', { timeout: 15000 })
-  if ((await page.locator('.drawer-body').count()) !== 0) throw new Error('精确设置抽屉应默认收起')
+  if ((await page.locator('.header-meta, .turn-audit, [data-testid="agent-turn-audit"], .precise-drawer, .drawer-body').count()) !== 0) {
+    throw new Error('页头状态徽标、本轮审计与精确设置应已移除')
+  }
   const initialChips = await text(page.locator('.context-bar'))
   if (!initialChips.includes('区域：未选择') || !initialChips.includes('REAL')) throw new Error(`初始上下文不正确：${initialChips}`)
-  log('workspace loaded (high-DPI AMap ready); precise drawer collapsed; context:', initialChips)
+  log('workspace loaded (high-DPI AMap ready); removed UI absent; context:', initialChips)
   await shot('01-workspace-initial.png')
 
   // 1) 对话主入口：一句话同时表达区域 + 需求，先解析定位，不直接创建任务
@@ -85,29 +87,36 @@ try {
     if (!afterParse.includes(needle)) throw new Error(`解析后上下文缺少 ${needle}：${afterParse}`)
   }
   const cardText = await text(confirmCard)
-  if (!cardText.includes('待确认') || !cardText.includes('开始分析') || !cardText.includes('修改参数') || !cardText.includes('重新选区域')) {
+  if (!cardText.includes('待确认') || !cardText.includes('开始分析')) {
     throw new Error(`确认卡内容不完整：${cardText}`)
   }
   log(`admin prompt parsed in ${Date.now() - t0}ms; context:`, afterParse)
   log('agent reply tail:', (await page.locator('.chat-list').innerText()).slice(-220).replace(/\n/g, ' | '))
   await shot('02-conversation-region-confirmed.png')
 
-  // 2) 上下文 chip → 精确设置抽屉（默认收起 → 打开并定位到对应字段）
-  if ((await page.locator('.drawer-body').count()) !== 0) throw new Error('打开前精确设置应保持收起')
-  await page.locator('[data-testid="ctx-radius"]').click()
-  await page.waitForSelector('.drawer-body', { timeout: 5000 })
-  await page.waitForTimeout(250)
-  const focusedRadius = await page.locator('[data-testid="precise-radius"]').evaluate((el) => document.activeElement === el)
-  if (!focusedRadius) throw new Error('点击半径 chip 后未聚焦精确设置的服务半径输入框')
-  await page.locator('[data-testid="precise-radius"]').fill('1000')
-  await page.locator('[data-testid="precise-radius"]').press('Enter')
-  await page.waitForFunction(() => document.querySelector('.context-bar')?.textContent?.includes('半径 1000m'), null, { timeout: 5000 })
+  // 1b) 圈中/解析区域后，右键地图可取消选中（确认卡与地图区域图层消失）
+  await page.locator('.amap-root').click({ button: 'right', position: { x: 650, y: 420 } })
+  await page.waitForFunction(() => document.querySelector('[data-testid="ctx-region"]')?.textContent?.includes('区域：未选择'), null, { timeout: 8000 })
+  await confirmCard.waitFor({ state: 'detached', timeout: 8000 })
+  await page.waitForFunction(() => !(document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 8000 })
+  log('right-click on map cleared the selected region and confirm card')
+
+  // 重新解析区域，继续后续对话修改/建任务验证
+  await composer.fill(adminPrompt)
+  await sendBtn.click()
+  await confirmCard.waitFor({ state: 'visible', timeout: 60000 })
+  await page.waitForFunction(() => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 20000 })
+  await page.waitForTimeout(500)
+
+  // 2) 仅用自然语言继续修改服务半径（精确设置表单/抽屉已移除）
+  await composer.fill('把服务半径改成 1000 米')
+  await sendBtn.click()
+  await page.waitForFunction(() => document.querySelector('.context-bar')?.textContent?.includes('半径 1000m'), null, { timeout: 60000 })
+  await page.waitForTimeout(500)
   const afterEdit = await text(page.locator('.context-bar'))
-  if (!afterEdit.includes('半径 1000m') || !afterEdit.includes('新增 3 家')) throw new Error(`精确设置回显错误：${afterEdit}`)
-  log('context chip opened precise drawer, radius edited to 1000m (USER_EXPLICIT); region+count preserved:', afterEdit)
-  await shot('03-precise-settings-drawer.png')
-  await page.locator('[data-testid="precise-toggle"]').click()
-  if ((await page.locator('.drawer-body').count()) !== 0) throw new Error('点击收起后精确设置应关闭')
+  if (!afterEdit.includes('半径 1000m') || !afterEdit.includes('新增 3 家')) throw new Error(`对话修改半径后上下文错误：${afterEdit}`)
+  log('dialogue follow-up changed radius to 1000m (LLM_PARSED); region+count preserved:', afterEdit)
+  await shot('03-dialogue-radius-updated.png')
 
   // 3) 选择 MOCK 数据模式（下游数据为模拟，但区域/意图解析仍为真实 DeepSeek + 高德）
   await page.locator('select[aria-label="数据模式"]').selectOption('MOCK')
@@ -121,12 +130,12 @@ try {
   await page.waitForSelector('.metric-card', { timeout: 15000 })
   await waitMarkers()
   await page.waitForTimeout(900)
-  // 来源保留：服务半径来自精确设置 → USER_EXPLICIT；未手改的新增数量来自对话 → LLM_PARSED
+  // 来源保留：服务半径与新增数量都来自对话解析 → LLM_PARSED
   const firstResult = await api(`/tasks/${firstTaskId}/result`)
   const countParam = firstResult.parameters.newFacilityCount
   const radiusParam = firstResult.parameters.serviceThresholdMeters
   if (countParam.source !== 'LLM_PARSED' || countParam.effectiveValue !== 3) throw new Error(`newFacilityCount 来源/值错误：${JSON.stringify(countParam)}`)
-  if (radiusParam.source !== 'USER_EXPLICIT' || radiusParam.effectiveValue !== 1000) throw new Error(`serviceThresholdMeters 来源/值错误：${JSON.stringify(radiusParam)}`)
+  if (radiusParam.source !== 'LLM_PARSED' || radiusParam.effectiveValue !== 1000) throw new Error(`serviceThresholdMeters 来源/值错误：${JSON.stringify(radiusParam)}`)
   if (firstResult.dataMode.effectiveDataMode !== 'MOCK') throw new Error('下游应生效 MOCK 数据模式')
   const domCounts = await page.evaluate(() => ({
     facilities: document.querySelectorAll('.cdb-amap-facility').length,
@@ -137,7 +146,7 @@ try {
   }))
   log('result rendered:', JSON.stringify(domCounts))
   if (domCounts.picked < 1 || domCounts.facilities < 1 || !domCounts.layers?.includes('candidates')) throw new Error('AMap 结果图层/标记渲染不完整')
-  log('parameter sources preserved: count=LLM_PARSED(3), radius=USER_EXPLICIT(1000)')
+  log('parameter sources preserved: count=LLM_PARSED(3), radius=LLM_PARSED(1000)')
   await shot('04-result-summary.png')
 
   // 4) 候选点 + 详情
@@ -198,8 +207,8 @@ try {
   const secondResult = await api(`/tasks/${secondTaskId}/result`)
   const count0 = secondResult.parameters.newFacilityCount
   if (count0.effectiveValue !== 0 || count0.source !== 'LLM_PARSED') throw new Error(`仅现状 newFacilityCount 错误：${JSON.stringify(count0)}`)
-  if (secondResult.parameters.serviceThresholdMeters.source !== 'USER_EXPLICIT' || secondResult.parameters.serviceThresholdMeters.effectiveValue !== 1000) {
-    throw new Error('仅现状追问后显式半径来源/值丢失')
+  if (secondResult.parameters.serviceThresholdMeters.source !== 'LLM_PARSED' || secondResult.parameters.serviceThresholdMeters.effectiveValue !== 1000) {
+    throw new Error('仅现状追问后对话解析半径来源/值丢失')
   }
   if (secondResult.optimization.status !== 'SKIPPED_COVERAGE_ONLY' || secondResult.optimization.selectionMethod !== 'NONE_COVERAGE_ONLY') {
     throw new Error(`仅现状优化状态错误：${JSON.stringify(secondResult.optimization)}`)

@@ -1,25 +1,5 @@
 import { apiPost } from './http'
-import type { CoordinateSystem, GeocodeResult, GeoJSONGeometry, RegionRecord, RegionType } from './types'
-
-export function geocode(address: string, city?: string): Promise<GeocodeResult> {
-  return apiPost<GeocodeResult>('/regions/geocode', { address, city: city || undefined })
-}
-
-export function createAdministrative(payload: {
-  name: string
-  city?: string
-  level: 'DISTRICT' | 'CITY' | 'PROVINCE'
-}): Promise<RegionRecord> {
-  return apiPost<RegionRecord>('/regions/administrative', payload)
-}
-
-export function createAddressBuffer(payload: {
-  address: string
-  city?: string
-  radiusMeters: number
-}): Promise<RegionRecord> {
-  return apiPost<RegionRecord>('/regions/address-buffer', payload)
-}
+import type { CoordinateSystem, GeoJSONGeometry, RegionRecord, RegionType } from './types'
 
 export function createDrawing(geometry: GeoJSONGeometry, coordinateSystem: CoordinateSystem): Promise<RegionRecord> {
   return apiPost<RegionRecord>('/regions/drawing', { geometry, coordinateSystem })

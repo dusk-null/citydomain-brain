@@ -47,7 +47,7 @@
 | 检查 | 结果 |
 |---|---|
 | 后端 Ruff | `All checks passed!` |
-| 后端全量 pytest | **308 passed, 1 skipped, 2088 warnings**（含阶段 30 LLM 熔断/退避/fallback 3 项 + 阶段 29 API安全/限流/指标 3 项 + 阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
+| 后端全量 pytest | **309 passed, 1 skipped, 2088 warnings**（含阶段 30 LLM 熔断/退避/fallback 3 项 + 阶段 29 API安全/限流/指标 3 项 + 阶段 28 语义 verifier/注入防护 4 项 + 阶段 27 checkpoint 恢复 1 项 + 长期记忆 2 项 + 阶段 26 任务租约/心跳测试 3 项 + 阶段 24–25 `test_agent_tool_loop_actions.py` 3 项 + 反思 verifier 1 项 + 阶段 19–23 `test_persistence.py` 3 项、`test_agent_tool_loop.py` 3 项、`test_network_accessibility.py` 4 项 + 后续修复 `test_agent_chat_small_talk.py` 3 项 + 阶段 17 `test_agent_auto_count.py` 5 项 + `test_osm_amap_real_fallbacks.py` 3 项 + 阶段 18 `test_agent_chat_conversation_gate.py` 10 项；1 skipped 为默认不跑的本地 PBF 集成测试） |
 | 前端 typecheck / lint | 通过 / 0 warnings |
 | 前端 `npm test` | 10 passed（SSE 解析 5 + GCJ/WGS 5） |
 | 前端 `npm run build` | 通过；770 modules；dist JS 1,453.59 kB / gzip 494.95 kB；CSS 66.69 kB / gzip 12.28 kB |
@@ -59,6 +59,8 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
+> UI 精简（用户验收，见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)）：删除前端本轮审计行、等待态只转圈、页头示范场景/MVP内存/后端在线徽标；删除精准设置抽屉/RegionSelector/设置状态与修改/重选按钮；后端删除 `/regions/geocode|administrative|address-buffer`（保留 `/regions/drawing` 与对话 Region Skill）；地图保留浏览/矩形/多边形并支持右键取消选中。后端 **309 passed,1 skipped,2088 warnings**；前端 build JS 1,439.65 kB / gzip 490.76 kB；`e2e-mock.mjs` ALL GOOD（含右键取消选中、对话改半径 LLM_PARSED、任务 task_1051a51c133749f7 / 仅现状 task_7d5f5ed5e5104d6f）。
+>
 > Agent 升级收尾（阶段 31，见 [agent-step31-prometheus-final-regression.md](agent-step31-prometheus-final-regression.md)）：`GET /metrics/prometheus` Prometheus text exposition（`/metrics` 及子路径在启用 auth 时 admin 角色；LLM failure/success/fallback/circuit_open 指标）；更新安全/指标测试断言；后端 **308 passed,1 skipped,2088 warnings**；真实 LLM 金标 **11/11 PASS，30.94s**；最新服务 E2E：`e2e-hello`/`e2e-mock` ALL GOOD；`e2e-henan-auto` 此次公共 OSM API 3 次 ConnectTimeout 显式 FAILED（task_387ef7dc136c4a15，未回退 MOCK；外部网络问题，此前成功 REAL 记录 task_a1f8a8da33264959 仍在 SQLite）。三步路线收尾；后续仅剩 OAuth/多租户、分布式限流/队列、CI/容器部署、跨厂商 verifier 等生产化增强。
 >
 > Agent 升级第 3 步续（阶段 30，见 [agent-step30-llm-resilience.md](agent-step30-llm-resilience.md)）：`LLMGuard` 每组件/每模型熔断（closed/open/half-open；阈值3/冷却30s）；`run_with_llm_fallback` 同 provider 可选 `DEEPSEEK_FALLBACK_MODEL`、每模型2次重试+指数退避；接入 ConversationalGate 与 AgentToolLoop，audit fallbackUsed/actual model；`/metrics` 增 `llmCircuit.chatGate/agentLoop` snapshot；新增3项韧性测试；后端 **308 passed,1 skipped,2088 warnings**；真实 LLM 金标 **11/11 PASS，32.11s**。未接入 RequestParser/Explanation/Verifier；未跨厂商路由/告警/CI/部署。

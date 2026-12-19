@@ -61,7 +61,7 @@ const startTitle = computed(() => {
       </div>
     </dl>
     <p v-if="startedHere" class="rc-note ok">
-      已提交分析任务 <span class="mono">{{ agent.draft?.startedTaskId }}</span>。如需调整，改参数或继续对话后再开始。
+      已提交分析任务 <span class="mono">{{ agent.draft?.startedTaskId }}</span>。如需调整，继续对话后再开始。
     </p>
     <p v-else-if="agent.needsClarification" class="rc-note warn">区域与地图已就绪；还需补充下方澄清卡里的参数才能开始分析。</p>
     <p v-else class="rc-note">已在地图上定位该区域。确认无误后点击「开始分析」；未确认前不会创建长耗时任务。</p>
@@ -70,8 +70,6 @@ const startTitle = computed(() => {
         <span v-if="agent.starting" class="spinner spinner-light"></span>
         {{ agent.starting ? '创建中…' : startedHere ? '已提交分析' : '开始分析' }}
       </button>
-      <button class="btn btn-ghost btn-sm" type="button" data-testid="edit-params" @click="agent.openSettings('count')">修改参数</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-testid="reselect-region" @click="agent.openSettings('region')">重新选区域</button>
     </div>
   </article>
 </template>

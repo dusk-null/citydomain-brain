@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { apiErrorMessage } from '@/api/http'
-import { createAddressBuffer, createAdministrative, createDrawing } from '@/api/regions'
+import { createDrawing } from '@/api/regions'
 import type { CoordinateSystem, GeoJSONGeometry, RegionRecord } from '@/api/types'
 
 import { useChatStore } from './chat'
@@ -32,14 +32,6 @@ export const useRegionStore = defineStore('region', () => {
     }
   }
 
-  function resolveAdministrative(payload: { name: string; city?: string; level: 'DISTRICT' | 'CITY' | 'PROVINCE' }) {
-    return run(() => createAdministrative(payload))
-  }
-
-  function resolveAddressBuffer(payload: { address: string; city?: string; radiusMeters: number }) {
-    return run(() => createAddressBuffer(payload))
-  }
-
   function resolveDrawing(geometry: GeoJSONGeometry, coordinateSystem: CoordinateSystem) {
     return run(() => createDrawing(geometry, coordinateSystem))
   }
@@ -54,5 +46,5 @@ export const useRegionStore = defineStore('region', () => {
     error.value = null
   }
 
-  return { current, loading, error, hasRegion, resolveAdministrative, resolveAddressBuffer, resolveDrawing, setCurrent, clear }
+  return { current, loading, error, hasRegion, resolveDrawing, setCurrent, clear }
 })

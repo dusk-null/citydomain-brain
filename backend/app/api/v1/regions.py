@@ -1,4 +1,4 @@
-"""区域接口：地理编码、行政区、地址缓冲、用户绘制。路由只做 HTTP 适配。"""
+"""区域接口：仅保留地图用户绘制（精确设置表单及对应后端路由已移除；地点解析走 Agent 对话）。"""
 
 from __future__ import annotations
 
@@ -6,27 +6,9 @@ from fastapi import APIRouter, Request
 
 from app.api.deps import container_of
 from app.core.responses import ok
-from app.schemas.region import AddressBufferRequest, AdministrativeRequest, DrawingRequest, GeocodeRequest
+from app.schemas.region import DrawingRequest
 
 router = APIRouter(prefix="/regions", tags=["regions"])
-
-
-@router.post("/geocode")
-def geocode(req: GeocodeRequest, request: Request) -> dict:
-    data = container_of(request).region_service.geocode(req.address, req.city)
-    return ok(request, data)
-
-
-@router.post("/administrative")
-def create_administrative(req: AdministrativeRequest, request: Request) -> dict:
-    region = container_of(request).region_service.create_administrative(req.name, req.city, req.level)
-    return ok(request, region.api_dump())
-
-
-@router.post("/address-buffer")
-def create_address_buffer(req: AddressBufferRequest, request: Request) -> dict:
-    region = container_of(request).region_service.create_address_buffer(req.address, req.city, req.radius_meters)
-    return ok(request, region.api_dump())
 
 
 @router.post("/drawing")

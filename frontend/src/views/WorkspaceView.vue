@@ -6,7 +6,6 @@ import ResultPanel from '@/components/analysis/ResultPanel.vue'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
 import ContextStatusBar from '@/components/chat/ContextStatusBar.vue'
-import PreciseSettingsDrawer from '@/components/chat/PreciseSettingsDrawer.vue'
 import TaskProgress from '@/components/chat/TaskProgress.vue'
 import MapCanvas from '@/components/map/MapCanvas.vue'
 import { useAgentStore } from '@/stores/agent'
@@ -107,7 +106,7 @@ watch(
   },
 )
 
-// 精确设置 / 地图绘制产生的手动区域：同步进 Agent 草稿并回执（由 /agent/parse 统一解析+地图定位）
+// 地图绘制产生的区域：同步进 Agent 草稿并回执（由 /agent/parse 统一解析+地图定位）
 watch(
   () => regionStore.current?.regionId,
   (id) => {
@@ -138,13 +137,12 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="workspace-grid">
-      <!-- 左栏：Agent 对话主入口（历史消息 / 确认卡 / 澄清卡 / 输入框 / 快捷提示词）+ 可折叠精确设置抽屉 -->
+      <!-- 左栏：Agent 对话主入口（历史消息 / 确认卡 / 澄清卡 / 输入框 / 快捷提示词） -->
       <aside class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="Agent 对话与参数">
         <ContextStatusBar />
         <ChatPanel />
         <TaskProgress />
         <ChatComposer />
-        <PreciseSettingsDrawer @focus-map="mobileTab = 'map'" />
       </aside>
 
       <!-- 中栏：地图画布 -->

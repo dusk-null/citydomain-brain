@@ -35,22 +35,14 @@ watch(
       <div v-else class="system-pill" :class="`system-${message.kind}`">{{ message.content }}</div>
     </article>
 
-    <article v-if="agent.parsing || agent.starting" class="message role-assistant typing-row">
+    <article v-if="agent.parsing || agent.starting" class="message role-assistant typing-row" aria-label="等待 AI 回复">
       <div class="avatar avatar-ai" aria-hidden="true">智</div>
-      <div class="bubble typing-bubble"><span class="spinner"></span> {{ agent.streamStage }}<template v-if="!agent.starting">（未确认前不会创建任务）</template></div>
+      <div class="bubble typing-bubble"><span class="spinner"></span></div>
     </article>
 
     <RegionConfirmCard v-if="agent.draft?.regionResolved" />
     <AgentClarificationCard v-if="agent.clarifications.length" />
     <AgentTaskCard v-if="agent.latestTask" />
-    <div v-if="agent.lastTurnAudit" class="turn-audit" data-testid="agent-turn-audit">
-      <span class="ta-dot" aria-hidden="true"></span>
-      <span>本轮审计 · {{ agent.lastTurnAudit.parseSource || '—' }}</span>
-      <span v-if="agent.lastTurnAudit.llm?.model">· {{ agent.lastTurnAudit.llm.model }}</span>
-      <span>· {{ Math.round(Number(agent.lastTurnAudit.budget?.elapsedMs ?? 0)) }} ms</span>
-      <span>· {{ Number(agent.lastTurnAudit.budget?.tokenUsage?.total_tokens ?? 0) }} tokens</span>
-      <span>· 上限 {{ agent.lastTurnAudit.budget?.maxElapsedSeconds ?? '—' }} s / {{ agent.lastTurnAudit.budget?.maxTokensPerTurn ?? '—' }} tokens</span>
-    </div>
   </section>
 </template>
 

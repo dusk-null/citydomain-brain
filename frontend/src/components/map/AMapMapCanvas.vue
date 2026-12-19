@@ -11,6 +11,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { LayerPayload } from '@/api/types'
+import { useAgentStore } from '@/stores/agent'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
@@ -25,6 +26,7 @@ const emit = defineEmits<{ (e: 'fallback', reason: string): void }>()
 const mapStore = useMapStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
+const agentStore = useAgentStore()
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -534,6 +536,19 @@ function pickMode(mode: 'browse' | 'rectangle' | 'polygon'): void {
   mapStore.setDrawMode(mode)
 }
 
+function onMapContextMenu(): void {
+  if (mapStore.drawMode !== 'browse') {
+    cancelDrawing()
+    return
+  }
+  if (agentStore.parsing || agentStore.starting) return
+  if (!regionStore.current && !agentStore.draft?.regionResolved) return
+  hideTooltip()
+  regionStore.clear()
+  mapStore.selectCandidate(null)
+  agentStore.clearRegionSelection()
+}
+
 function onWindowKeyDown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
@@ -730,13 +745,14 @@ onBeforeUnmount(() => {
     :class="[`draw-${mapStore.drawMode}`]"
     :data-ready="ready ? 'true' : 'false'"
     :data-rendered-layers="renderedLayerIds.join(',')"
+    @contextmenu.prevent="onMapContextMenu"
   >
     <div ref="containerRef" class="amap-container" aria-label="高德地图 JS API 2.0 底图（GCJ-02 显示）"></div>
 
     <!-- 左上工具栏 -->
     <div class="map-toolbar card">
       <div class="tool-group">
-        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'browse' }" type="button" title="浏览：高德底图拖拽平移 / 滚轮缩放 / 点击候选点" @click="pickMode('browse')">
+        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'browse' }" type="button" title="浏览：高德底图拖拽平移 / 滚轮缩放 / 点击候选点；右键取消已选区域" @click="pickMode('browse')">
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3v7l2.2-2 2 4.5 2-.9-2-4.4h3L6 3Z" stroke-linejoin="round" /></svg>
           浏览
         </button>
@@ -808,7 +824,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 9.5 12 5l8 3.5L28 5v17.5L20 27l-8-3.5L4 27V9.5ZM12 5v18.5M20 8.5V27" /></svg>
         </div>
         <strong>选择或绘制一个分析区域</strong>
-        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具绘制，或打开「精确设置」选择行政区 / 地址 + 半径。</p>
+        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具圈选区域；圈选后右键地图可取消选中。</p>
         <ul>
           <li>高德 JS API 2.0 底图使用 GCJ-02；业务图层从内部 WGS84 专用纠偏后叠加显示</li>
           <li>绘制区域以 GCJ-02 提交，由后端再次执行专用偏移转换，不做 to_crs 代替</li>

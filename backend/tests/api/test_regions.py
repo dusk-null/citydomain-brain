@@ -6,6 +6,7 @@ import math
 
 import pytest
 
+from app.core.exceptions import AppError
 from app.providers.amap.client import DistrictResult, GeocodeResult
 from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
 from tests.conftest import REGION_GEOMETRY_WGS84, draw_region
@@ -95,11 +96,10 @@ def test_drawing_self_intersection_records_repairs(client):
 
 
 def test_geocode_missing_key_is_explicit_provider_error(client):
-    r = client.post("/api/v1/regions/geocode", json={"address": "深圳大学", "city": "深圳市"})
-    assert r.status_code == 503
-    body = r.json()
-    assert body["success"] is False
-    assert body["code"] == "DATA_PROVIDER_ERROR"
+    container = client.app.state.container
+    with pytest.raises(AppError) as excinfo:
+        container.region_service.geocode("深圳大学", "深圳市")
+    assert excinfo.value.code == "DATA_PROVIDER_ERROR" and excinfo.value.status_code == 503
 
 
 def test_geocode_and_address_buffer_with_fake_provider(client):
@@ -119,16 +119,13 @@ def test_geocode_and_address_buffer_with_fake_provider(client):
         )
 
     container.amap.geocode = fake_geocode
-    g = client.post("/api/v1/regions/geocode", json={"address": "深圳大学", "city": "深圳市"})
-    assert g.status_code == 200
-    gd = g.json()["data"]
+    service = container.region_service
+    gd = service.geocode("深圳大学", "深圳市")
     assert gd["coordinateSystem"] == "GCJ02"
     assert gd["provider"] == "AMAP"
     assert gd["longitude"] == pytest.approx(113.930478)
 
-    r = client.post("/api/v1/regions/address-buffer", json={"address": "深圳大学", "city": "深圳市", "radiusMeters": 1000})
-    assert r.status_code == 200, r.text
-    data = r.json()["data"]
+    data = service.create_address_buffer("深圳大学", "深圳市", 1000).api_dump()
     assert data["regionType"] == "ADDRESS_BUFFER"
     assert data["geometryType"] == "Polygon"
     assert data["sourceCoordinateSystem"] == "GCJ02"
@@ -163,9 +160,7 @@ def test_administrative_boundary_with_fake_provider(client):
         )
 
     container.amap.fetch_district = fake_fetch_district
-    r = client.post("/api/v1/regions/administrative", json={"name": "南山区", "city": "深圳市", "level": "DISTRICT"})
-    assert r.status_code == 200, r.text
-    data = r.json()["data"]
+    data = container.region_service.create_administrative("南山区", "深圳市", "DISTRICT").api_dump()
     assert data["regionType"] == "ADMINISTRATIVE"
     assert data["name"] == "南山区"
     assert data["adcode"] == "440305"
@@ -179,6 +174,15 @@ def test_administrative_boundary_with_fake_provider(client):
     ys = [pt[1] for pt in data["geometry"]["coordinates"][0]]
     assert min(xs) < 113.925 and max(ys) > 22.545
     assert data["areaSquareMeters"] > 5_000_000
+
+
+def test_removed_precise_settings_region_http_routes_are_gone(client):
+    for path, payload in (
+        ("/api/v1/regions/geocode", {"address": "深圳大学", "city": "深圳市"}),
+        ("/api/v1/regions/administrative", {"name": "南山区", "city": "深圳市", "level": "DISTRICT"}),
+        ("/api/v1/regions/address-buffer", {"address": "深圳大学", "city": "深圳市", "radiusMeters": 1000}),
+    ):
+        assert client.post(path, json=payload).status_code == 404
 
 
 def test_region_persisted_and_can_be_referenced_by_analysis(client):

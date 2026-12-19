@@ -34,8 +34,8 @@ const dataModeHint = computed(() => {
 const startTitle = computed(() => {
   if (taskStore.isActive) return '当前任务仍在执行，请等待完成或取消后再开始新的分析'
   if (agent.starting) return '正在创建任务…'
-  if (!agent.draft) return '先通过对话解析区域与参数，或打开「精确设置」选择区域'
-  if (!agent.draft.regionResolved) return '还需要解析区域：请补充区域，或打开「精确设置」选择/绘制区域'
+  if (!agent.draft) return '先通过对话解析区域与参数，或在地图上用矩形 / 多边形圈选区域'
+  if (!agent.draft.regionResolved) return '还需要解析区域：请在对话中补充地点，或在地图上圈选区域'
   if (!agent.canConfirm) {
     return agent.needsClarification ? '还需要在对话中补充缺失参数，完成后才能开始' : '参数尚未就绪，请先补充或修改'
   }

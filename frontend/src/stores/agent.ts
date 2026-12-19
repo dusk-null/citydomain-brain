@@ -19,8 +19,6 @@ import { useMapStore } from './map'
 import { useRegionStore } from './region'
 import { useTaskStore } from './task'
 
-export type SettingsFocus = 'region' | 'count' | 'radius' | 'mode'
-
 export interface AgentDraft {
   regionId: string | null
   regionResolved: RegionRecord | null
@@ -129,9 +127,6 @@ export const useAgentStore = defineStore('agent', () => {
   const starting = ref(false)
   const error = ref<string | null>(null)
   const actionError = ref<string | null>(null)
-  const settingsOpen = ref(false)
-  const settingsFocus = ref<SettingsFocus | null>(null)
-  const settingsRequest = ref(0)
   const draftVersion = ref(0)
   /** 最近一轮 /agent/chat 的 uiEvents（区域卡/澄清卡/确认卡/任务卡/错误卡的状态来源） */
   const lastUiEvents = ref<AgentUiEvent[]>([])
@@ -293,11 +288,21 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  /** 精确设置或地图绘制更新了 regionStore.current 后，把新区域同步进对话草稿 */
+  /** 地图绘制更新了 regionStore.current 后，把新区域同步进对话草稿 */
   async function syncCurrentRegion(region: RegionRecord): Promise<void> {
     if (parsing.value) return
     if (draft.value?.regionId === region.regionId && draft.value.regionResolved?.regionId === region.regionId) return
     await parsePrompt('使用当前选中的区域', { silentUser: true, keepLastPrompt: true, currentRegionId: region.regionId })
+  }
+
+  /** 地图右键取消选中：清空当前草稿的区域与本轮上下文（不改 sessionId / 历史消息） */
+  function clearRegionSelection(): void {
+    if (starting.value) return
+    if (!draft.value?.regionResolved && !draft.value?.regionId) return
+    draft.value = null
+    latestTask.value = null
+    actionError.value = null
+    draftVersion.value += 1
   }
 
   function setParameter(name: string, rawValue: unknown, options: { silent?: boolean } = {}): boolean {
@@ -451,25 +456,6 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  function openSettings(focus: SettingsFocus | null = null): void {
-    settingsOpen.value = true
-    settingsFocus.value = focus
-    settingsRequest.value += 1
-    actionError.value = null
-  }
-
-  function toggleSettings(): void {
-    settingsOpen.value = !settingsOpen.value
-    if (settingsOpen.value) {
-      settingsFocus.value = null
-      settingsRequest.value += 1
-    }
-  }
-
-  function closeSettings(): void {
-    settingsOpen.value = false
-  }
-
   function clearActionError(): void {
     actionError.value = null
   }
@@ -482,9 +468,6 @@ export const useAgentStore = defineStore('agent', () => {
     starting,
     error,
     actionError,
-    settingsOpen,
-    settingsFocus,
-    settingsRequest,
     draftVersion,
     lastUiEvents,
     latestTask,
@@ -498,12 +481,10 @@ export const useAgentStore = defineStore('agent', () => {
     canConfirm,
     parsePrompt,
     syncCurrentRegion,
+    clearRegionSelection,
     setParameter,
     answerClarifications,
     startAnalysis,
-    openSettings,
-    toggleSettings,
-    closeSettings,
     clearActionError,
     buildContext,
   }

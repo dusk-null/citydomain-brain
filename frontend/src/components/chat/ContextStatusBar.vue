@@ -22,8 +22,8 @@ const regionText = computed(() => {
 })
 const regionTitle = computed(() => {
   const region = agent.draft?.regionResolved
-  if (!region) return '点击打开精确设置，选择行政区、地址 + 半径或在地图绘制区域'
-  return `${region.name || region.formattedAddress || '当前区域'} · 源坐标 ${region.sourceCoordinateSystem} → 内部 ${region.coordinateSystem} · 面积 ${(region.areaSquareMeters / 1_000_000).toFixed(2)} km²。点击微调区域`
+  if (!region) return '可直接在对话框输入地点，或在地图用矩形 / 多边形圈选区域；右键地图可取消选中'
+  return `${region.name || region.formattedAddress || '当前区域'} · 源坐标 ${region.sourceCoordinateSystem} → 内部 ${region.coordinateSystem} · 面积 ${(region.areaSquareMeters / 1_000_000).toFixed(2)} km²`
 })
 const hasRegion = computed(() => Boolean(agent.draft?.regionResolved))
 
@@ -37,8 +37,8 @@ const radiusText = computed(() => {
 })
 const radiusTitle = computed(() => {
   const param = radius.value
-  if (!param) return '服务半径尚未从对话解析；点击打开精确设置调整（待确认后生效）'
-  return `服务半径 ${param.effectiveValue ?? param.value} 米 · 来源 ${sourceLabel(param.source)}。点击微调`
+  if (!param) return '服务半径尚未从对话解析；可直接在对话框补充'
+  return `服务半径 ${param.effectiveValue ?? param.value} 米 · 来源 ${sourceLabel(param.source)}`
 })
 
 const count = computed(() => agent.draft?.parameters.newFacilityCount)
@@ -51,14 +51,14 @@ const countText = computed(() => {
   return value === 0 ? '仅分析现状' : `新增 ${value} 家`
 })
 const countTitle = computed(() => {
-  if (!count.value) return '尚未确定推荐新增数量；可回复“推荐 3 家”或“只分析现状”。点击打开精确设置'
-  return `推荐新增 ${count.value.effectiveValue ?? count.value.value} 家 · 来源 ${sourceLabel(count.value.source)}${Number(count.value.effectiveValue) === 0 ? '（0 表示只分析现状，不启用选址优化）' : ''}。点击微调`
+  if (!count.value) return '尚未确定推荐新增数量；可回复“推荐 3 家”或“只分析现状”'
+  return `推荐新增 ${count.value.effectiveValue ?? count.value.value} 家 · 来源 ${sourceLabel(count.value.source)}${Number(count.value.effectiveValue) === 0 ? '（0 表示只分析现状，不启用选址优化）' : ''}`
 })
 
 const modeTitle = computed(() => {
-  if (agent.dataMode === 'MOCK') return 'MOCK：程序生成的模拟数据，仅用于演示。点击打开精确设置'
-  if (agent.dataMode === 'AUTO') return 'AUTO：优先真实数据；仅后端允许时可整批降级 MOCK 并披露。点击打开精确设置'
-  return 'REAL：只使用真实数据，失败会显式失败，绝不静默改用 MOCK。点击打开精确设置'
+  if (agent.dataMode === 'MOCK') return 'MOCK：程序生成的模拟数据，仅用于演示'
+  if (agent.dataMode === 'AUTO') return 'AUTO：优先真实数据；仅后端允许时可整批降级 MOCK 并披露'
+  return 'REAL：只使用真实数据，失败会显式失败，绝不静默改用 MOCK'
 })
 
 function sourceLabel(source: string | undefined): string {
@@ -72,35 +72,30 @@ function sourceLabel(source: string | undefined): string {
 <template>
   <section class="context-bar" aria-label="当前对话上下文">
     <div class="context-chips">
-      <button
-        type="button"
+      <span
         class="ctx-chip region-chip"
         :class="{ empty: !hasRegion }"
         :title="regionTitle"
         data-testid="ctx-region"
-        @click="agent.openSettings('region')"
       >
         <span class="ctx-dot" :class="{ on: hasRegion }"></span>
         <span class="ctx-label">{{ regionText }}</span>
-      </button>
-      <button type="button" class="ctx-chip" :title="radiusTitle" data-testid="ctx-radius" @click="agent.openSettings('radius')">
+      </span>
+      <span class="ctx-chip" :title="radiusTitle" data-testid="ctx-radius">
         {{ radiusText }}
-      </button>
-      <button
-        type="button"
+      </span>
+      <span
         class="ctx-chip"
         :class="{ warn: agent.draft && !count, covered: count && Number(count.effectiveValue) === 0 }"
         :title="countTitle"
         data-testid="ctx-count"
-        @click="agent.openSettings('count')"
       >
         {{ countText }}
-      </button>
-      <button type="button" class="ctx-chip mode-chip" :class="`mode-${agent.dataMode.toLowerCase()}`" :title="modeTitle" data-testid="ctx-mode" @click="agent.openSettings('mode')">
+      </span>
+      <span class="ctx-chip mode-chip" :class="`mode-${agent.dataMode.toLowerCase()}`" :title="modeTitle" data-testid="ctx-mode">
         {{ agent.dataMode }}
-      </button>
+      </span>
     </div>
-    <div v-if="agent.parsing" class="ctx-status"><span class="spinner"></span> Agent 正在解析区域与参数…</div>
   </section>
 </template>
 

@@ -4,7 +4,7 @@
  *    → 后端直接开始分析（无需手动确认）→ 任务页真实数据结果；验证 3km ADDRESS_BUFFER / AUTO_ESTIMATED 来源。
  * B. 地图绘制：点地图左上矩形工具绘制 → 自动写回 regionStore + 对话回执“已锁定你绘制的区域”
  *    → 自动评估默认新增数量（不追问）→ 用快捷“只分析现状”覆盖为 0 → 点开始 → GCJ02 绘制源纠偏 → 仅现状覆盖任务
- * C. 精确设置抽屉手动选择地址+半径 → 自动同步进对话（不自动创建任务）
+ * C. 对话输入地址+半径（精确设置抽屉已移除）→ 区域确认卡 + 地图定位，不自动创建任务
  * 运行：node scripts/e2e-chat-regions.mjs
  */
 import fs from 'node:fs'
@@ -149,30 +149,25 @@ try {
   await pageB.screenshot({ path: path.join(OUT, '23-drawing-coverage-only-result.png'), animations: 'disabled' })
   await b.context.close()
 
-  // ------------------------------------------------------------ C. 精确设置抽屉手动选择区域 → 自动同步进对话
-  const c = await newPage('precise')
+  // ------------------------------------------------------------ C. 对话地址解析（不再使用精确设置）
+  const c = await newPage('address-chat')
   const pageC = c.page
   const C = helpers(pageC)
-  await pageC.locator('[data-testid="precise-toggle"]').click()
-  await pageC.waitForSelector('.drawer-body', { timeout: 5000 })
-  await pageC.locator('.region-tabs .tab').filter({ hasText: '地址+半径' }).click()
-  const addressInput = pageC.locator('.region-body input[placeholder="例如：深圳大学"]')
-  await addressInput.fill('深圳大学')
-  const radiusInput = pageC.locator('.region-body .radius-field input')
-  await radiusInput.fill('1200')
-  await pageC.getByRole('button', { name: /解析地址缓冲区/ }).click()
+  if ((await pageC.locator('.precise-drawer, .drawer-body').count()) !== 0) throw new Error('C: 精确设置应已移除')
+  await C.composer.fill('深圳大学附近 1200 米，推荐 3 家药店，服务半径 800 米')
+  await C.sendBtn.click()
   await C.confirmCard.waitFor({ state: 'visible', timeout: 60000 })
   await pageC.waitForFunction(() => (document.querySelector('.amap-root')?.getAttribute('data-rendered-layers') ?? '').includes('region'), null, { timeout: 20000 })
   await pageC.waitForTimeout(800)
   const chipsC = await C.text(pageC.locator('.context-bar'))
-  if (!chipsC.includes('深圳大学') || !chipsC.includes('地址 + 半径') || !chipsC.includes('半径 800m')) {
-    throw new Error(`精确设置选择区域后上下文未更新：${chipsC}`)
+  if (!chipsC.includes('深圳大学') || !chipsC.includes('地址 + 半径') || !chipsC.includes('半径 800m') || !chipsC.includes('新增 3 家')) {
+    throw new Error(`对话地址解析后上下文未更新：${chipsC}`)
   }
   const chatC = await pageC.locator('.chat-list').innerText()
-  if (!chatC.includes('已解析区域') || !chatC.includes('已在地图上定位该区域')) throw new Error('精确设置选区域后对话未回执')
-  if (!pageC.url().endsWith('/workspace')) throw new Error('精确设置选区域不应自动创建任务')
-  log('C precise-settings address selection auto-synced into conversation; context:', chipsC)
-  await pageC.screenshot({ path: path.join(OUT, '16-precise-region-sync.png'), animations: 'disabled' })
+  if (!chatC.includes('深圳大学')) throw new Error('对话地址解析后未见区域回执')
+  if (!pageC.url().endsWith('/workspace')) throw new Error('对话地址解析带显式数量时不应自动创建任务')
+  log('C dialogue address parsing (precise settings removed) synced into conversation; context:', chipsC)
+  await pageC.screenshot({ path: path.join(OUT, '16-chat-address-region-sync.png'), animations: 'disabled' })
   await c.context.close()
 
   if (errors.length) throw new Error(errors.join(' ; '))

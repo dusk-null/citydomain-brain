@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 import type { GeoJSONGeometry, LayerPayload } from '@/api/types'
+import { useAgentStore } from '@/stores/agent'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
@@ -44,6 +45,7 @@ interface RenderLayer {
 const mapStore = useMapStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
+const agentStore = useAgentStore()
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const svgRef = ref<SVGSVGElement | null>(null)
@@ -359,6 +361,19 @@ function cancelDrawing(): void {
   mapStore.setDrawMode('browse')
 }
 
+function onMapContextMenu(): void {
+  if (mapStore.drawMode !== 'browse') {
+    cancelDrawing()
+    return
+  }
+  if (agentStore.parsing || agentStore.starting) return
+  if (!regionStore.current && !agentStore.draft?.regionResolved) return
+  hoverTooltip.value = null
+  regionStore.clear()
+  mapStore.selectCandidate(null)
+  agentStore.clearRegionSelection()
+}
+
 function finishPolygon(): void {
   if (draftPolygon.value.length < 3) return
   const ring = draftPolygon.value.map(([lng, lat]) => [Number(lng.toFixed(8)), Number(lat.toFixed(8))])
@@ -661,7 +676,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="map-root" :class="[`draw-${mapStore.drawMode}`, { panning }]">
+<div ref="rootRef" class="map-root" :class="[`draw-${mapStore.drawMode}`, { panning }]" @contextmenu.prevent="onMapContextMenu">
     <svg
       ref="svgRef"
       class="map-svg"
@@ -771,7 +786,7 @@ onBeforeUnmount(() => {
     <!-- 左上工具栏 -->
     <div class="map-toolbar card">
       <div class="tool-group">
-        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'browse' }" type="button" title="浏览：拖拽平移 / 滚轮缩放 / 点击候选点" @click="pickMode('browse')">
+        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'browse' }" type="button" title="浏览：拖拽平移 / 滚轮缩放 / 点击候选点；右键取消已选区域" @click="pickMode('browse')">
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3v7l2.2-2 2 4.5 2-.9-2-4.4h3L6 3Z" stroke-linejoin="round" /></svg>
           浏览
         </button>
@@ -849,7 +864,7 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 9.5 12 5l8 3.5L28 5v17.5L20 27l-8-3.5L4 27V9.5ZM12 5v18.5M20 8.5V27" /></svg>
         </div>
         <strong>选择或绘制一个分析区域</strong>
-        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具绘制，或打开「精确设置」选择行政区 / 地址 + 半径。</p>
+        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具圈选区域；圈选后右键地图可取消选中。</p>
         <ul>
           <li>区域统一标准化为 WGS84 的 Polygon / MultiPolygon</li>
           <li>高德 GCJ-02 数据经专用偏移纠偏，不使用 to_crs 代替</li>
