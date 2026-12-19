@@ -109,4 +109,12 @@
 - 定位成功后隐藏 `map-empty` 空状态引导面板（`showEmpty` 增加 `!userLocated`），这样用户进入就能看到当前城市/街道地图；如果用户拒绝授权、定位超时、浏览器不支持或非安全上下文，则静默保留默认中心与空状态引导，不影响地图/绘制/后续解析。
 - 仅在初始进入（无区域/无结果）时定位一次，不做持续 watch；用户选择/解析区域或任务结果出现后，已有 `fitToContent` 逻辑优先；定位回调里也再次检查 `regionStore.current` / `taskStore.result`，避免覆盖后来选择的区域。
 - 验证：用 Playwright `geolocation: {latitude: 39.9042, longitude: 116.4074}` + `permissions:['geolocation']` 打开 `/workspace`，`data-geolocated=true` 且 `.map-empty` 消失；截图 `docs/screenshots/00-location-initial.png` 可见地图已居中北京（天安门/王府井一带）、缩放 15.3。普通 E2E（无 geolocation 权限）仍通过：`e2e-mock.mjs` ALL GOOD，无 console error。
-- 前端 build 更新：JS **1,434.57 kB / gzip 489.24 kB**；CSS 60.16 kB / gzip 11.15 kB。
+- 前端 build 更新：JS **1,436.13 kB / gzip 489.87 kB**；CSS 60.16 kB / gzip 11.15 kB。
+
+### 当前位置光标
+
+用户要求当前位置应有光标。已在高德与内置矢量地图定位成功后绘制**蓝色圆点 + 白色描边 + 淡蓝光晕 + “我的位置”标签**：
+
+- `AMapMapCanvas.vue`：`userLocationMarker = new amapApi.Marker({position:[gcjLng,gcjLat], map, anchor:'center', title:'我的位置', zIndex:200, content: inlineHtml})`；重复定位时 `setPosition`；组件卸载时 `setMap(null)` 清理。
+- `VectorMapCanvas.vue`：`userLocation` 保存 WGS84 经纬度，`userLocationScreen` 随平移/缩放实时映射到屏幕坐标；SVG 中绘制蓝色圆点、光晕与“我的位置”标签（`pointer-events="none"`，不拦截地图拖拽/点击/右键）。
+- 验证：Playwright 模拟北京定位 (39.9042, 116.4074) + geolocation 权限，`data-geolocated=true`、`我的位置` 文本出现、`.map-empty` 隐藏；截图 `docs/screenshots/00-location-initial.png` 可见蓝色圆点在王府井附近，缩放 15.3。未授权定位时不会显示该标记，默认地图/E2E 流程不受影响。

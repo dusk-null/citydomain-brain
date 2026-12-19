@@ -42,6 +42,7 @@ let unmounted = false
 let amapApi: any = null
 let mapInstance: any = null
 let mouseTool: any = null
+let userLocationMarker: any = null
 let resizeObserver: ResizeObserver | null = null
 
 const overlayGroups = new Map<string, any[]>()
@@ -592,6 +593,27 @@ function locateInitialPosition(): void {
         // 浏览器定位为 WGS84；高德底图显示需要 GCJ-02
         const [lng, lat] = wgs84ToGcj02(position.coords.longitude, position.coords.latitude)
         mapInstance.setZoomAndCenter(15.3, [lng, lat])
+        if (!userLocationMarker) {
+          // 当前位置蓝色圆点光标（样式使用内联，避免 Vue scoped CSS 无法作用于 AMap 动态 DOM）
+          const content = [
+            '<div style="position:relative;width:14px;height:14px;">',
+            '<span style="position:absolute;left:-7px;top:-7px;width:28px;height:28px;border-radius:50%;background:rgba(37,99,235,0.18);"></span>',
+            '<span style="position:relative;display:block;width:12px;height:12px;margin:1px;border-radius:50%;background:#2563eb;border:2px solid #ffffff;box-sizing:border-box;box-shadow:0 0 0 1px rgba(37,99,235,0.8),0 2px 6px rgba(0,0,0,0.32);"></span>',
+            '<span style="position:absolute;left:18px;top:-4px;white-space:nowrap;font-size:11px;font-weight:600;color:#1d4ed8;background:rgba(255,255,255,0.92);border:1px solid #bfdbfe;border-radius:999px;padding:1px 6px;line-height:16px;box-shadow:0 1px 4px rgba(0,0,0,0.12);">我的位置</span>',
+            '</div>',
+          ].join('')
+          userLocationMarker = new amapApi.Marker({
+            position: [lng, lat],
+            map: mapInstance,
+            anchor: 'center',
+            title: '我的位置',
+            zIndex: 200,
+            content,
+          })
+        } else {
+          userLocationMarker.setPosition?.([lng, lat])
+          userLocationMarker.setMap?.(mapInstance)
+        }
         zoomLevel.value = 15.3
         userLocated.value = true
       } catch (error) {
@@ -749,6 +771,12 @@ onBeforeUnmount(() => {
   resizeObserver = null
   overlayGroups.clear()
   builtRefs.clear()
+  try {
+    userLocationMarker?.setMap?.(null)
+  } catch {
+    /* ignore */
+  }
+  userLocationMarker = null
   try {
     mouseTool?.close(true)
   } catch {

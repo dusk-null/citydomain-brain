@@ -59,7 +59,7 @@
 
 最终服务已重启到阶段 16 代码及后续修复：后端 `http://127.0.0.1:8000`，前端 `http://127.0.0.1:5173/workspace`。
 
-> UI 精简第二轮（用户验收续）：删除快捷提示词、输入区底部「开始分析」按钮（保留 AI 确认卡按钮；文本确认命令兼容）、REAL 提示/流程提示、上下文数据模式 chip 与前端数据模式选择器；后端移除 AUTO 优先真实与自动降级（REAL/MOCK 保留，AUTO 请求 422）；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；后端 **308 passed,1 skipped,2048 warnings**；前端 build JS 1,434.57 kB/gzip 489.24 kB；`e2e-mock.mjs` ALL GOOD（task_2326baaadfff4050 / 仅现状 task_049b614052c048df）。详见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)。
+> UI 精简第二轮（用户验收续）：删除快捷提示词、输入区底部「开始分析」按钮（保留 AI 确认卡按钮；文本确认命令兼容）、REAL 提示/流程提示、上下文数据模式 chip 与前端数据模式选择器；后端移除 AUTO 优先真实与自动降级（REAL/MOCK 保留，AUTO 请求 422）；新增 1 个 AUTO 拒绝用例、移除 2 个 AUTO fallback 用例；后端 **308 passed,1 skipped,2048 warnings**；前端 build JS 1,436.13 kB/gzip 489.87 kB；`e2e-mock.mjs` ALL GOOD（task_2326baaadfff4050 / 仅现状 task_049b614052c048df）。详见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)。
 >
 > UI 精简第一轮（用户验收，见 [agent-ui-cleanup-precise-settings.md](agent-ui-cleanup-precise-settings.md)）：删除前端本轮审计行、等待态只转圈、页头示范场景/MVP内存/后端在线徽标；删除精准设置抽屉/RegionSelector/设置状态与修改/重选按钮；后端删除 `/regions/geocode|administrative|address-buffer`（保留 `/regions/drawing` 与对话 Region Skill）；地图保留浏览/矩形/多边形并支持右键取消选中。后端 **309 passed,1 skipped,2088 warnings**；前端 build JS 1,439.65 kB / gzip 490.76 kB；`e2e-mock.mjs` ALL GOOD（含右键取消选中、对话改半径 LLM_PARSED、任务 task_1051a51c133749f7 / 仅现状 task_7d5f5ed5e5104d6f）。
 >

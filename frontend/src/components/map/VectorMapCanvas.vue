@@ -55,6 +55,7 @@ const center = reactive({ x: 0.816, y: 0.436 })
 const scale = ref(8_000_000)
 const userHasMoved = ref(false)
 const userLocated = ref(false)
+const userLocation = ref<[number, number] | null>(null)
 const panning = ref(false)
 const draggingRect = ref(false)
 let panStart: ScreenPoint | null = null
@@ -95,6 +96,11 @@ function worldToScreen(w: ScreenPoint): ScreenPoint {
 function lngLatToScreen(lng: number, lat: number): ScreenPoint {
   return worldToScreen(lngLatToWorld(lng, lat))
 }
+
+const userLocationScreen = computed<ScreenPoint | null>(() => {
+  const loc = userLocation.value
+  return loc ? lngLatToScreen(loc[0], loc[1]) : null
+})
 
 function screenToLngLat(sx: number, sy: number): [number, number] {
   const wx = center.x + (sx - width.value / 2) / scale.value
@@ -148,6 +154,7 @@ function locateInitialPosition(): void {
       center.y = world.y
       scale.value = clampScale(8_000_000)
       userHasMoved.value = false
+      userLocation.value = [position.coords.longitude, position.coords.latitude]
       userLocated.value = true
     },
     () => {
@@ -801,6 +808,12 @@ onBeforeUnmount(() => {
       <g v-if="mapStore.drawMode === 'rectangle' && rectScreen">
         <polygon :points="rectScreen.points" class="draft-fill" />
         <rect :x="rectScreen.x" :y="rectScreen.y" :width="rectScreen.w" :height="rectScreen.h" class="draft-rect" />
+      </g>
+      <!-- 当前位置蓝色圆点光标 -->
+      <g v-if="userLocationScreen" class="user-location" :transform="`translate(${userLocationScreen.x} ${userLocationScreen.y})`" pointer-events="none">
+        <circle r="14" fill="rgba(37,99,235,0.18)" />
+        <circle r="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.5" />
+        <text x="14" y="4" font-size="11" font-weight="600" fill="#1d4ed8" stroke="#ffffff" stroke-width="3" paint-order="stroke">我的位置</text>
       </g>
     </svg>
 
