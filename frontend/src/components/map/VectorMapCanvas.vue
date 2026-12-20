@@ -137,6 +137,7 @@ watch(
     scale.value = clampScale(8_000_000 * 2 ** ((Number.isFinite(focus.zoom) ? focus.zoom : 16) - 12))
     userHasMoved.value = true
   },
+  { immediate: true },
 )
 
 function screenToLngLat(sx: number, sy: number): [number, number] {

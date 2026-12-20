@@ -120,6 +120,7 @@ function fmtParam(spec: AgentParameterCatalogItem | undefined, value: unknown): 
 export const useAgentStore = defineStore('agent', () => {
   const chat = useChatStore()
   const geolocationStore = useGeolocationStore()
+  let promptRequestSequence = 0
   const mapStore = useMapStore()
   const regionStore = useRegionStore()
   const taskStore = useTaskStore()
@@ -231,6 +232,7 @@ export const useAgentStore = defineStore('agent', () => {
   ): Promise<boolean> {
     const trimmed = text.trim()
     if (!trimmed || parsing.value) return false
+    const requestSequence = ++promptRequestSequence
     if (!options.silentUser) chat.addUser(trimmed)
     parsing.value = true
     error.value = null
@@ -268,6 +270,8 @@ export const useAgentStore = defineStore('agent', () => {
       lastTurnAudit.value = resp.turnAudit ?? null
       if (resp.parseSource === 'MAP_LOCATION') {
         // Pure map operation: keep the analysis draft/region/confirmation state untouched.
+        // A slower older response must never overwrite a newer prompt's map focus.
+        if (requestSequence !== promptRequestSequence) return true
         const mapEvent = resp.uiEvents?.find((event) => event.type === 'map_fly_to' || event.data?.operation === 'MAP_FLY_TO')
         if (mapEvent?.data) {
           const longitude = Number(mapEvent.data.longitude)

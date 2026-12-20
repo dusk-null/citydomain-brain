@@ -16,7 +16,7 @@ from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
 
 _PREFIX = re.compile(
     r"^\s*(?:(?:请|麻烦|帮我|给我|我想|我要|可以|能不能|能否)\s*)*"
-    r"(?:定位到|定位|导航到|导航|带我去|带我到|移动到|跳到|跳转到|前往)\s*(?P<query>.+?)\s*$"
+    r"(?:重新定位到|重新定位|定位到|定位|导航到|导航|带我去|带我到|移动到|跳到|跳转到|前往)\s*(?P<query>.+?)\s*$"
 )
 _ANALYSIS_MARKERS = (
     "分析", "覆盖", "推荐", "选址", "服务半径", "半径", "多少家", "几家", "候选",
@@ -24,6 +24,10 @@ _ANALYSIS_MARKERS = (
     "消防站", "公共厕所",
 )
 _RELATIVE_PREFIXES = ("附近的", "附近", "周边的", "周边", "周围的", "周围", "离我近的")
+_USER_CURRENT_QUERIES = (
+    "当前位置", "我的位置", "我现在的位置", "我现在位置", "我当前的位置",
+    "我所在的位置", "我所在位置", "我这里", "我的定位", "当前定位",
+)
 _GENERIC_PLACE_WORDS = (
     "万达广场", "广场", "火车站", "火车", "汽车站", "医院", "学校", "大学", "公园",
     "酒店", "宾馆", "商场", "超市", "银行", "市场", "车站",
@@ -34,6 +38,7 @@ _GENERIC_PLACE_WORDS = (
 class MapLocationCommand:
     query: str
     relative: bool = False
+    user_current: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,7 +96,11 @@ def parse_map_location_command(prompt: str) -> MapLocationCommand | None:
             break
     if not query:
         return None
-    return MapLocationCommand(query=query, relative=relative)
+    return MapLocationCommand(
+        query=query,
+        relative=relative,
+        user_current=any(phrase in query for phrase in _USER_CURRENT_QUERIES),
+    )
 
 
 def _norm(value: str | None) -> str:
@@ -103,7 +112,15 @@ class MapLocationService:
         self.places = places
         self.region_store = region_store
 
-    def locate(self, command: MapLocationCommand, *, region_id: str | None = None) -> MapLocationResult:
+    def locate(
+        self,
+        command: MapLocationCommand,
+        *,
+        region_id: str | None = None,
+        user_location: dict | None = None,
+    ) -> MapLocationResult:
+        if command.user_current:
+            return self._locate_user_current(command, user_location)
         city: str | None = None
         if command.relative and region_id:
             region = self.region_store.get_region(region_id)
@@ -163,6 +180,37 @@ class MapLocationService:
         if selected is not None:
             return MapLocationResult(status="LOCATED", query=command.query, selected=selected, candidates=tuple(candidates))
         return MapLocationResult(status="AMBIGUOUS", query=command.query, candidates=tuple(candidates))
+
+    @staticmethod
+    def _locate_user_current(command: MapLocationCommand, user_location: dict | None) -> MapLocationResult:
+        if not isinstance(user_location, dict):
+            return MapLocationResult(status="LOCATION_REQUIRED", query=command.query)
+        try:
+            longitude = float(user_location.get("longitude"))
+            latitude = float(user_location.get("latitude"))
+            accuracy = float(user_location.get("accuracy") or 0.0)
+        except (TypeError, ValueError):
+            return MapLocationResult(status="LOCATION_INVALID", query=command.query)
+        if not (
+            math.isfinite(longitude)
+            and math.isfinite(latitude)
+            and -180 <= longitude <= 180
+            and -90 <= latitude <= 90
+        ):
+            return MapLocationResult(status="LOCATION_INVALID", query=command.query)
+        if not math.isfinite(accuracy) or accuracy < 0 or accuracy > 5000:
+            return MapLocationResult(status="LOCATION_ACCURACY_INSUFFICIENT", query=command.query)
+        selected = MapLocationCandidate(
+            location_name="我的位置",
+            formatted_address="浏览器定位（WGS84）",
+            longitude=round(longitude, 8),
+            latitude=round(latitude, 8),
+            zoom=15.3,
+            provider="BROWSER_GEOLOCATION",
+            data_source="BROWSER_GEOLOCATION",
+            coordinate_system="WGS84",
+        )
+        return MapLocationResult(status="LOCATED", query=command.query, selected=selected, candidates=(selected,))
 
 
 __all__ = [

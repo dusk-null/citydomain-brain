@@ -47,9 +47,10 @@ const routeTaskId = computed<string | null>(() => {
 
 watch(
   routeTaskId,
-  (id) => {
+  (id, oldId) => {
     mapStore.selectCandidate(null)
-    mapStore.clearFocusLocation()
+    // 刷新 /workspace 时保留本标签页上次明确地图定位的焦点；真正切换路由或进入任务页时才清除。
+    if (oldId !== undefined || id !== null) mapStore.clearFocusLocation()
     if (id) {
       void taskStore.attach(id)
     } else {
@@ -124,6 +125,8 @@ watch(
   (id) => {
     const region = regionStore.current
     if (!id || !region) return
+    // 新的分析区域优先于旧地图焦点；区域 fit 后该焦点不得继续占用地图。
+    mapStore.clearFocusLocation()
     if (agentStore.draft?.regionId === region.regionId) return
     void agentStore.syncCurrentRegion(region)
   },

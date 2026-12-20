@@ -786,13 +786,35 @@ class AgentChatService:
         if self.map_location is None:
             return self._error_response(prepared, "MAP_LOCATION_UNAVAILABLE", "地图定位服务未配置，请使用地图搜索框或稍后重试。")
         try:
-            result = self.map_location.locate(command, region_id=prepared.get("current_region_id"))
+            result = self.map_location.locate(
+                command,
+                region_id=prepared.get("current_region_id"),
+                user_location=(prepared.get("initial_state") or {}).get("user_location"),
+            )
         except Exception as exc:  # noqa: BLE001 - 外部地点搜索失败不能伪造坐标
             logger.warning("map location lookup failed session=%s error=%s", prepared.get("session_id"), type(exc).__name__)
             return self._error_response(
                 prepared,
                 "MAP_LOCATION_UNAVAILABLE",
                 "地图定位服务暂不可用，请稍后重试、使用地图搜索框，或直接输入行政区/地址进行区域分析。",
+            )
+        if result.status == "LOCATION_REQUIRED":
+            return self._error_response(
+                prepared,
+                "LOCATION_REQUIRED",
+                "还没有拿到本轮浏览器定位，无法返回当前位置。请在浏览器允许位置权限后重试，或直接输入地点。",
+            )
+        if result.status == "LOCATION_INVALID":
+            return self._error_response(
+                prepared,
+                "LOCATION_INVALID",
+                "本轮浏览器定位坐标无效，已拒绝使用。请允许位置权限后重试，或直接输入地点。",
+            )
+        if result.status == "LOCATION_ACCURACY_INSUFFICIENT":
+            return self._error_response(
+                prepared,
+                "LOCATION_ACCURACY_INSUFFICIENT",
+                "本轮浏览器定位精度不足，无法可靠返回当前位置。请开启设备定位后重试，或直接输入地点。",
             )
         if result.status == "NOT_FOUND":
             return self._error_response(

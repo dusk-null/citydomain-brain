@@ -671,7 +671,16 @@ function locateInitialPosition(): void {
 
 function applyFocusLocation(): void {
   const focus = mapStore.focusLocation
-  if (!focus || !mapInstance || !amapApi) return
+  if (!focus) {
+    try {
+      focusLocationMarker?.setMap?.(null)
+    } catch {
+      /* ignore */
+    }
+    focusLocationMarker = null
+    return
+  }
+  if (!mapInstance || !amapApi) return
   const [lng, lat] = wgs84ToGcj02(focus.longitude, focus.latitude)
   mapInstance.setZoomAndCenter(Number.isFinite(focus.zoom) ? focus.zoom : 16, [lng, lat])
   try {
@@ -680,6 +689,8 @@ function applyFocusLocation(): void {
     /* ignore */
   }
   const element = document.createElement('div')
+  element.className = 'amap-focus-location-marker'
+  element.setAttribute('data-map-focus-location', 'true')
   element.style.cssText = 'position:relative;width:14px;height:18px;'
   const dot = document.createElement('span')
   dot.style.cssText = 'position:absolute;left:1px;top:1px;width:12px;height:12px;border-radius:50%;background:#1e5a54;border:2px solid #fff;box-sizing:border-box;box-shadow:0 0 0 1px #1e5a54;'

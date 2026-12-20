@@ -51,6 +51,9 @@ def test_map_location_command_parser_and_non_location_guard():
     assert parse_map_location_command("搜索新乡火车站附近的药店") is None
     assert parse_map_location_command("分析新乡火车站周边2公里的药店覆盖") is None
     assert parse_map_location_command("定位到新乡火车站，然后分析周边药店") is None
+    current = parse_map_location_command("重新定位到当前位置")
+    assert current is not None and current.user_current is True
+    assert parse_map_location_command("定位到我的位置").user_current is True
 
 
 def test_location_to_ambiguous_place_returns_choices_and_does_not_create_task(client, monkeypatch):
@@ -129,3 +132,45 @@ def test_map_location_preserves_existing_analysis_draft_and_confirmation_pending
     assert after["pendingConfirmation"] == before["pendingConfirmation"]
     assert after["pendingConfirmation"]["token"] == draft["confirmationToken"]
     assert container.store.list_tasks() == []
+
+
+def test_map_location_user_current_uses_fresh_browser_coordinates(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(
+        client,
+        sessionId="map_user_current",
+        message="重新定位到当前位置",
+        dataMode="MOCK",
+        userLocation={"latitude": 35.302, "longitude": 113.926, "accuracy": 22},
+    )
+    assert data["parseSource"] == "MAP_LOCATION" and data["supported"] is True
+    assert data["regionResolved"] is None and data["taskCreated"] is None
+    events = _events(data, "map_fly_to")
+    assert len(events) == 1
+    payload = events[0]["data"]
+    assert payload["locationName"] == "我的位置"
+    assert payload["longitude"] == pytest.approx(113.926) and payload["latitude"] == pytest.approx(35.302)
+    assert payload["provider"] == "BROWSER_GEOLOCATION"
+    assert payload["dataSource"] == "BROWSER_GEOLOCATION"
+    assert payload["coordinateSystem"] == "WGS84"
+    assert calls == []
+    assert container.store.list_tasks() == []
+
+
+def test_map_location_user_current_without_or_coarse_browser_location_is_rejected(client, monkeypatch):
+    container = client.app.state.container
+    monkeypatch.setattr(container.amap, "search_places", _fake_search([]))
+    missing = _chat(client, sessionId="map_user_current_missing", message="定位到当前位置", dataMode="MOCK")
+    assert missing["supported"] is False and missing["parseSource"] == "ERROR"
+    assert "浏览器定位" in missing["reply"] and missing["taskCreated"] is None
+    coarse = _chat(
+        client,
+        sessionId="map_user_current_coarse",
+        message="定位到当前位置",
+        dataMode="MOCK",
+        userLocation={"latitude": 35.302, "longitude": 113.926, "accuracy": 30000},
+    )
+    assert coarse["supported"] is False and coarse["taskCreated"] is None
+    assert "精度不足" in coarse["reply"]
