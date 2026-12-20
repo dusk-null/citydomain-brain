@@ -3,6 +3,19 @@ import { reactive, ref } from 'vue'
 
 export type DrawMode = 'browse' | 'rectangle' | 'polygon'
 
+export interface MapFocusLocation {
+  operation: 'MAP_FLY_TO'
+  locationName: string
+  formattedAddress?: string
+  longitude: number
+  latitude: number
+  zoom: number
+  provider?: string
+  dataSource?: string
+  coordinateSystem?: string
+  requestId: number
+}
+
 /** 图层默认可见性：核心结论图层默认显示，底图细节与代理网格按需加载。 */
 const DEFAULT_VISIBILITY: Record<string, boolean> = {
   region: true,
@@ -22,6 +35,8 @@ export const useMapStore = defineStore('map', () => {
   const selectedCandidateId = ref<string | null>(null)
   const drawMode = ref<DrawMode>('browse')
   const fitRequest = ref(0)
+  const focusLocation = ref<MapFocusLocation | null>(null)
+  let focusRequestSequence = 0
 
   function isVisible(layerId: string): boolean {
     return visible[layerId] !== false
@@ -52,9 +67,26 @@ export const useMapStore = defineStore('map', () => {
     fitRequest.value += 1
   }
 
+  /** Agent 的 MAP_FLY_TO 操作：只移动地图/显示标记，不创建区域或分析任务。 */
+  function flyToLocation(location: Omit<MapFocusLocation, 'operation' | 'requestId'>): void {
+    if (!Number.isFinite(location.longitude) || !Number.isFinite(location.latitude)) return
+    focusRequestSequence += 1
+    focusLocation.value = {
+      ...location,
+      operation: 'MAP_FLY_TO',
+      zoom: Number.isFinite(Number(location.zoom)) ? Number(location.zoom) : 16,
+      requestId: focusRequestSequence,
+    }
+  }
+
+  function clearFocusLocation(): void {
+    focusLocation.value = null
+  }
+
   function reset(): void {
     selectedCandidateId.value = null
     drawMode.value = 'browse'
+    focusLocation.value = null
     resetVisibility()
   }
 
@@ -63,6 +95,7 @@ export const useMapStore = defineStore('map', () => {
     selectedCandidateId,
     drawMode,
     fitRequest,
+    focusLocation,
     isVisible,
     toggleLayer,
     setLayerVisible,
@@ -70,6 +103,8 @@ export const useMapStore = defineStore('map', () => {
     setDrawMode,
     selectCandidate,
     requestFit,
+    flyToLocation,
+    clearFocusLocation,
     reset,
   }
 })

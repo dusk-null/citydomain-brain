@@ -1,0 +1,131 @@
+"""Natural-language pure map location: deterministic intent, candidates, map event, no analysis task."""
+
+from __future__ import annotations
+
+import pytest
+
+from app.application.map_location_service import parse_map_location_command
+from app.domain.map_location import PlaceCandidate
+from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
+from tests.api.test_agent_chat import _chat, _fake_district
+
+
+def _events(data, event_type):
+    return [event for event in data.get("uiEvents", []) if event.get("type") == event_type]
+
+
+def _fake_search(calls):
+    def search_places(keyword, *, city=None, limit=5):
+        calls.append({"keyword": keyword, "city": city, "limit": limit})
+        if keyword == "新乡火车站":
+            return [
+                PlaceCandidate("新乡站", "河南省新乡市卫滨区平原路1号新乡站", 113.859614, 35.306558, city="新乡市", district="卫滨区"),
+                PlaceCandidate("新乡东站", "河南省新乡市红旗区站前一街新乡东站", 113.979042, 35.314281, city="新乡市", district="红旗区"),
+            ]
+        if keyword == "新乡站":
+            return [
+                PlaceCandidate("新乡站", "河南省新乡市卫滨区平原路1号新乡站", 113.859614, 35.306558, city="新乡市", district="卫滨区"),
+                PlaceCandidate("新乡站(进站口)", "河南省新乡市卫滨区平原路1号", 113.859716, 35.306038, city="新乡市", district="卫滨区"),
+            ]
+        if keyword == "深圳市南山区":
+            return [
+                PlaceCandidate("南山区", "广东省深圳市南山区", 113.930478, 22.533191, city="深圳市", district="南山区", adcode="440305"),
+                PlaceCandidate("深圳市南山区人民政府", "广东省深圳市南山区桃园路2号", 113.930478, 22.533191, city="深圳市", district="南山区"),
+            ]
+        if keyword == "万达广场":
+            return [
+                PlaceCandidate("万达广场", "北京市丰台区万达广场", 116.302675, 39.825025, city="北京市", district="丰台区"),
+                PlaceCandidate("万达广场(五棵松店)", "北京市海淀区万达广场", 116.276687, 39.913528, city="北京市", district="海淀区"),
+            ]
+        return []
+
+    return search_places
+
+
+def test_map_location_command_parser_and_non_location_guard():
+    assert parse_map_location_command("给我定位到新乡火车站").query == "新乡火车站"
+    assert parse_map_location_command("定位到深圳市南山区").query == "深圳市南山区"
+    nearby = parse_map_location_command("定位到附近的万达广场")
+    assert nearby is not None and nearby.query == "万达广场" and nearby.relative is True
+    # Analysis/facility search/mixed requests remain on the existing analysis path.
+    assert parse_map_location_command("搜索新乡火车站附近的药店") is None
+    assert parse_map_location_command("分析新乡火车站周边2公里的药店覆盖") is None
+    assert parse_map_location_command("定位到新乡火车站，然后分析周边药店") is None
+
+
+def test_location_to_ambiguous_place_returns_choices_and_does_not_create_task(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(client, sessionId="map_ambig", message="给我定位到新乡火车站", dataMode="MOCK")
+    assert data["supported"] is True and data["parseSource"] == "MAP_LOCATION"
+    assert data["regionResolved"] is None and data["taskCreated"] is None
+    assert data["parseSource"] != "ERROR" and "多个匹配地点" in data["reply"]
+    choices = _events(data, "map_choice_required")
+    assert len(choices) == 1 and choices[0]["data"]["operation"] == "MAP_CHOOSE_LOCATION"
+    assert [item["locationName"] for item in choices[0]["data"]["candidates"]] == ["新乡站", "新乡东站"]
+    assert not _events(data, "map_fly_to")
+    assert container.store.list_tasks() == []
+    assert calls[-1]["keyword"] == "新乡火车站"
+
+
+def test_location_exact_admin_returns_wgs84_map_fly_event_without_creating_region_or_task(client, monkeypatch):
+    container = client.app.state.container
+    monkeypatch.setattr(container.amap, "search_places", _fake_search([]))
+    data = _chat(client, sessionId="map_admin", message="定位到深圳市南山区", dataMode="MOCK")
+    assert data["supported"] is True and data["parseSource"] == "MAP_LOCATION"
+    assert data["regionResolved"] is None and data["taskCreated"] is None
+    events = _events(data, "map_fly_to")
+    assert len(events) == 1
+    payload = events[0]["data"]
+    expected = gcj02_to_wgs84(113.930478, 22.533191)
+    assert payload["operation"] == "MAP_FLY_TO"
+    assert payload["locationName"] == "南山区"
+    assert payload["longitude"] == pytest.approx(expected[0], abs=1e-6)
+    assert payload["latitude"] == pytest.approx(expected[1], abs=1e-6)
+    assert payload["coordinateSystem"] == "WGS84"
+    assert payload["provider"] == "AMAP" and payload["dataSource"] == "AMAP_POI_TEXT"
+    assert payload["zoom"] == 16.0
+    assert container.store.list_tasks() == []
+
+
+def test_location_exact_station_after_choice_moves_map_only(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(client, sessionId="map_station", message="定位到新乡站", dataMode="MOCK")
+    events = _events(data, "map_fly_to")
+    assert len(events) == 1 and events[0]["data"]["locationName"] == "新乡站"
+    assert data["taskCreated"] is None and data["regionResolved"] is None
+    assert container.store.list_tasks() == []
+    assert calls[-1]["keyword"] == "新乡站"
+
+
+def test_location_nearby_generic_place_is_ambiguous_not_wrong_city(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(client, sessionId="map_nearby", message="定位到附近的万达广场", dataMode="MOCK")
+    assert data["supported"] is True and data["parseSource"] == "MAP_LOCATION"
+    assert data["taskCreated"] is None and data["regionResolved"] is None
+    assert _events(data, "map_choice_required") and not _events(data, "map_fly_to")
+    assert calls[-1]["keyword"] == "万达广场" and calls[-1]["city"] is None
+    assert "不会自动猜测" in data["reply"]
+
+
+def test_map_location_preserves_existing_analysis_draft_and_confirmation_pending(client, monkeypatch):
+    container = client.app.state.container
+    _fake_district(container)
+    monkeypatch.setattr(container.amap, "search_places", _fake_search([]))
+    sid = "map_preserve_draft"
+    draft = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米", dataMode="MOCK")
+    assert draft["canConfirm"] is True and draft["confirmationToken"]
+    before = container.store.get_agent_session(sid)
+    result = _chat(client, sessionId=sid, message="定位到深圳市南山区", dataMode="MOCK")
+    assert result["parseSource"] == "MAP_LOCATION" and _events(result, "map_fly_to")
+    assert result["taskCreated"] is None and result["regionResolved"] is None
+    after = container.store.get_agent_session(sid)
+    assert after["draft"] == before["draft"]
+    assert after["pendingConfirmation"] == before["pendingConfirmation"]
+    assert after["pendingConfirmation"]["token"] == draft["confirmationToken"]
+    assert container.store.list_tasks() == []

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset, make_dataset_id
 from app.domain.events import utc_now_iso
+from app.domain.map_location import PlaceCandidate
 from app.domain.provenance import build_provenance
 
 logger = logging.getLogger(__name__)
@@ -259,6 +261,61 @@ class AmapProvider:
         )
         refined = self._refine_coarse_geocode(address, city, result)
         return refined or result
+
+    def search_places(self, keyword: str, *, city: str | None = None, limit: int = 5) -> list[PlaceCandidate]:
+        """关键词地点搜索，返回多个 GCJ-02 候选（不自动替用户选择歧义地点）。"""
+        text = (keyword or "").strip()
+        if not text:
+            return []
+        size = max(1, min(int(limit or 5), 25))
+        params: dict[str, Any] = {"keywords": text, "offset": size, "page": 1, "extensions": "base"}
+        if city:
+            params["city"] = city
+            params["citylimit"] = "true"
+        payload = self._get("/place/text", params)
+        candidates: list[PlaceCandidate] = []
+        for poi in payload.get("pois") or []:
+            location = _clean_text(poi.get("location"))
+            if "," not in location:
+                continue
+            lng_s, lat_s = location.split(",", 1)
+            try:
+                lng, lat = float(lng_s), float(lat_s)
+            except ValueError:
+                continue
+            if not (math.isfinite(lng) and math.isfinite(lat)):
+                continue
+            name = _clean_text(poi.get("name")) or text
+            city_name = _clean_text(poi.get("cityname")) or city
+            district_name = _clean_text(poi.get("adname")) or None
+            parts: list[str] = []
+            for part in (
+                _clean_text(poi.get("pname")),
+                city_name,
+                district_name,
+                _clean_text(poi.get("address")),
+                name,
+            ):
+                text_part = str(part or "").strip()
+                if text_part and text_part not in parts:
+                    parts.append(text_part)
+            candidates.append(
+                PlaceCandidate(
+                    name=name,
+                    formatted_address="".join(parts) or name,
+                    longitude=lng,
+                    latitude=lat,
+                    coordinate_system="GCJ02",
+                    provider="AMAP",
+                    data_source="AMAP_POI_TEXT",
+                    city=city_name,
+                    district=district_name,
+                    adcode=_clean_text(poi.get("adcode")) or None,
+                )
+            )
+            if len(candidates) >= size:
+                break
+        return candidates
 
     # 具体地物关键词：当 geocode 返回省/市/区县级粗粒度时，改用高德 POI 文本搜索定位到真实兴趣点
     _PLACE_KEYWORDS = (

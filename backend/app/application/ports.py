@@ -14,6 +14,7 @@ from shapely.geometry.base import BaseGeometry
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import TaskStatus
 from app.domain.events import EventEnvelope
+from app.domain.map_location import PlaceCandidate
 from app.domain.region import RegionRecord
 from app.domain.task import TaskRecord
 
@@ -139,6 +140,15 @@ class GeocoderPort(Protocol):
 
 
 @runtime_checkable
+class PlaceSearchPort(Protocol):
+    """地图地点关键词搜索（Provider 返回 GCJ-02 候选，Application 统一转 WGS84）。"""
+
+    def search_places(
+        self, keyword: str, *, city: str | None = None, limit: int = 5
+    ) -> list[PlaceCandidate]: ...
+
+
+@runtime_checkable
 class AmapPoiPort(Protocol):
     """高德 POI 分页检索能力（药店/需求锚点/水体风险 POI 共用）。"""
 
@@ -260,6 +270,7 @@ __all__ = [
     "EventPublisherPort",
     "RegionLookupResultPort",
     "GeocoderPort",
+    "PlaceSearchPort",
     "AmapPoiPort",
     "OsmEnvironmentPort",
     "MockMapDataPort",

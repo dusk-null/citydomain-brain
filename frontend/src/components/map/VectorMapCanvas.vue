@@ -120,6 +120,25 @@ const userAccuracyLabel = computed<string>(() => {
   return `我的位置 · 约 ${text}`
 })
 
+const focusLocationScreen = computed<ScreenPoint | null>(() => {
+  const focus = mapStore.focusLocation
+  if (!focus) return null
+  const point = lngLatToScreen(focus.longitude, focus.latitude)
+  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null
+})
+
+watch(
+  () => mapStore.focusLocation,
+  (focus) => {
+    if (!focus) return
+    const world = lngLatToWorld(focus.longitude, focus.latitude)
+    center.x = world.x
+    center.y = world.y
+    scale.value = clampScale(8_000_000 * 2 ** ((Number.isFinite(focus.zoom) ? focus.zoom : 16) - 12))
+    userHasMoved.value = true
+  },
+)
+
 function screenToLngLat(sx: number, sy: number): [number, number] {
   const wx = center.x + (sx - width.value / 2) / scale.value
   const wy = center.y + (sy - height.value / 2) / scale.value
@@ -162,9 +181,9 @@ function fitToContent(): void {
 
 /** 初次进入且还没有分析区域/结果时，尝试把浏览器 Geolocation 结果定位到地图（仅浏览器原生来源）。 */
 function locateInitialPosition(): void {
-  if (regionStore.current || taskStore.result) return
+  if (regionStore.current || taskStore.result || mapStore.focusLocation) return
   void geolocationStore.ensurePosition(8000).then((location) => {
-      if (!location || !rootRef.value || regionStore.current || taskStore.result) return
+      if (!location || !rootRef.value || regionStore.current || taskStore.result || mapStore.focusLocation) return
       const world = lngLatToWorld(location.longitude, location.latitude)
       center.x = world.x
       center.y = world.y
@@ -833,6 +852,12 @@ onBeforeUnmount(() => {
         <circle r="14" fill="rgba(37,99,235,0.18)" />
         <circle r="7" fill="#2563eb" stroke="#ffffff" stroke-width="2.5" />
         <text x="14" y="4" font-size="11" font-weight="600" fill="#1d4ed8" stroke="#ffffff" stroke-width="3" paint-order="stroke">{{ userAccuracyLabel }}</text>
+      </g>
+      <!-- Agent MAP_FLY_TO 地点标记（与“我的位置”蓝色设备定位标记区分） -->
+      <g v-if="focusLocationScreen && mapStore.focusLocation" class="focus-location-marker" :transform="`translate(${focusLocationScreen.x} ${focusLocationScreen.y})`" pointer-events="none">
+        <circle r="11" fill="rgba(30,90,84,0.16)" />
+        <circle r="5.5" fill="#1e5a54" stroke="#ffffff" stroke-width="2" />
+        <text x="14" y="4" font-size="11" font-weight="600" fill="#173f3a" stroke="#ffffff" stroke-width="3" paint-order="stroke">{{ mapStore.focusLocation.locationName }}</text>
       </g>
     </svg>
 

@@ -29,6 +29,7 @@ from typing import Any
 from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
 from app.application.agent_session_service import AgentSessionService
+from app.application.map_location_service import MapLocationService, parse_map_location_command
 from app.application.ports import (
     AgentConversationWorkflowPort,
     AgentLoopOutcomePort,
@@ -145,6 +146,7 @@ class AgentChatService:
         conversation_node_names: tuple[str, ...],
         conversational_gate: ConversationalGatePort,
         tool_loop: AgentToolLoopPort,
+        map_location: MapLocationService | None = None,
     ) -> None:
         self.settings = settings
         self.sessions = session_service
@@ -152,6 +154,7 @@ class AgentChatService:
         self._conversation_node_names = conversation_node_names
         self.chat_gate = conversational_gate
         self.agent_loop = tool_loop
+        self.map_location = map_location
 
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         """会话回合审计（默认 SQLite 持久化）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
@@ -169,6 +172,7 @@ class AgentChatService:
         ctx = req.context
         # 确认回合：HTTP 客户端 confirm=true/确认文本只是入口；最终是否接受由服务端待确认状态决定。
         requested_confirmation = bool(req.confirm) or _is_confirm_text(prompt)
+        map_location_command = None if (req.confirm or requested_confirmation) else parse_map_location_command(prompt)
         manual_context_overrides = bool(ctx is not None and ctx.parameters)
         if ctx is not None:
             context_parameters = {
@@ -271,6 +275,8 @@ class AgentChatService:
             "confirmation_requested": confirmation_requested,
             "previous_clarification_rounds": previous_clarification_rounds,
             "manual_context_overrides": manual_context_overrides,
+            "map_location_command": map_location_command,
+            "current_region_id": req.current_region_id,
             "started_monotonic": started_monotonic,
             "deadline_monotonic": deadline_monotonic,
             "initial_state": initial_state,
@@ -755,6 +761,8 @@ class AgentChatService:
         confirmation_error = prepared.get("confirmation_error")
         if confirmation_error:
             return self._error_response(prepared, confirmation_error[0], confirmation_error[1])
+        if prepared.get("map_location_command"):
+            return self._map_location_response(prepared, prepared["map_location_command"])
         if self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
@@ -772,6 +780,76 @@ class AgentChatService:
         if conversational is not None:
             return conversational
         return self._run_deterministic_chat(prepared)
+
+    def _map_location_response(self, prepared: dict[str, Any], command: Any) -> dict[str, Any]:
+        """纯地图定位：只返回地图操作 UI 事件，不创建区域/任务，不改写分析草稿与确认状态。"""
+        if self.map_location is None:
+            return self._error_response(prepared, "MAP_LOCATION_UNAVAILABLE", "地图定位服务未配置，请使用地图搜索框或稍后重试。")
+        try:
+            result = self.map_location.locate(command, region_id=prepared.get("current_region_id"))
+        except Exception as exc:  # noqa: BLE001 - 外部地点搜索失败不能伪造坐标
+            logger.warning("map location lookup failed session=%s error=%s", prepared.get("session_id"), type(exc).__name__)
+            return self._error_response(
+                prepared,
+                "MAP_LOCATION_UNAVAILABLE",
+                "地图定位服务暂不可用，请稍后重试、使用地图搜索框，或直接输入行政区/地址进行区域分析。",
+            )
+        if result.status == "NOT_FOUND":
+            return self._error_response(
+                prepared,
+                "MAP_LOCATION_NOT_FOUND",
+                f"没有找到“{command.query}”。请补充更完整的省/市/区或地标名称（例如“新乡站”“深圳市南山区”）后重试。",
+            )
+        response = None
+        if result.status == "AMBIGUOUS":
+            lines = [f"“{command.query}”有多个匹配地点，请选择更具体的地点："]
+            for index, candidate in enumerate(result.candidates, start=1):
+                address = candidate.formatted_address if candidate.formatted_address and candidate.formatted_address != candidate.location_name else ""
+                lines.append(f"{index}. {candidate.location_name}" + (f"（{address}）" if address else ""))
+            lines.append("请回复更具体的名称，例如“定位到新乡站”或“定位到新乡东站”。不会自动猜测并锁定其他城市。")
+            reply = "\n".join(lines)
+            events = [
+                {
+                    "type": "map_choice_required",
+                    "data": {
+                        "operation": "MAP_CHOOSE_LOCATION",
+                        "query": command.query,
+                        "candidates": [candidate.ui_dump() for candidate in result.candidates],
+                    },
+                },
+                {"type": "agent_text", "data": {"text": reply}},
+            ]
+            response = self._error_response(prepared, "MAP_LOCATION_CHOICE_REQUIRED", reply)
+        else:
+            selected = result.selected
+            if selected is None:
+                return self._error_response(prepared, "MAP_LOCATION_UNAVAILABLE", "地图定位未返回可用地点，请重试。")
+            reply = (
+                f"已定位到：{selected.location_name}"
+                + (f"（{selected.formatted_address}）" if selected.formatted_address and selected.formatted_address != selected.location_name else "")
+                + "。已请求地图移动到该地点并添加定位标记；本次仅做地图定位，不会创建分析任务或修改当前分析区域。"
+            )
+            data = selected.ui_dump()
+            data.update({"operation": "MAP_FLY_TO"})
+            events = [
+                {"type": "map_fly_to", "data": data},
+                {"type": "agent_text", "data": {"text": reply}},
+            ]
+            response = self._error_response(prepared, "MAP_LOCATION", reply)
+        # Convert the generic error envelope into a successful map-operation response.
+        response.update(
+            {
+                "supported": True,
+                "parseSource": "MAP_LOCATION",
+                "warning": None,
+                "warnings": [],
+                "reply": reply,
+                "uiEvents": events,
+            }
+        )
+        if isinstance(response.get("budget"), dict):
+            response["budget"]["errorCode"] = None
+        return AgentChatResponse.model_validate(response).model_dump(mode="json")
 
     # ----------------------------------------------------------- chat streaming
     @staticmethod
@@ -794,6 +872,10 @@ class AgentChatService:
         confirmation_error = prepared.get("confirmation_error")
         if confirmation_error:
             yield self._sse("agent_error", {"sessionId": session_id, "turnId": turn_id, "code": confirmation_error[0], "message": confirmation_error[1]})
+            return
+        if prepared.get("map_location_command"):
+            yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "map_location", "status": "started"})
+            yield self._sse("agent_result", self._map_location_response(prepared, prepared["map_location_command"]))
             return
         if self._should_use_agent_loop(prepared):
             try:

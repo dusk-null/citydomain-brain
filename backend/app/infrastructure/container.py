@@ -23,6 +23,7 @@ from app.application.agent_request_parsing import RequestParsingService
 from app.application.agent_session_service import AgentSessionService
 from app.application.analysis_toolbox import AnalysisToolbox
 from app.application.map_data_service import MapDataService
+from app.application.map_location_service import MapLocationService
 from app.application.region_service import RegionService
 from app.application.services import ApplicationServices
 from app.application.spatial_normalizer import SpatialNormalizer
@@ -100,6 +101,7 @@ class Container:
         self.skills = build_default_skill_registry()
         self.agent_session = AgentSessionService(self.store)
         self.agent_query = AgentQueryService(task_store=self.store, session_store=self.store)
+        self.map_location = MapLocationService(places=self.amap, region_store=self.store)
         self.agent_tool_loop = AgentToolLoop(
             settings,
             query_service=self.agent_query,
@@ -121,6 +123,7 @@ class Container:
             conversation_node_names=CONVERSATION_NODE_NAMES,
             conversational_gate=self.chat_gate,
             tool_loop=self.agent_tool_loop,
+            map_location=self.map_location,
         )
         self.agent_parse = AgentParseService(
             region_store=self.store,

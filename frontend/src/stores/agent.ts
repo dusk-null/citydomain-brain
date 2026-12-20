@@ -266,6 +266,28 @@ export const useAgentStore = defineStore('agent', () => {
       })
       lastUiEvents.value = resp.uiEvents ?? []
       lastTurnAudit.value = resp.turnAudit ?? null
+      if (resp.parseSource === 'MAP_LOCATION') {
+        // Pure map operation: keep the analysis draft/region/confirmation state untouched.
+        const mapEvent = resp.uiEvents?.find((event) => event.type === 'map_fly_to' || event.data?.operation === 'MAP_FLY_TO')
+        if (mapEvent?.data) {
+          const longitude = Number(mapEvent.data.longitude)
+          const latitude = Number(mapEvent.data.latitude)
+          if (Number.isFinite(longitude) && Number.isFinite(latitude)) {
+            mapStore.flyToLocation({
+              locationName: String(mapEvent.data.locationName || '地点'),
+              formattedAddress: mapEvent.data.formattedAddress ? String(mapEvent.data.formattedAddress) : undefined,
+              longitude,
+              latitude,
+              zoom: Number(mapEvent.data.zoom) || 16,
+              provider: mapEvent.data.provider ? String(mapEvent.data.provider) : undefined,
+              dataSource: mapEvent.data.dataSource ? String(mapEvent.data.dataSource) : undefined,
+              coordinateSystem: mapEvent.data.coordinateSystem ? String(mapEvent.data.coordinateSystem) : undefined,
+            })
+          }
+        }
+        if (resp.reply) chat.addAssistant(resp.reply, 'info')
+        return true
+      }
       if (resp.parseSource === 'SMALL_TALK' || resp.parseSource === 'LLM_CHAT' || resp.parseSource === 'LLM_AGENT') {
         // 寒暄：后端快速友好回复，不改动当前会话草稿/区域/参数，也不创建任务
         chat.addAssistant(resp.reply, 'info')

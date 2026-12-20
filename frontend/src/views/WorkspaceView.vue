@@ -49,6 +49,7 @@ watch(
   routeTaskId,
   (id) => {
     mapStore.selectCandidate(null)
+    mapStore.clearFocusLocation()
     if (id) {
       void taskStore.attach(id)
     } else {

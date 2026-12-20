@@ -1,0 +1,22 @@
+"""地图地点搜索结果模型（Provider 原始坐标为 GCJ-02，Application 负责转换）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PlaceCandidate:
+    name: str
+    formatted_address: str
+    longitude: float
+    latitude: float
+    coordinate_system: str = "GCJ02"
+    provider: str = "AMAP"
+    data_source: str = "AMAP_POI_TEXT"
+    city: str | None = None
+    district: str | None = None
+    adcode: str | None = None
+
+
+__all__ = ["PlaceCandidate"]

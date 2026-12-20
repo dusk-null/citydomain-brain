@@ -47,6 +47,7 @@ let mapInstance: any = null
 let mouseTool: any = null
 let userLocationMarker: any = null
 let userAccuracyCircle: any = null
+let focusLocationMarker: any = null
 let bestUserAccuracy = Number.POSITIVE_INFINITY
 let resizeObserver: ResizeObserver | null = null
 
@@ -596,7 +597,7 @@ function formatAccuracy(accuracyMeters: number): string {
 
 /** 应用一个定位结果；若后到结果更精确（accuracy 更小）则更新地图、蓝色圆点与精度圈。 */
 function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number): void {
-  if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
+  if (unmounted || !mapInstance || regionStore.current || taskStore.result || mapStore.focusLocation) return
   const accuracy = Number.isFinite(accuracyMeters) && accuracyMeters > 0 ? accuracyMeters : 0
   // 精度未知（0）不能覆盖已有的精确结果；更差的结果不更新
   if (bestUserAccuracy < Number.POSITIVE_INFINITY && (accuracy <= 0 || accuracy >= bestUserAccuracy)) return
@@ -659,14 +660,46 @@ function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number):
  * 避免桌面端在浏览器定位失败时用 IP 粗位置冒充设备位置。失败由 geolocationStore 给出明确错误。
  */
 function locateInitialPosition(): void {
-  if (regionStore.current || taskStore.result) return
+  if (regionStore.current || taskStore.result || mapStore.focusLocation) return
   bestUserAccuracy = Number.POSITIVE_INFINITY
   void geolocationStore.ensurePosition(10000).then((location) => {
-    if (!location || unmounted || regionStore.current || taskStore.result) return
+    if (!location || unmounted || regionStore.current || taskStore.result || mapStore.focusLocation) return
     const [lng, lat] = wgs84ToGcj02(location.longitude, location.latitude)
     applyLocatedPosition(lng, lat, location.accuracy)
   })
 }
+
+function applyFocusLocation(): void {
+  const focus = mapStore.focusLocation
+  if (!focus || !mapInstance || !amapApi) return
+  const [lng, lat] = wgs84ToGcj02(focus.longitude, focus.latitude)
+  mapInstance.setZoomAndCenter(Number.isFinite(focus.zoom) ? focus.zoom : 16, [lng, lat])
+  try {
+    focusLocationMarker?.setMap?.(null)
+  } catch {
+    /* ignore */
+  }
+  const element = document.createElement('div')
+  element.style.cssText = 'position:relative;width:14px;height:18px;'
+  const dot = document.createElement('span')
+  dot.style.cssText = 'position:absolute;left:1px;top:1px;width:12px;height:12px;border-radius:50%;background:#1e5a54;border:2px solid #fff;box-sizing:border-box;box-shadow:0 0 0 1px #1e5a54;'
+  const pointer = document.createElement('span')
+  pointer.style.cssText = 'position:absolute;left:5px;top:11px;width:4px;height:7px;background:#1e5a54;transform:rotate(45deg);'
+  const label = document.createElement('span')
+  label.style.cssText = 'position:absolute;left:18px;top:-2px;white-space:nowrap;font-size:11px;font-weight:600;color:#173f3a;background:rgba(251,250,246,.96);border:1px solid #b8c9c3;padding:1px 6px;line-height:17px;'
+  label.textContent = focus.locationName
+  element.append(dot, pointer, label)
+  focusLocationMarker = new amapApi.Marker({
+    position: [lng, lat],
+    map: mapInstance,
+    anchor: 'bottom-center',
+    title: focus.locationName,
+    zIndex: 220,
+    content: element,
+  })
+}
+
+watch(() => mapStore.focusLocation, () => applyFocusLocation())
 
 function zoomBy(factor: number): void {
   if (!mapInstance) return
@@ -779,6 +812,7 @@ async function initMap(): Promise<void> {
   ready.value = true
   syncOverlays()
   fitToContent()
+  applyFocusLocation()
   await setupMouseTool()
   try {
     mapInstance?.resize?.()
@@ -824,6 +858,12 @@ onBeforeUnmount(() => {
   }
   userLocationMarker = null
   userAccuracyCircle = null
+  try {
+    focusLocationMarker?.setMap?.(null)
+  } catch {
+    /* ignore */
+  }
+  focusLocationMarker = null
   try {
     mouseTool?.close(true)
   } catch {
