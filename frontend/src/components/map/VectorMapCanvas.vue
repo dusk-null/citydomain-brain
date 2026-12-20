@@ -219,6 +219,8 @@ const ORDER = [
   'bridges',
   'candidate_service_areas',
   'demand_proxy',
+  'walking_blind_spots',
+  'walking_after_coverage',
   'facilities',
   'candidates',
 ]
@@ -380,6 +382,8 @@ const legendCatalog = [
   { layerId: 'facilities', label: '现有药店 POI', shape: 'dot', color: '#dc2626' },
   { layerId: 'candidate_service_areas', label: '推荐候选点服务范围', shape: 'polygon', color: '#10b981' },
   { layerId: 'demand_proxy', label: '需求代理网格（非人口）', shape: 'dot', color: '#6366f1' },
+  { layerId: 'walking_blind_spots', label: '步行路网服务盲区（代理需求）', shape: 'dot', color: '#ef4444' },
+  { layerId: 'walking_after_coverage', label: '新增后步行路网覆盖（代理需求）', shape: 'dot', color: '#10b981' },
   { layerId: 'roads', label: '道路', shape: 'line', color: '#94a3b8' },
   { layerId: 'waterways', label: '水系', shape: 'line', color: '#38bdf8' },
   { layerId: 'bridges', label: '桥梁 / 隧道', shape: 'line', color: '#7c3aed' },
@@ -839,6 +843,20 @@ onBeforeUnmount(() => {
             r="2.1"
             class="pt-demand"
           />
+          <circle
+            v-else-if="rendered.layer.layerId === 'walking_blind_spots'"
+            :cx="point.x"
+            :cy="point.y"
+            r="3.2"
+            class="pt-walking-blind"
+          />
+          <circle
+            v-else-if="rendered.layer.layerId === 'walking_after_coverage'"
+            :cx="point.x"
+            :cy="point.y"
+            :r="point.props.newlyCovered ? 3.8 : 2.2"
+            :class="['pt-walking-after', { 'newly-covered': point.props.newlyCovered }]"
+          />
           <circle v-else :cx="point.x" :cy="point.y" r="3" class="pt-generic" />
         </template>
       </g>
@@ -1130,6 +1148,20 @@ onBeforeUnmount(() => {
   fill: #6366f1;
   opacity: 0.42;
   pointer-events: none;
+}
+.pt-walking-blind {
+  fill: #ef4444;
+  opacity: 0.82;
+  pointer-events: none;
+}
+.pt-walking-after {
+  fill: #94a3b8;
+  opacity: 0.38;
+  pointer-events: none;
+}
+.pt-walking-after.newly-covered {
+  fill: #10b981;
+  opacity: 0.92;
 }
 .pt-generic {
   fill: #64748b;

@@ -18,8 +18,16 @@ const selected = computed<CandidateItem | null>(() => {
 const DIM_LABELS: Record<string, { label: string; hint: string }> = {
   demandDensity: { label: '需求密度', hint: '服务半径内代理需求权重（含已被覆盖的需求）' },
   coverageGap: { label: '覆盖缺口', hint: '候选点到最近既有药店的欧氏距离，越远缺口越大（0–1）' },
-  roadAccessibility: { label: '道路可达性', hint: '到最近道路距离的指数衰减得分（0–1）' },
+  roadAccessibility: { label: '道路邻近度（欧氏）', hint: '到最近道路几何的欧氏距离指数衰减得分（0–1），不是步行路网距离' },
 }
+
+const walking = computed(() => taskStore.result?.metrics?.walkingAccessibility)
+const walkingSummary = computed(() => {
+  const idx = selected.value?.candidateIndex
+  if (idx === undefined) return null
+  return (walking.value?.candidateSummaries ?? []).find((item: Record<string, any>) => Number(item.candidateIndex) === Number(idx)) ?? null
+})
+const recommendation = computed<Record<string, any> | null>(() => selected.value?.recommendationMetrics ?? null)
 
 function scoreColor(score: number): string {
   if (score >= 0.75) return '#059669'
@@ -38,7 +46,7 @@ function clearSelection() {
       <div>
         <div class="cd-title-row">
           <span class="cd-title mono">{{ selected.candidateId }}</span>
-          <span v-if="selected.selectedByOptimization" class="badge badge-green">★ MCLP 组合优化选中 · 标记 #{{ selected.optimizationRank }}</span>
+          <span v-if="selected.selectedByOptimization" class="badge badge-green">★ 组合优化选中 · 标记 #{{ selected.optimizationRank }}</span>
           <span v-else class="badge badge-amber">单点评分第 {{ selected.rank }} 名 · 未入选</span>
         </div>
         <div class="cd-coord mono">WGS84 {{ formatCoordinate(selected.longitude, selected.latitude) }}</div>
@@ -58,8 +66,37 @@ function clearSelection() {
       <div class="cd-kv"><span>若单独新增，可覆盖代理需求权重</span><b>{{ formatNumber(selected.estimatedNewDemandWeight) }}</b></div>
       <div class="cd-kv"><span>可新增覆盖的代理需求网格点</span><b>{{ selected.estimatedNewDemandPoints }} 个</b></div>
       <div class="cd-kv"><span>距最近既有药店</span><b>{{ selected.nearestExistingDistanceMeters === null ? '—' : `${formatNumber(selected.nearestExistingDistanceMeters, 0)} m` }}</b></div>
-      <div class="cd-kv"><span>距最近道路</span><b>{{ selected.roadDistanceMeters === null ? '不可用' : `${formatNumber(selected.roadDistanceMeters, 0)} m` }}</b></div>
+      <div class="cd-kv"><span>距最近道路（欧氏）</span><b>{{ selected.roadDistanceMeters === null ? '不可用' : `${formatNumber(selected.roadDistanceMeters, 0)} m` }}</b></div>
+      <div class="cd-kv"><span>候选点生成来源</span><b>{{ selected.generationSource === 'ROAD_NETWORK_EDGE_SAMPLE' ? '真实步行道路边采样' : selected.generationSource ?? '未记录' }}</b></div>
+      <div class="cd-kv"><span>潜在空间位置性质</span><b>潜在候选位置 · 非可建设地块</b></div>
     </div>
+
+    <section v-if="walkingSummary" class="cd-section">
+      <h4>真实步行路网与多目标优化依据</h4>
+      <div class="cd-grid">
+        <div class="cd-kv"><span>可吸附到步行路网</span><b>{{ walkingSummary.snapped ? `是（${formatNumber(walkingSummary.snapDistanceMeters, 1)} m）` : `否：${walkingSummary.snapReason ?? '不可用'}` }}</b></div>
+        <div class="cd-kv"><span>到最近既有药店的路网距离</span><b>{{ walkingSummary.nearestExistingRoadDistanceMeters === null ? '—（跨分量/不可达）' : `${formatNumber(walkingSummary.nearestExistingRoadDistanceMeters, 0)} m` }}</b></div>
+        <div class="cd-kv"><span>单独新增的路网覆盖代理权重</span><b>{{ formatNumber(walkingSummary.coverageGainWeight) }}</b></div>
+        <div class="cd-kv"><span>单独新增覆盖的需求点数</span><b>{{ walkingSummary.newlyCoveredDemandCount }} 个</b></div>
+        <div class="cd-kv"><span>与既有服务覆盖重叠权重</span><b>{{ formatNumber(walkingSummary.overlapWithBaselineWeight) }}</b></div>
+        <div class="cd-kv"><span>是否被组合优化选中</span><b>{{ selected.selectedByOptimization ? `是 · 第 ${selected.optimizationRank} 位` : '否' }}</b></div>
+      </div>
+      <template v-if="recommendation">
+        <p class="cd-hint">
+          <strong>组合层边际贡献：</strong>在其它推荐点也选中的情况下，本点仍新覆盖代理需求权重
+          {{ formatNumber(Number(recommendation.marginalCoveredWeightGivenOtherSelected ?? 0)) }}（{{ recommendation.marginalNewDemandCountGivenOtherSelected ?? 0 }} 个需求点）；
+          作为最近设施服务 {{ recommendation.nearestAssignedDemandIndices?.length ?? 0 }} 个需求点，权重 {{ formatNumber(Number(recommendation.nearestAssignedWeight ?? 0)) }}。
+        </p>
+        <p v-if="(recommendation.otherSelected ?? []).length" class="cd-hint">
+          <strong>与其他推荐点：</strong>
+          <span v-for="(other, idx) in recommendation.otherSelected" :key="idx">
+            {{ other.otherCandidateIndex }}：路网距离 {{ other.roadDistanceMeters === null ? '跨分量/不可达（未伪造）' : `${formatNumber(other.roadDistanceMeters, 0)} m` }}，需求覆盖 Jaccard 重叠 {{ other.demandCoverageJaccard ?? '—' }}；
+          </span>
+        </p>
+        <p class="cd-hint">路网距离为 OSM 步行道路图边吸附后的最短路 + 两端吸附连接距离；固定步速 1.25 m/s 估算时间，不是实时导航。组合目标按路网覆盖 → 加权平均距离 → 最差距离 → 服务重叠分层优化，不按固定距离阈值人为分散。</p>
+      </template>
+      <p class="cd-hint">“单独新增”覆盖是单点上限，不代表组合净增；组合真实边际与重叠见上。需求为代理估计，候选不是可建设用地，推荐必须实地踏勘。</p>
+    </section>
 
     <section class="cd-section">
       <h4>评分分项与权重</h4>

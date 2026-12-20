@@ -237,6 +237,12 @@ export interface McplpSummary {
   constraints?: Record<string, any>
   selectionMethod?: string
   selectedCandidateIds?: string[]
+  analysisMode?: string
+  objectiveStages?: string[]
+  stagesCompleted?: string[]
+  objectiveBreakdown?: Record<string, any>
+  candidateShortfall?: number
+  selectionShortfall?: number
 }
 
 export interface WhatIfScenario {
@@ -256,6 +262,14 @@ export interface WhatIfScenario {
   gap: number | null
   solver: string
   assumption: string
+  analysisMode?: string
+  meanTravelBeforeMeters?: number | null
+  meanTravelAfterMeters?: number | null
+  meanTravelImprovementMeters?: number | null
+  worstTravelBeforeMeters?: number | null
+  worstTravelAfterMeters?: number | null
+  worstTravelImprovementMeters?: number | null
+  overlapWithExistingRatio?: number | null
 }
 
 export interface ScoreComponent {
@@ -286,6 +300,35 @@ export interface CandidateItem {
   roadDistanceMeters: number | null
   reasons: string[]
   limitations: string[]
+  generationSource?: string
+  locationNature?: string
+  candidateIndex?: number
+  walkingSnapped?: boolean
+  walkingSnapDistanceMeters?: number | null
+  walkingSnapReason?: string | null
+  roadNetworkGainWeightStandalone?: number
+  roadNetworkOverlapWithExistingWeight?: number
+  nearestExistingRoadNetworkDistanceMeters?: number | null
+  recommendationMetrics?: Record<string, any>
+}
+
+export interface WalkingAccessibility {
+  available?: boolean
+  status?: string
+  method?: string
+  version?: string
+  analysisMode?: string
+  baselineNetworkCoverageRatio?: number
+  baselineCoveredWeight?: number
+  totalDemandWeight?: number
+  baselineTravel?: Record<string, any>
+  demandSnap?: Record<string, any>
+  facilitySnap?: Record<string, any>
+  candidateSnap?: Record<string, any>
+  dataQuality?: Record<string, any>
+  selectedEvaluation?: Record<string, any>
+  warnings?: string[]
+  [key: string]: any
 }
 
 export interface ScoringInfo {
@@ -331,6 +374,11 @@ export interface CandidatePayload {
   suggestedFacilityCountRationale?: string
   selectedFacilityCount?: number
   candidateAudit?: CandidateAudit
+  analysisMode?: string
+  optimizationModel?: string
+  walkingAccessibility?: WalkingAccessibility
+  candidateShortfall?: number
+  selectionShortfall?: number
   selectionMethod: string
   algorithmName: string
   algorithmVersion: string
@@ -539,6 +587,7 @@ export interface AnalysisResult {
       selectedFacilityCount?: number
       requestedFacilityCount?: number
     }
+    walkingAccessibility?: WalkingAccessibility
   }
   environment: EnvironmentSummary
   dataMode: {

@@ -216,6 +216,14 @@ class OsmProvider:
                 extra={"retrievalMethod": OSM_LIVE_UNAVAILABLE, "provenance": unavailable_prov},
                 raw_reference=retrieval,
             ),
+            "barriers": self._dataset(
+                dataset_type="WALKING_BARRIER",
+                features=[],
+                empty_warning="OSM 实时拉取未返回 railway/barrier 线性障碍",
+                empty_quality="DEGRADED",
+                extra={"retrievalMethod": OSM_LIVE_UNAVAILABLE, "provenance": unavailable_prov},
+                raw_reference=retrieval,
+            ),
         }
 
     # ------------------------------------------------------- Overpass realtime fallback
@@ -250,6 +258,8 @@ class OsmProvider:
             f"  way[\"waterway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"bridge\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"tunnel\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"railway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  way[\"barrier\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  relation[\"natural\"=\"water\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  relation[\"landuse\"=\"reservoir\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             ");\n"
@@ -289,6 +299,7 @@ class OsmProvider:
         roads_features: list[dict[str, Any]] = []
         water_features: list[dict[str, Any]] = []
         bridge_features: list[dict[str, Any]] = []
+        barrier_features: list[dict[str, Any]] = []
         fetched_at = utc_now_iso()
         water_issues: list[str] = []
         water_relation_count = 0
@@ -353,7 +364,31 @@ class OsmProvider:
                     {
                         "type": "Feature",
                         "geometry": {"type": "LineString", "coordinates": coordinates},
-                        "properties": {k: tags.get(k) for k in ("name", "highway", "oneway", "lanes") if tags.get(k) is not None},
+                        "properties": {
+                            k: tags.get(k)
+                            for k in (
+                                "name", "highway", "oneway", "lanes", "foot", "access", "sidewalk",
+                                "motor_vehicle", "vehicle", "bridge", "tunnel", "layer", "surface",
+                                "service", "junction", "ford", "crossing",
+                            )
+                            if tags.get(k) is not None
+                        },
+                    }
+                )
+            if "railway" in tags or "barrier" in tags:
+                barrier_kind = "railway" if "railway" in tags else "barrier"
+                barrier_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "LineString", "coordinates": coordinates},
+                        "properties": {
+                            "kind": barrier_kind,
+                            **{
+                                key: tags.get(key)
+                                for key in ("railway", "barrier", "bridge", "tunnel", "layer", "name")
+                                if tags.get(key) is not None
+                            },
+                        },
                     }
                 )
             natural = str(tags.get("natural") or "").lower()
@@ -509,6 +544,14 @@ class OsmProvider:
                 extra={"retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat], "provenance": bridge_provenance},
                 raw_reference=retrieval,
             ),
+            "barriers": self._dataset(
+                dataset_type="WALKING_BARRIER",
+                features=barrier_features,
+                empty_warning="Overpass 实时查询未发现 railway/barrier 线性障碍：铁路/围栏穿越无法验证",
+                empty_quality="DEGRADED",
+                extra={"retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                raw_reference=retrieval,
+            ),
         }
         self._cache_set(cache_key, result)
         return result
@@ -607,6 +650,7 @@ class OsmProvider:
         roads_features: list[dict[str, Any]] = []
         water_features: list[dict[str, Any]] = []
         bridge_features: list[dict[str, Any]] = []
+        barrier_features: list[dict[str, Any]] = []
         for way in root.findall("way"):
             tags = {tag.get("k"): tag.get("v") for tag in way.findall("tag") if tag.get("k")}
             refs = [nd.get("ref") for nd in way.findall("nd")]
@@ -627,7 +671,15 @@ class OsmProvider:
             else:
                 continue
             if "highway" in tags:
-                props = {key: tags.get(key) for key in ("name", "highway", "oneway", "lanes") if tags.get(key) is not None}
+                props = {
+                    key: tags.get(key)
+                    for key in (
+                        "name", "highway", "oneway", "lanes", "foot", "access", "sidewalk",
+                        "motor_vehicle", "vehicle", "bridge", "tunnel", "layer", "surface",
+                        "service", "junction", "ford", "crossing",
+                    )
+                    if tags.get(key) is not None
+                }
                 roads_features.append({**feature, "properties": props})
             if is_water_area or is_waterway:
                 kind = "water_area" if is_water_area else "waterway"
@@ -641,6 +693,17 @@ class OsmProvider:
                 props = {key: tags.get(key) for key in keys if tags.get(key) is not None}
                 props["kind"] = kind
                 bridge_features.append({**feature, "properties": props})
+            if "railway" in tags or "barrier" in tags:
+                barrier_kind = "railway" if "railway" in tags else "barrier"
+                barrier_props = {
+                    "kind": barrier_kind,
+                    **{
+                        key: tags.get(key)
+                        for key in ("railway", "barrier", "bridge", "tunnel", "layer", "name")
+                        if tags.get(key) is not None
+                    },
+                }
+                barrier_features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": coords}, "properties": barrier_props})
         retrieval = f"OSM API 0.6 map 在线实时兜底（{self.online_api_url}?bbox={min_lon},{min_lat},{max_lon},{max_lat}）"
         fetched_at = utc_now_iso()
         water_partial_reason = "OSM API 0.6 XML 备用仅解析 way，未解析 relation 水体；需结合高德公园/湖泊 POI 近似排除并实地核查"
@@ -690,6 +753,14 @@ class OsmProvider:
                 empty_warning="OSM API 在线兜底未发现 bridge/tunnel 标签：跨河连通性证据不足",
                 empty_quality="DEGRADED",
                 extra={"retrievalMethod": OSM_API_MAP_FALLBACK, "bbox": list(bbox), "provenance": bridge_provenance},
+                raw_reference=retrieval,
+            ),
+            "barriers": self._dataset(
+                dataset_type="WALKING_BARRIER",
+                features=barrier_features,
+                empty_warning="OSM API 在线兜底未发现 railway/barrier 线性障碍：铁路/围栏穿越无法验证",
+                empty_quality="DEGRADED",
+                extra={"retrievalMethod": OSM_API_MAP_FALLBACK, "bbox": list(bbox)},
                 raw_reference=retrieval,
             ),
         }

@@ -9,6 +9,8 @@ const props = defineProps<{ result: AnalysisResult }>()
 const coverage = computed(() => props.result.metrics.coverage)
 const demand = computed(() => props.result.metrics.demandProxy)
 const optimization = computed(() => props.result.optimization)
+const walking = computed(() => props.result.metrics.walkingAccessibility)
+const walkingMode = computed(() => optimization.value?.analysisMode === 'WALKING_NETWORK' && Boolean(walking.value?.available))
 const isCoverageOnly = computed(
   () =>
     optimization.value?.status === 'SKIPPED_COVERAGE_ONLY' ||
@@ -26,6 +28,9 @@ const suggestedRationale = computed(() => props.result.suggestedFacilityCountRat
 const candidateCount = computed(() => Number(props.result.candidateCount ?? 0))
 const selectedCount = computed(() => Number(props.result.selectedFacilityCount ?? props.result.selectedCandidateIds?.length ?? 0))
 const afterRatio = computed(() => {
+  if (walkingMode.value && walking.value?.selectedEvaluation?.afterCoverageRatio !== undefined) {
+    return Number(walking.value.selectedEvaluation.afterCoverageRatio)
+  }
   if (isNoUnmetDemand.value) return demand.value.baselineCoverageRatio
   if (!optimization.value.hasSolution) return null
   if (demand.value.totalDemandWeight <= 0) return null
@@ -79,6 +84,18 @@ const scoreLabel = computed(() =>
         <div class="ledger-value">{{ formatPercent(demand.baselineCoverageRatio) }}</div>
         <div class="ledger-note">代理估计，非真实人口口径</div>
       </div>
+      <template v-if="walkingMode">
+        <div class="ledger-row">
+          <div class="ledger-label">真实步行路网基线覆盖率 <small>路网最短路</small></div>
+          <div class="ledger-value">{{ formatPercent(Number(walking?.baselineNetworkCoverageRatio ?? 0)) }}</div>
+          <div class="ledger-note">需求代理权重 · 阈值 {{ formatNumber(Number(walking?.thresholdMeters ?? 0), 0) }} m · 吸附 {{ walking?.demandSnap?.snappedCount ?? '—' }}/{{ walking?.demandSnap?.count ?? '—' }}</div>
+        </div>
+        <div class="ledger-row">
+          <div class="ledger-label">路网基准出行距离</div>
+          <div class="ledger-value">{{ formatNumber(Number(walking?.baselineTravel?.meanMeters ?? 0), 0) }} <small>m 均值</small></div>
+          <div class="ledger-note">最差 {{ formatNumber(Number(walking?.baselineTravel?.worstMeters ?? 0), 0) }} m · 固定步速估算 {{ walking?.baselineTravel?.worstMinutes ?? '—' }} 分钟，不是实时导航</div>
+        </div>
+      </template>
       <div class="ledger-row">
         <div class="ledger-label">建议新增数量 <small>业务建议</small></div>
         <div class="ledger-value">{{ suggestedCount }} <small>家</small></div>
@@ -90,7 +107,7 @@ const scoreLabel = computed(() =>
         <div class="ledger-note">由未覆盖区和硬约束真实生成的候选位置数；不是按建议数量构造</div>
       </div>
       <div class="ledger-row" :class="isCoverageOnly ? '' : optimization.hasSolution ? 'row-accent' : isNoUnmetDemand ? '' : 'row-warn'">
-        <div class="ledger-label">{{ isCoverageOnly ? '选址优化' : 'MCLP 组合优化推荐' }}</div>
+        <div class="ledger-label">{{ isCoverageOnly ? '选址优化' : walkingMode ? '步行路网多目标推荐' : 'MCLP 组合优化推荐（欧氏降级）' }}</div>
         <template v-if="isCoverageOnly">
           <div class="ledger-value"><small>未启用</small></div>
           <div class="ledger-note">仅分析现状（newFacilityCount=0），未生成候选点、未运行组合优化</div>
@@ -110,6 +127,7 @@ const scoreLabel = computed(() =>
         <div class="ledger-note">
           <template v-if="isCoverageOnly">仅分析现状，未生成新增设施情景</template>
           <template v-else-if="isNoUnmetDemand">无新增需求，覆盖率保持现状</template>
+          <template v-else-if="walkingMode">较路网基线 {{ (Number(walking?.selectedEvaluation?.coverageImprovement ?? 0) * 100).toFixed(1) }} 个百分点（需求代理权重模型）</template>
           <template v-else-if="improvementPoints !== null">较基线 {{ improvementPoints >= 0 ? '+' : '' }}{{ improvementPoints.toFixed(1) }} 个百分点（假设情景）</template>
           <template v-else>组合优化未得到可行解，不能推算提升</template>
         </div>

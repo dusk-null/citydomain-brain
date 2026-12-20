@@ -264,6 +264,9 @@ class MapDataService:
             datasets["roads"] = roads
         datasets["waterways"] = env_bundle["waterways"]
         datasets["bridges"] = env_bundle["bridges"]
+        walking_barriers = env_bundle.get("barriers")
+        if walking_barriers is not None and walking_barriers.feature_count > 0:
+            datasets["walking_barriers"] = walking_barriers
 
         # 4) 路网连通性诊断（条件能力；失败仅披露，不阻断欧氏覆盖主流程）
         network_stats: dict[str, Any] | None = None

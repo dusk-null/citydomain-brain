@@ -241,9 +241,91 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
             )
         )
 
+    # ------------------------------------------------ walking network layers
+    walking = ws.walking_access or {}
+    if walking.get("available") and demand is not None:
+        records = walking.get("demandRecords") or []
+        blind_features: list[dict[str, Any]] = []
+        after_features: list[dict[str, Any]] = []
+        after_distances = (walking.get("selectedEvaluation") or {}).get("afterDistancesMeters") or []
+        after_masks = (walking.get("selectedEvaluation") or {}).get("afterCoveredMask") or []
+        for rec in records:
+            idx = int(rec.get("demandIndex", -1))
+            if not (0 <= idx < len(demand.points)):
+                continue
+            point = demand.points[idx]
+            geometry = {"type": "Point", "coordinates": [round(point.lng, 7), round(point.lat, 7)]}
+            base_props = {
+                "demandId": point.demandId,
+                "weight": point.weight,
+                "baselineDistanceMeters": rec.get("baselineDistanceMeters"),
+                "baselineCovered": bool(rec.get("baselineCovered")),
+                "snapped": bool(rec.get("snapped")),
+                "reason": rec.get("reason"),
+            }
+            if rec.get("blindSpot"):
+                blind_features.append({"type": "Feature", "geometry": geometry, "properties": {**base_props, "layerRole": "walking_blind_spot"}})
+            after_features.append(
+                {
+                    "type": "Feature",
+                    "geometry": geometry,
+                    "properties": {
+                        **base_props,
+                        "afterDistanceMeters": after_distances[idx] if idx < len(after_distances) else None,
+                        "afterCovered": bool(after_masks[idx]) if idx < len(after_masks) else None,
+                        "newlyCovered": bool(after_masks[idx] and not rec.get("baselineCovered")) if idx < len(after_masks) else False,
+                    },
+                }
+            )
+        walk_warnings = list(walking.get("warnings") or []) + ["步行路网服务基于 OSM 道路图边吸附与固定步速距离估算，不是真实人口、实时导航或官方服务范围"]
+        layers.append(
+            _layer(
+                layer_id="walking_blind_spots",
+                layer_type="walking_blind_spots",
+                title="步行路网服务盲区（需求代理权重）",
+                source="WALKING_NETWORK",
+                features=blind_features,
+                quality_status=str(walking.get("status") or "DEGRADED"),
+                warnings=walk_warnings,
+                data_mode=mode,
+                extra={
+                    "isProxy": True,
+                    "notPopulation": True,
+                    "thresholdMeters": walking.get("thresholdMeters"),
+                    "count": len(blind_features),
+                    "note": "仅表示既有药店在真实步行路网阈值内不可达的正权重需求代理点；不是真实人口盲区",
+                },
+            )
+        )
+        if after_features:
+            layers.append(
+                _layer(
+                    layer_id="walking_after_coverage",
+                    layer_type="walking_after_coverage",
+                    title="新增后步行路网覆盖（需求代理点）",
+                    source="WALKING_NETWORK",
+                    features=after_features,
+                    quality_status=str(walking.get("status") or "DEGRADED"),
+                    warnings=walk_warnings,
+                    data_mode=mode,
+                    extra={
+                        "isProxy": True,
+                        "notPopulation": True,
+                        "thresholdMeters": walking.get("thresholdMeters"),
+                        "baselineCoveredCount": sum(1 for rec in records if rec.get("baselineCovered")),
+                        "afterCoveredCount": sum(1 for rec in records if rec.get("baselineCovered") or rec.get("afterCovered")),
+                    },
+                )
+            )
+
     # ------------------------------------------------------------ candidates
     if ws.candidate_result is not None:
         candidate_features: list[dict[str, Any]] = []
+        _walking_candidate = {
+            int(item.get("candidateIndex", -1)): item
+            for item in ((ws.walking_access or {}).get("candidateSummaries") or [])
+            if item.get("candidateIndex") is not None
+        }
         for c in ws.candidate_result.candidates:
             candidate_features.append(
                 {
@@ -257,19 +339,26 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
                         "optimizationRank": c.optimizationGroupRank,
                         "selectionGroup": "MCLP" if c.selectedByOptimization else "NOT_SELECTED",
                         "estimatedNewDemandWeight": round(c.estimatedNewDemandWeight, 6),
+                        "generationSource": c.generationSource,
+                        "locationNature": c.locationNature,
+                        "walkingSnapped": bool(_walking_candidate.get(c.index, {}).get("snapped")) if _walking_candidate else None,
+                        "nearestExistingRoadNetworkDistanceMeters": _walking_candidate.get(c.index, {}).get("nearestExistingRoadDistanceMeters") if _walking_candidate else None,
                     },
                 }
             )
         cand_warnings = []
-        if ws.selection_method != "MCLP_CP_SAT":
+        optimized_methods = {"MCLP_CP_SAT", "ROAD_MULTI_OBJECTIVE_CP_SAT"}
+        if ws.selection_method not in optimized_methods:
             cand_warnings.append("组合优化未得到可行解：图层中的 rank 仅为单点评分排序，不代表组合最优")
+        if ws.selection_method == "ROAD_MULTI_OBJECTIVE_CP_SAT":
+            cand_warnings.append("主推荐来自真实步行路网多目标模型；候选为道路边采样的潜在空间位置，不是可建设用地")
         if mock_note:
             cand_warnings.append(mock_note)
         layers.append(
             _layer(
                 layer_id="candidates",
                 layer_type="candidate",
-                title="候选点（单点评分与 MCLP 选中标记）",
+                title="候选点（单点评分与多目标选中标记）",
                 source="DERIVED",
                 features=candidate_features,
                 quality_status="GOOD",
@@ -277,7 +366,7 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
                 data_mode=mode,
                 extra={
                     "selectionMethod": ws.selection_method,
-                    "singlePointRankingOnly": ws.selection_method != "MCLP_CP_SAT",
+                    "singlePointRankingOnly": ws.selection_method not in optimized_methods,
                 },
             )
         )
@@ -309,11 +398,11 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
             _layer(
                 layer_id="candidate_service_areas",
                 layer_type="candidate_service_area",
-                title="推荐候选点服务范围（欧氏距离）",
+                title="推荐候选点欧氏服务范围示意（非步行路网）",
                 source="DERIVED",
                 features=area_features,
                 quality_status="GOOD",
-                warnings=["仅为 MCLP 选中候选点的欧氏服务范围示意，不代表真实道路可达范围"] + ([mock_note] if mock_note else []),
+                warnings=["仅为选中候选点的欧氏服务范围示意，不代表真实道路可达范围；步行路网覆盖率与出行距离请看 walkingAccessibility"] + ([mock_note] if mock_note else []),
                 data_mode=mode,
                 extra={"selectionMethod": ws.selection_method, "thresholdMeters": coverage.threshold_meters},
             )

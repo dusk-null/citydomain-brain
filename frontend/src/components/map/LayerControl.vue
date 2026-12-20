@@ -18,6 +18,8 @@ const SWATCH: Record<string, { color: string; shape: 'polygon' | 'line' | 'dot' 
   candidates: { color: '#059669', shape: 'ring' },
   candidate_service_areas: { color: '#059669', shape: 'polygon' },
   demand_proxy: { color: '#6366f1', shape: 'dot' },
+  walking_blind_spots: { color: '#ef4444', shape: 'dot' },
+  walking_after_coverage: { color: '#10b981', shape: 'dot' },
   roads: { color: '#94a3b8', shape: 'line' },
   waterways: { color: '#38bdf8', shape: 'line' },
   bridges: { color: '#7c3aed', shape: 'line' },

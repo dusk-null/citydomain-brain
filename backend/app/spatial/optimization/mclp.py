@@ -38,6 +38,9 @@ class McplpSolution:
     demand_covered_count: int = 0
     model_scale: int = 1_000_000
     constraints: dict = field(default_factory=dict)
+    algorithm_name: str = ALGORITHM_NAME
+    algorithm_version: str = ALGORITHM_VERSION
+    extra: dict = field(default_factory=dict)
 
     @property
     def has_solution(self) -> bool:
@@ -45,8 +48,8 @@ class McplpSolution:
 
     def summary(self) -> dict:
         return {
-            "algorithmName": ALGORITHM_NAME,
-            "algorithmVersion": ALGORITHM_VERSION,
+            "algorithmName": self.algorithm_name,
+            "algorithmVersion": self.algorithm_version,
             "solver": "Google OR-Tools CP-SAT",
             "status": self.status,
             "hasSolution": self.has_solution,
@@ -65,6 +68,7 @@ class McplpSolution:
             "demandCoveredCount": self.demand_covered_count,
             "modelScale": self.model_scale,
             "constraints": self.constraints,
+            **self.extra,
         }
 
 

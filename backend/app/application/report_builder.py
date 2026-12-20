@@ -26,6 +26,9 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     coverage = metrics.get("coverage", {})
     demand = metrics.get("demandProxy", {})
     optimization = metrics.get("optimization", {})
+    walking = metrics.get("walkingAccessibility", {}) or {}
+    walking_mode = bool(optimization.get("analysisMode") == "WALKING_NETWORK" and walking.get("available"))
+    walking_selected = walking.get("selectedEvaluation") or {}
     what_if = metrics.get("whatIf", []) or []
     environment = evidence.get("environment", {})
     quality = evidence.get("quality", {})
@@ -56,6 +59,8 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     after_ratio = baseline_ratio
     if has_solution and total_weight > 0:
         after_ratio = min(1.0, (demand.get("baselineCoveredWeight", 0.0) + objective) / total_weight)
+    if walking_mode and walking_selected:
+        after_ratio = float(walking_selected.get("afterCoverageRatio", after_ratio) or 0.0)
 
     mode_prefix = ""
     if is_mock:
@@ -72,8 +77,22 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
         f"（覆盖 {covered_km2:.2f} km²，未覆盖 {uncovered_km2:.2f} km²）。"
     )
     summary_parts.append(f"需求代理覆盖基线为 {_pct(baseline_ratio)}（{demand.get('basisLabel', '代理需求网格')}，非真实人口口径）。")
+    if walking_mode:
+        summary_parts.append(
+            f"真实 OSM 步行路网基线覆盖率为 {_pct(float(walking.get('baselineNetworkCoverageRatio', 0.0) or 0.0))}，"
+            f"平均路网出行距离 {walking.get('baselineTravel', {}).get('meanMeters')} 米，"
+            f"最差路网出行距离 {walking.get('baselineTravel', {}).get('worstMeters')} 米（需求代理权重、边吸附、固定步速估算）。"
+        )
     if coverage_only:
         summary_parts.append("本次仅分析现状覆盖（newFacilityCount=0），未启用候选点生成、单点评分与 MCLP 组合优化，不提供选址推荐。")
+    elif has_solution and walking_mode:
+        summary_parts.append(
+            f"在新增不超过 {k} 家药店预算下，真实步行路网分层多目标模型状态 {opt_status}，实际选出 {selected_count} 个："
+            f"{'、'.join(selected_ids) if selected_ids else '无'}；路网覆盖代理权重由 {walking.get('baselineCoveredWeight', 0.0):.2f} "
+            f"提升到 {walking_selected.get('afterCoveredWeight', 0.0):.2f}，路网覆盖率由 "
+            f"{_pct(float(walking.get('baselineNetworkCoverageRatio', 0.0) or 0.0))} 提升到 {_pct(float(walking_selected.get('afterCoverageRatio', 0.0) or 0.0))}；"
+            f"平均出行距离改善 {walking_selected.get('meanTravelImprovementMeters')} 米，最差出行距离改善 {walking_selected.get('worstTravelImprovementMeters')} 米。"
+        )
     elif has_solution:
         summary_parts.append(
             f"在新增不超过 {k} 家药店的预算下，MCLP 组合优化状态 {opt_status}，从候选点中选出 {selected_count} 个："
@@ -81,11 +100,18 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
             f"需求代理覆盖率由 {_pct(baseline_ratio)} 提升至 {_pct(after_ratio)}。"
         )
     elif opt_status == "NO_UNMET_DEMAND":
-        summary_parts.append(
-            f"现状面积与需求代理覆盖已充分，无尚未满足的新增覆盖需求；业务建议新增数量为 {suggested_count} 家，"
-            f"未生成候选点（候选点 {candidate_count} 个），MCLP 状态 {opt_status}，实际选中0个。"
-            "本次不提供新增选址推荐；面积配额初始估算不应被解读为已验证的建设需求。"
-        )
+        if walking_mode:
+            summary_parts.append(
+                f"真实步行路网现状覆盖与出行指标已充分（路网覆盖率 {_pct(float(walking.get('baselineNetworkCoverageRatio', 0.0) or 0.0))}），"
+                f"没有可改善的候选收益；业务建议新增数量为 {suggested_count} 家，候选点 {candidate_count} 个，实际选中0个。"
+                "本次不提供新增选址推荐；候选点与需求均为代理估计，不是真实人口或正式建设结论。"
+            )
+        else:
+            summary_parts.append(
+                f"现状面积与需求代理覆盖已充分，无尚未满足的新增覆盖需求（欧氏降级模式）；业务建议新增数量为 {suggested_count} 家，"
+                f"未生成候选点（候选点 {candidate_count} 个），MCLP 状态 {opt_status}，实际选中0个。"
+                "本次不提供新增选址推荐；面积配额初始估算不应被解读为已验证的建设需求。"
+            )
     else:
         summary_parts.append(f"MCLP 组合优化未得到可行解（状态：{opt_status}）。候选点列表仅按单点评分排序，不代表组合最优，不应直接作为选址方案。")
     summary = "".join(summary_parts)
@@ -138,7 +164,11 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
         f"分母 {coverage.get('regionAreaSquareMeters', 0):,.2f} m²，服务阈值 {threshold:g} 米。",
         "距离类型：欧氏距离（EUCLIDEAN）。覆盖区为每家既有药店服务半径缓冲区的并集，裁剪到分析区域；未覆盖区为区域与覆盖区之差。",
         f"现状：{facility_count} 家药店；面积覆盖率 {_pct(ratio)}；未覆盖面积 {uncovered_km2:.2f} km²。",
-        "重要限制：欧氏距离缓冲不等于真实道路可达性、步行时间或实际消费行为；网络距离覆盖在 MVP 中未启用。",
+        (
+            "重要限制：欧氏面积覆盖率与步行路网覆盖率分母/距离口径不同，不能混用；"
+            + ("本次主优化使用真实步行道路网络口径（边吸附、路网最短路、固定步速估算），不是实时导航；面积覆盖率仍仅作现状面积参照。"
+               if walking_mode else "本次主优化显式降级为欧氏距离模式；欧氏距离缓冲不等于真实道路可达性、步行时间或实际消费行为。")
+        ),
     ]
     if environment:
         coverage_section.append("环境摘要：" + str(environment.get("summary", "")))
@@ -169,9 +199,29 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
             )
         if top_candidates:
             candidate_section.append("单点评分前几名：" + "；".join(f"第{c.get('rank')}名 {c.get('candidateId')}（评分 {c.get('score')}）" for c in top_candidates) + "。")
-        if has_solution:
+        if has_solution and walking_mode:
+            ev = walking_selected
             candidate_section.append(
-                f"MCLP 组合优化（设施预算 k={k}）：状态 {opt_status}，目标值 {optimization.get('objectiveValue')} （新增覆盖的代理需求权重），选中候选点：{'、'.join(selected_ids) or '无'}。"
+                f"真实步行路网多目标模型（设施预算 k={k}）：状态 {opt_status}，实际选中：{'、'.join(selected_ids) or '无'}。"
+                f"路网覆盖率 {_pct(float(walking.get('baselineNetworkCoverageRatio', 0.0) or 0.0))} → {_pct(float(ev.get('afterCoverageRatio', 0.0) or 0.0))}，"
+                f"平均出行距离 {ev.get('baselineMeanTravelMeters')} → {ev.get('afterMeanTravelMeters')} 米，"
+                f"最差出行距离 {ev.get('baselineWorstTravelMeters')} → {ev.get('afterWorstTravelMeters')} 米，"
+                f"与既有服务重叠比例 {ev.get('overlapWithExistingRatio')}。"
+            )
+            candidate_section.append(
+                "分层目标顺序：1) 最大化增量路网覆盖代理权重；2) 保持覆盖最优下最小化加权平均出行距离（p-Median 代理）；"
+                "3) 保持覆盖与平均距离不劣化下最小化最差出行距离（p-Center）；4) 保持前三者不劣化下最小化选中候选之间的共同需求覆盖（服务重叠）。"
+                "不设置任意固定候选间距阈值；候选为道路边潜在空间位置，不是可建设用地。"
+            )
+            if int(walking.get("candidateCount", 0) or 0) < int(k or 0):
+                candidate_section.append(f"可用候选点只有 {walking.get('candidateCount')} 个，少于请求预算 {k}；系统只从真实可用候选点求解，未伪造第 {k} 个候选。")
+            if selected_count < int(k or 0):
+                candidate_section.append(f"实际选中 {selected_count} 个，少于请求预算 {k} 个：可能是候选不足，或分层目标下额外设施没有边际收益；不伪造推荐点。")
+        elif has_solution:
+            candidate_section.append(
+                f"MCLP 组合优化（欧氏距离降级模式，设施预算 k={k}）：状态 {opt_status}，"
+                f"目标值 {optimization.get('objectiveValue')} （新增覆盖的代理需求权重），"
+                f"选中候选点：{'、'.join(selected_ids) or '无'}。"
             )
             candidate_section.append("组合优化目标：最大化尚未被既有药店覆盖的代理需求权重；约束：最多选择 k 个候选点，需求点仅在被至少一个选中候选点覆盖时计入。")
         else:
@@ -190,14 +240,24 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     if coverage_only:
         whatif_section.append("本次仅分析现状（newFacilityCount=0），未启用候选点、单点评分与组合优化，因此不生成 What-if 方案比较。")
     elif what_if:
-        whatif_section.append("同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数口径下，不同新增设施数量的 MCLP 模拟结果如下（仅比较代理需求覆盖权重，不代表真实人口或未来收益）：")
+        whatif_section.append(
+            "同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数口径下，不同新增设施数量的模型模拟结果如下"
+            + ("（真实步行路网分层多目标口径；不是等权综合分数，不代表真实人口或未来收益）：" if walking_mode else "（MCLP 欧氏降级口径；仅比较代理需求覆盖权重）：")
+        )
         for s in what_if:
             if s.get("hasSolution"):
                 improvement = s.get("improvement", 0.0)
                 whatif_section.append(
                     f"新增 {s.get('facilityCount')} 家：状态 {s.get('status')}，选中 {', '.join(s.get('selectedCandidateIds', [])) or '无'}；"
-                    f"需求代理覆盖率 {_pct(s.get('coverageRatioBefore', 0))} → {_pct(s.get('coverageRatioAfter', 0))}"
-                    f"（{improvement * 100:+.1f} 个百分点），新增覆盖权重 {s.get('newlyCoveredWeight', 0):.2f}。"
+                    + (
+                        f"路网覆盖率 {_pct(s.get('coverageRatioBefore', 0))} → {_pct(s.get('coverageRatioAfter', 0))}"
+                        f"（{improvement * 100:+.1f} 个百分点），平均出行距离 {s.get('meanTravelBeforeMeters')} → {s.get('meanTravelAfterMeters')} 米，"
+                        f"最差出行距离 {s.get('worstTravelBeforeMeters')} → {s.get('worstTravelAfterMeters')} 米，"
+                        f"新增覆盖权重 {s.get('newlyCoveredWeight', 0):.2f}，与既有服务重叠 {s.get('overlapWithExistingRatio')}。"
+                        if walking_mode
+                        else f"需求代理覆盖率 {_pct(s.get('coverageRatioBefore', 0))} → {_pct(s.get('coverageRatioAfter', 0))}"
+                        f"（{improvement * 100:+.1f} 个百分点），新增覆盖权重 {s.get('newlyCoveredWeight', 0):.2f}。"
+                    )
                 )
             else:
                 whatif_section.append(f"新增 {s.get('facilityCount')} 家：状态 {s.get('status')}，未获得可行解，不能给出覆盖变化结论。")

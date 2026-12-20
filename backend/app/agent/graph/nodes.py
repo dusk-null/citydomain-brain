@@ -34,6 +34,13 @@ from app.domain.facility_count import reconcile_suggested_facility_count
 from app.domain.provenance import provenance_from_meta
 from app.domain.task import ClarificationFieldModel, ClarificationState
 from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
+from app.spatial.accessibility.walking import (
+    DEFAULT_MAX_SNAP_METERS,
+    build_walking_network,
+    compute_walking_accessibility,
+    evaluate_walking_selection,
+    generate_walking_candidate_seeds,
+)
 from app.spatial.candidates.generator import generate_candidates
 from app.spatial.coordinate.gcj02 import transform_gcj02_to_wgs84
 from app.spatial.coordinate.projection import project_to_metric
@@ -56,6 +63,11 @@ from app.spatial.optimization.mclp import (
 )
 from app.spatial.optimization.mclp import (
     McplpSolution,
+)
+from app.spatial.optimization.road_multiobjective import (
+    ROAD_MULTI_OBJECTIVE_NAME,
+    ROAD_MULTI_OBJECTIVE_VERSION,
+    solve_road_multiobjective,
 )
 
 logger = logging.getLogger(__name__)
@@ -255,6 +267,106 @@ class WorkflowNodes(FinalizationNodesMixin):
                 "warnings": [f"网络可达性分析失败（{type(exc).__name__}），主流程仍使用欧氏覆盖口径"],
             }
         return ws.network_access
+
+    def _build_ws_walking_network(self, ws: TaskWorkspace, epsg: int, data_mode: str) -> Any | None:
+        """Build and cache the pedestrian network for REAL tasks; MOCK never masquerades as a real walk network."""
+        if data_mode != "REAL":
+            ws.walking_network = None
+            ws.walking_access = {
+                "available": False,
+                "status": "NOT_APPLICABLE_MOCK",
+                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
+                "version": "2.0.0",
+                "warnings": ["MOCK 模式的模拟道路不用于真实步行可达性评价；主优化显式降级为欧氏距离模式"],
+            }
+            return None
+        if ws.walking_network is not None:
+            return ws.walking_network
+        roads = ws.datasets.get("roads")
+        if roads is None or roads.feature_count == 0 or roads.geojson is None:
+            ws.walking_network = None
+            ws.walking_access = {
+                "available": False,
+                "status": "NO_WALKING_NETWORK",
+                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
+                "version": "2.0.0",
+                "warnings": ["没有可用 OSM 道路几何，无法构建步行网络；主优化显式降级为欧氏距离模式，未伪装步行时间"],
+            }
+            return None
+        water = ws.datasets.get("waterways")
+        bridges = ws.datasets.get("bridges")
+        barriers = ws.datasets.get("walking_barriers")
+        try:
+            network = build_walking_network(
+                roads.geojson,
+                epsg,
+                water_geojson=water.geojson if water is not None else None,
+                bridges_geojson=bridges.geojson if bridges is not None else None,
+                barriers_geojson=barriers.geojson if barriers is not None else None,
+            )
+            ws.walking_network = network
+            return network
+        except Exception as exc:  # noqa: BLE001 - quality failure must be disclosed, not hidden
+            logger.warning("步行网络构建失败 task=%s: %s: %s", ws.task_id, type(exc).__name__, exc)
+            ws.walking_network = None
+            ws.walking_access = {
+                "available": False,
+                "status": "WALKING_NETWORK_BUILD_FAILED",
+                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
+                "version": "2.0.0",
+                "warnings": [f"步行网络构建失败（{type(exc).__name__}）；主优化显式降级为欧氏距离模式"],
+            }
+            return None
+
+    def _compute_ws_walking_accessibility(
+        self,
+        ws: TaskWorkspace,
+        *,
+        threshold: float,
+        epsg: int,
+        existing_xy: np.ndarray,
+        candidate_xy: np.ndarray,
+        data_mode: str,
+        max_snap_meters: float = DEFAULT_MAX_SNAP_METERS,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        network = ws.walking_network
+        if data_mode != "REAL" or network is None or not network.available:
+            access = {
+                "available": False,
+                "status": "NO_WALKING_NETWORK" if data_mode == "REAL" else "NOT_APPLICABLE_MOCK",
+                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
+                "version": "2.0.0",
+                "analysisMode": "WALKING_NETWORK" if data_mode == "REAL" else "NOT_APPLICABLE_MOCK",
+                "warnings": ["缺少可用真实步行网络，主优化显式降级为 EUCLIDEAN_FALLBACK；未估算或伪装步行时间"],
+            }
+            return access, None
+        points = ws.demand_grid.points if ws.demand_grid is not None else []
+        demand_xy = np.asarray([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float)
+        weights = np.asarray([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float)
+        try:
+            access, matrix = compute_walking_accessibility(
+                network,
+                demand_xy=demand_xy,
+                demand_weights=weights,
+                facility_xy=existing_xy,
+                candidate_xy=candidate_xy,
+                threshold_meters=threshold,
+                max_snap_meters=max_snap_meters,
+                data_mode=data_mode,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("步行可达性计算失败 task=%s: %s: %s", ws.task_id, type(exc).__name__, exc)
+            access = {
+                "available": False,
+                "status": "WALKING_ACCESSIBILITY_FAILED",
+                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
+                "version": "2.0.0",
+                "warnings": [f"步行可达性计算失败（{type(exc).__name__}）；主优化显式降级为 EUCLIDEAN_FALLBACK"],
+            }
+            return access, None
+        if not access.get("available"):
+            return access, None
+        return access, matrix
 
     def _solve_network_mclp(
         self,
@@ -762,7 +874,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                 "name": "ENVIRONMENT_SUMMARY",
                 "version": "1.0.0",
                 "role": "环境诊断",
-                "config": {"networkType": "walking", "networkCoverageEnabled": False},
+                "config": {"networkType": "walking", "networkCoverageEnabled": True, "networkCoverageMode": "WALKING_IF_AVAILABLE_ELSE_EXPLICIT_FALLBACK"},
             },
             "explanation": {
                 "name": "EVIDENCE_TEMPLATE",
@@ -781,8 +893,10 @@ class WorkflowNodes(FinalizationNodesMixin):
         plan = dict(state.get("algorithm_plan") or {})
         plan["algorithms"] = algorithms
         plan["networkCoverage"] = {
-            "enabled": False,
-            "reason": self.capabilities.get("network_coverage").disabled_reason,
+            "enabled": True,
+            "mode": "WALKING_NETWORK_PRIMARY_IF_AVAILABLE_ELSE_EXPLICIT_EUCLIDEAN_FALLBACK",
+            "reason": "执行时按真实 OSM 步行网络质量决定：REAL 且有可用步行边则启用边吸附路网多目标；"
+            "无网络/MOCK 时显式降级为欧氏 MCLP 并披露，不静默、不伪造步行时间",
         }
         plan["runtimePreconditions"] = {
             "euclidean_coverage": self.capabilities.check("euclidean_coverage", availability),
@@ -1079,6 +1193,50 @@ class WorkflowNodes(FinalizationNodesMixin):
                     f"OSM 水系数据不完整或缺失（completeness={water_completeness}）且高德公园/湖泊 POI 兜底无可用约束："
                     "候选点未完整执行水体排除，可能落在湖区/公园，须实地核查"
                 )
+        effective_mode = str(state.get("effective_data_mode") or "REAL")
+        self._build_ws_walking_network(ws, epsg, effective_mode)
+        road_seed_points: list[tuple[float, float]] = []
+        if effective_mode == "REAL" and ws.walking_network is not None and ws.walking_network.available:
+            try:
+                effective_existing_xy = _to_metric_points(facilities, epsg)
+                seed_demand_xy = np.asarray([(p.x, p.y) for p in demand_grid.points], dtype=float) if demand_grid.points else np.empty((0, 2), dtype=float)
+                seed_weights = np.asarray([p.weight for p in demand_grid.points], dtype=float) if demand_grid.points else np.empty(0, dtype=float)
+                baseline_walk, _baseline_matrix = compute_walking_accessibility(
+                    ws.walking_network,
+                    demand_xy=seed_demand_xy,
+                    demand_weights=seed_weights,
+                    facility_xy=effective_existing_xy,
+                    candidate_xy=np.empty((0, 2), dtype=float),
+                    threshold_meters=threshold,
+                    max_snap_meters=float(strategy.internal.get("walkingMaxSnapMeters", DEFAULT_MAX_SNAP_METERS)),
+                    data_mode=effective_mode,
+                )
+                blind_xy: list[tuple[float, float]] = []
+                blind_weights: list[float] = []
+                for rec in baseline_walk.get("demandRecords") or []:
+                    idx = int(rec.get("demandIndex", -1))
+                    if 0 <= idx < len(seed_demand_xy) and rec.get("snapped") and not rec.get("baselineCovered"):
+                        blind_xy.append((float(seed_demand_xy[idx][0]), float(seed_demand_xy[idx][1])))
+                        blind_weights.append(float(seed_weights[idx]))
+                # 真实路网服务盲点优先；若所有可吸附需求已覆盖，则仍沿道路采样所有需求影响。
+                if blind_xy:
+                    seed_demand_xy = np.asarray(blind_xy, dtype=float)
+                    seed_weights = np.asarray(blind_weights, dtype=float)
+                road_seed_points = generate_walking_candidate_seeds(
+                    ws.walking_network,
+                    coverage.region_metric,
+                    grid_spacing_meters=float(internal.get("candidateGridMeters", 500.0)),
+                    max_candidates=int(internal.get("maxCandidates", 80)),
+                    demand_xy=seed_demand_xy,
+                    demand_weights=seed_weights,
+                    water_metric=water_metric,
+                    existing_xy=effective_existing_xy,
+                    min_distance_to_existing_meters=float(internal.get("minDistanceToExistingMeters", 80.0)),
+                    demand_influence_meters=max(100.0, min(1000.0, threshold * 0.75)),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("路网候选种子生成失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
+                road_seed_points = []
         candidate_result = generate_candidates(
             uncovered_metric=coverage.uncovered_metric,
             epsg=epsg,
@@ -1096,6 +1254,8 @@ class WorkflowNodes(FinalizationNodesMixin):
             road_score_decay_meters=float(internal.get("roadScoreDecayMeters", 300.0)),
             facility_label=strategy.facilityLabel,
             limitations_common=strategy.disclaimers,
+            region_metric=coverage.region_metric,
+            road_candidate_points_metric=road_seed_points if road_seed_points else None,
             check_cancel=lambda: self._checkpoint(task_id),
         )
         ws.candidate_result = candidate_result
@@ -1266,9 +1426,53 @@ class WorkflowNodes(FinalizationNodesMixin):
                 constraints=dict(summary.get("constraints") or {}),
             )
 
-        solution = solve_for(k)
+        candidate_xy = np.asarray([(c.x, c.y) for c in cands_by_index], dtype=float) if cands_by_index else np.empty((0, 2), dtype=float)
+        effective_mode = str(state.get("effective_data_mode") or "REAL")
+        walking_access, walking_matrix = self._compute_ws_walking_accessibility(
+            ws,
+            threshold=threshold,
+            epsg=epsg,
+            existing_xy=existing_xy,
+            candidate_xy=candidate_xy,
+            data_mode=effective_mode,
+            max_snap_meters=float(strategy.internal.get("walkingMaxSnapMeters", DEFAULT_MAX_SNAP_METERS)),
+        )
+        ws.walking_access = walking_access
+        ws.walking_matrix = walking_matrix
+        walking_primary = bool(effective_mode == "REAL" and walking_access.get("available") and walking_matrix and walking_matrix.get("available"))
+
+        def solve_primary(k_value: int) -> McplpSolution:
+            if not walking_primary:
+                return solve_for(k_value)
+            assert walking_matrix is not None
+            return solve_road_multiobjective(
+                demand_weights=[float(v) for v in walking_matrix["weights"]],
+                baseline_distances=walking_matrix["baselineDistancesMeters"],
+                candidate_distances=walking_matrix["candidateDistancesMeters"],
+                candidate_candidate_distances=walking_matrix["candidateCandidateDistancesMeters"],
+                threshold_meters=threshold,
+                k=int(k_value),
+                time_limit_seconds=float(time_limit),
+            )
+
+        solution = solve_primary(k)
         self._checkpoint(task_id)
         ws.optimization = solution
+        if walking_primary:
+            walking_access["primaryModel"] = ROAD_MULTI_OBJECTIVE_NAME
+            walking_access["analysisMode"] = "WALKING_NETWORK"
+        else:
+            walking_access["primaryModel"] = "EUCLIDEAN_FALLBACK_MCLP_CP_SAT"
+            walking_access["analysisMode"] = "EUCLIDEAN_FALLBACK"
+            walking_access["fallbackReason"] = (
+                "MOCK_SYNTHETIC_NETWORK_NOT_USED_FOR_REAL_WALKING"
+                if effective_mode != "REAL"
+                else (walking_access.get("status") or "NO_WALKING_NETWORK")
+            )
+            walking_access["warnings"] = list(walking_access.get("warnings") or []) + [
+                "主优化显式降级为欧氏距离 MCLP；未使用步行网络口径，不提供步行时间，不能把该结果描述为真实步行可达性优化。"
+            ]
+        self._checkpoint(task_id)
 
         for cand in cands:
             cand.selectedByOptimization = False
@@ -1281,7 +1485,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                     cand.selectedByOptimization = True
                     cand.optimizationGroupRank = rank
                     selected_ids.append(cand.candidateId)
-            selection_method = "MCLP_CP_SAT"
+            selection_method = ROAD_MULTI_OBJECTIVE_NAME if walking_primary else "MCLP_CP_SAT"
         elif solution.status == "NO_UNMET_DEMAND":
             selection_method = "NONE_NO_UNMET_DEMAND"
         elif not cands:
@@ -1289,8 +1493,16 @@ class WorkflowNodes(FinalizationNodesMixin):
         else:
             selection_method = "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED"
 
-        # 阶段 22：对选定解（及现状基线）计算真实 OSM 道路最短路径口径的网络覆盖
-        candidate_xy = np.asarray([(c.x, c.y) for c in cands_by_index], dtype=float) if cands_by_index else np.empty((0, 2), dtype=float)
+        # 阶段 22：旧版辅助网络诊断保留用于向后兼容；主模型已经独立使用 walkingAccessibility。
+        # 对路网主模式，额外记录选中解的道路评价；不对路网主解重复求欧氏网络辅助推荐。
+        if walking_primary and walking_matrix is not None:
+            walking_access["selectedEvaluation"] = evaluate_walking_selection(walking_matrix, [int(i) for i in solution.selected_indices] if solution.has_solution else [])
+            walking_access["selectedCandidateIds"] = list(selected_ids)
+            for entry in walking_access["selectedEvaluation"].get("perCandidate", []) or []:
+                idx = int(entry.get("candidateIndex", -1))
+                if idx in by_index:
+                    entry["candidateId"] = by_index[idx].candidateId
+            ws.walking_access = walking_access
         self._compute_network_access(
             task_id,
             ws,
@@ -1301,18 +1513,28 @@ class WorkflowNodes(FinalizationNodesMixin):
             selected_indices=[int(i) for i in solution.selected_indices] if solution.has_solution else [],
             data_mode=str(state.get("effective_data_mode") or "REAL"),
         )
-        self._solve_network_mclp(
-            task_id,
-            ws,
-            threshold=threshold,
-            epsg=epsg,
-            existing_xy=existing_xy,
-            candidate_result=candidate_result,
-            primary_solution=solution,
-            k=k,
-            time_limit=time_limit,
-            data_mode=str(state.get("effective_data_mode") or "REAL"),
-        )
+        if not walking_primary:
+            self._solve_network_mclp(
+                task_id,
+                ws,
+                threshold=threshold,
+                epsg=epsg,
+                existing_xy=existing_xy,
+                candidate_result=candidate_result,
+                primary_solution=solution,
+                k=k,
+                time_limit=time_limit,
+                data_mode=effective_mode,
+            )
+        else:
+            network_access = ws.network_access or {}
+            if network_access:
+                network_access["legacyAuxiliaryOnly"] = True
+                network_access["note"] = (
+                    "旧版道路几何节点网络辅助诊断；不是本任务主选址模型。"
+                    "主模型请查看 metrics.walkingAccessibility（边吸附步行图、多目标 CP-SAT）。"
+                )
+                ws.network_access = network_access
 
         # What-if：同一数据快照、候选集、需求代理权重与算法版本下比较不同设施数量
         scenarios: list[dict[str, Any]] = []
@@ -1320,33 +1542,70 @@ class WorkflowNodes(FinalizationNodesMixin):
             requested_counts = {int(c) for c in (strategy.internal.get("whatIfCounts") or []) if int(c) > 0}
             requested_counts.add(k)
             for count in sorted(requested_counts):
-                sol = solution if count == k else solve_for(count)
+                sol = solution if count == k else solve_primary(count)
                 self._checkpoint(task_id)
                 if sol.has_solution:
                     scenario_ids = [by_index[j].candidateId for j in sol.selected_indices if j in by_index]
-                    new_weight = float(sol.objective_weight)
-                    after_ratio = (candidate_result.baselineCoveredWeight + new_weight) / candidate_result.totalDemandWeight if candidate_result.totalDemandWeight > 0 else 0.0
-                    scenarios.append(
-                        {
-                            "facilityCount": count,
-                            "selectedCount": len(scenario_ids),
-                            "selectedCandidateIds": scenario_ids,
-                            "status": sol.status,
-                            "hasSolution": True,
-                            "objectiveValue": round(new_weight, 6),
-                            "newlyCoveredWeight": round(new_weight, 6),
-                            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
-                            "totalDemandWeight": candidate_result.totalDemandWeight,
-                            "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
-                            "coverageRatioAfter": round(min(1.0, after_ratio), 6),
-                            "improvement": round(after_ratio - candidate_result.baselineCoverageRatio, 6),
-                            "solveTimeMs": round(sol.solve_time_ms, 3),
-                            "gap": round(sol.gap, 6) if sol.gap is not None else None,
-                            "solver": "OR-Tools CP-SAT",
-                            "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口或未来收益",
-                        }
-                    )
+                    if walking_primary and walking_matrix is not None:
+                        ev = evaluate_walking_selection(walking_matrix, [int(i) for i in sol.selected_indices])
+                        scenarios.append(
+                            {
+                                "facilityCount": count,
+                                "selectedCount": len(scenario_ids),
+                                "selectedCandidateIds": scenario_ids,
+                                "status": sol.status,
+                                "hasSolution": True,
+                                "analysisMode": "WALKING_NETWORK",
+                                "objectiveValue": round(float(sol.objective_weight), 6),
+                                "newlyCoveredWeight": round(float(ev["addedCoveredWeight"]), 6),
+                                "baselineCoveredWeight": ev["baselineCoveredWeight"],
+                                "totalDemandWeight": round(float(sum(walking_matrix["weights"])), 6),
+                                "coverageRatioBefore": ev["baselineCoverageRatio"],
+                                "coverageRatioAfter": ev["afterCoverageRatio"],
+                                "improvement": ev["coverageImprovement"],
+                                "meanTravelBeforeMeters": ev["baselineMeanTravelMeters"],
+                                "meanTravelAfterMeters": ev["afterMeanTravelMeters"],
+                                "meanTravelImprovementMeters": ev["meanTravelImprovementMeters"],
+                                "worstTravelBeforeMeters": ev["baselineWorstTravelMeters"],
+                                "worstTravelAfterMeters": ev["afterWorstTravelMeters"],
+                                "worstTravelImprovementMeters": ev["worstTravelImprovementMeters"],
+                                "overlapWithExistingRatio": ev["overlapWithExistingRatio"],
+                                "solveTimeMs": round(sol.solve_time_ms, 3),
+                                "gap": round(sol.gap, 6) if sol.gap is not None else None,
+                                "solver": "OR-Tools CP-SAT",
+                                "assumption": "同一真实步行路网快照、需求代理权重、候选集、服务半径与既有覆盖基线；覆盖为路网最短路口径，不是真实人口或未来收益",
+                            }
+                        )
+                    else:
+                        new_weight = float(sol.objective_weight)
+                        after_ratio = (candidate_result.baselineCoveredWeight + new_weight) / candidate_result.totalDemandWeight if candidate_result.totalDemandWeight > 0 else 0.0
+                        scenarios.append(
+                            {
+                                "facilityCount": count,
+                                "selectedCount": len(scenario_ids),
+                                "selectedCandidateIds": scenario_ids,
+                                "status": sol.status,
+                                "hasSolution": True,
+                                "analysisMode": "EUCLIDEAN_FALLBACK",
+                                "objectiveValue": round(new_weight, 6),
+                                "newlyCoveredWeight": round(new_weight, 6),
+                                "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
+                                "totalDemandWeight": candidate_result.totalDemandWeight,
+                                "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
+                                "coverageRatioAfter": round(min(1.0, after_ratio), 6),
+                                "improvement": round(after_ratio - candidate_result.baselineCoverageRatio, 6),
+                                "solveTimeMs": round(sol.solve_time_ms, 3),
+                                "gap": round(sol.gap, 6) if sol.gap is not None else None,
+                                "solver": "OR-Tools CP-SAT",
+                                "assumption": "欧氏距离降级模式：同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口、步行可达性或未来收益",
+                            }
+                        )
                 else:
+                    baseline_ratio = (
+                        float(walking_access.get("baselineNetworkCoverageRatio", 0.0))
+                        if walking_primary
+                        else round(candidate_result.baselineCoverageRatio, 6)
+                    )
                     scenarios.append(
                         {
                             "facilityCount": count,
@@ -1354,17 +1613,18 @@ class WorkflowNodes(FinalizationNodesMixin):
                             "selectedCandidateIds": [],
                             "status": sol.status,
                             "hasSolution": False,
+                            "analysisMode": "WALKING_NETWORK" if walking_primary else "EUCLIDEAN_FALLBACK",
                             "objectiveValue": 0.0,
                             "newlyCoveredWeight": 0.0,
-                            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
-                            "totalDemandWeight": candidate_result.totalDemandWeight,
-                            "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
+                            "baselineCoveredWeight": walking_access.get("baselineCoveredWeight", 0.0) if walking_primary else candidate_result.baselineCoveredWeight,
+                            "totalDemandWeight": walking_access.get("totalDemandWeight", 0.0) if walking_primary else candidate_result.totalDemandWeight,
+                            "coverageRatioBefore": baseline_ratio,
                             "coverageRatioAfter": None,
                             "improvement": None,
                             "solveTimeMs": round(sol.solve_time_ms, 3),
                             "gap": round(sol.gap, 6) if sol.gap is not None else None,
                             "solver": "OR-Tools CP-SAT",
-                            "assumption": "同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；未获得可行解，不能给出覆盖变化结论",
+                            "assumption": "同一数据快照、需求代理/路网口径、候选集、服务半径与既有覆盖基线；未获得可行解，不能给出覆盖变化结论",
                         }
                     )
         ws.scenarios = scenarios
@@ -1395,12 +1655,44 @@ class WorkflowNodes(FinalizationNodesMixin):
         count_item = state["parameters"].get("newFacilityCount") or {}
         requested_count = int(count_item.get("effectiveValue", k) or 0)
         count_source = str(count_item.get("source") or "UNKNOWN")
-        suggested_count, suggested_basis, suggested_rationale = reconcile_suggested_facility_count(
-            requested_count=requested_count,
-            count_source=count_source,
-            area_coverage_ratio=float(coverage.area_coverage_ratio or 0.0),
-            demand_coverage_ratio=float(candidate_result.baselineCoverageRatio or 0.0),
-        )
+        if count_source == "AUTO_ESTIMATED" and walking_primary and walking_matrix is not None:
+            suggested_eval = evaluate_walking_selection(
+                walking_matrix,
+                [int(i) for i in solution.selected_indices] if solution.has_solution else [],
+            )
+            mean_improvement = float(suggested_eval.get("meanTravelImprovementMeters") or 0.0)
+            worst_improvement = float(suggested_eval.get("worstTravelImprovementMeters") or 0.0)
+            coverage_improvement = float(suggested_eval.get("coverageImprovement") or 0.0)
+            has_marginal_benefit = bool(
+                solution.has_solution
+                and selected_ids
+                and (coverage_improvement > 1e-9 or mean_improvement > 0.01 or worst_improvement > 0.01)
+            )
+            if has_marginal_benefit:
+                suggested_count = len(selected_ids)
+                suggested_basis = "WALKING_NETWORK_MARGINAL_BENEFIT"
+                suggested_rationale = (
+                    "按真实步行路网与多目标结果校正：现状路网覆盖率 "
+                    f"{suggested_eval.get('baselineCoverageRatio', 0.0):.4f} → {suggested_eval.get('afterCoverageRatio', 0.0):.4f}，"
+                    f"加权平均出行距离改善 {mean_improvement:.1f} m，最差出行距离改善 {worst_improvement:.1f} m；"
+                    f"模型实际选出 {len(selected_ids)} 个互不冗余（分层目标下）的推荐点，因此业务建议为 {len(selected_ids)} 家。"
+                    "该建议不来自面积配额，而是路网优化结果；若请求预算大于实际选出数，目标函数认为额外设施不增加覆盖或出行收益。"
+                )
+            else:
+                suggested_count = 0
+                suggested_basis = "AUTO_ESTIMATED_SUPPRESSED_NO_WALKING_BENEFIT"
+                suggested_rationale = (
+                    "按真实步行路网与多目标结果校正：现状路网覆盖率 "
+                    f"{suggested_eval.get('baselineCoverageRatio', 0.0):.4f}，平均/最差出行距离未显示可改善的候选收益或没有可行解；"
+                    "当前没有足够的新增需求，暂不建议新增；没有伪造候选点或推荐坐标。"
+                )
+        else:
+            suggested_count, suggested_basis, suggested_rationale = reconcile_suggested_facility_count(
+                requested_count=requested_count,
+                count_source=count_source,
+                area_coverage_ratio=float(coverage.area_coverage_ratio or 0.0),
+                demand_coverage_ratio=float(candidate_result.baselineCoverageRatio or 0.0),
+            )
         candidate_audit = dict(candidate_result.audit or {})
         audit_counts = dict(candidate_audit.get("counts") or {})
         audit_counts["mclpInputCandidateCount"] = len(cands_by_index)
@@ -1418,11 +1710,36 @@ class WorkflowNodes(FinalizationNodesMixin):
             ]
         )
         candidate_audit["stages"] = audit_stages
+        walking_candidate_by_index = {
+            int(item.get("candidateIndex", -1)): item
+            for item in (walking_access.get("candidateSummaries") or [])
+            if item.get("candidateIndex") is not None
+        }
+        selected_by_index = {
+            int(item.get("candidateIndex", -1)): item
+            for item in ((walking_access.get("selectedEvaluation") or {}).get("perCandidate") or [])
+            if item.get("candidateIndex") is not None
+        }
+        candidate_items: list[dict[str, Any]] = []
+        for cand in cands:
+            item = cand.api_item()
+            walking_item = walking_candidate_by_index.get(cand.index)
+            if walking_item:
+                item["walkingSnapped"] = walking_item.get("snapped")
+                item["walkingSnapDistanceMeters"] = walking_item.get("snapDistanceMeters")
+                item["walkingSnapReason"] = walking_item.get("snapReason")
+                item["roadNetworkGainWeightStandalone"] = walking_item.get("coverageGainWeight")
+                item["roadNetworkOverlapWithExistingWeight"] = walking_item.get("overlapWithBaselineWeight")
+                item["nearestExistingRoadNetworkDistanceMeters"] = walking_item.get("nearestExistingRoadDistanceMeters")
+            selected_item = selected_by_index.get(cand.index)
+            if selected_item:
+                item["recommendationMetrics"] = selected_item
+            candidate_items.append(item)
         candidate_payload = {
             "taskId": task_id,
             "coordinateSystem": "WGS84",
             "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
-            "items": [c.api_item() for c in cands],
+            "items": candidate_items,
             "candidateCount": len(cands),
             "suggestedFacilityCount": suggested_count,
             "suggestedFacilityCountSource": suggested_basis,
@@ -1430,8 +1747,13 @@ class WorkflowNodes(FinalizationNodesMixin):
             "selectedFacilityCount": len(selected_ids),
             "candidateAudit": candidate_audit,
             "selectionMethod": selection_method,
-            "algorithmName": MCLP_NAME,
-            "algorithmVersion": MCLP_VERSION,
+            "analysisMode": "WALKING_NETWORK" if walking_primary else "EUCLIDEAN_FALLBACK",
+            "optimizationModel": ROAD_MULTI_OBJECTIVE_NAME if walking_primary else "MCLP_CP_SAT",
+            "walkingAccessibility": walking_access,
+            "candidateShortfall": max(0, k - len(cands_by_index)),
+            "selectionShortfall": max(0, k - len(selected_ids)),
+            "algorithmName": ROAD_MULTI_OBJECTIVE_NAME if walking_primary else MCLP_NAME,
+            "algorithmVersion": ROAD_MULTI_OBJECTIVE_VERSION if walking_primary else MCLP_VERSION,
             "optimizationStatus": solution.status,
             "optimizationSummary": solution.summary(),
             "optimizationMessage": solution.message,
@@ -1450,18 +1772,27 @@ class WorkflowNodes(FinalizationNodesMixin):
         ws.candidate_payload = candidate_payload
 
         warnings = list(state.get("warnings", []))
+        model_label = "路网多目标模型" if walking_primary else "MCLP"
         if solution.status == "FEASIBLE":
-            warnings.append(f"MCLP 在 {time_limit:g} 秒时间限制内仅找到可行解（gap={solution.gap}），未证明最优")
+            warnings.append(f"{model_label}在 {time_limit:g} 秒时间限制内仅找到可行解，未证明最优")
         elif solution.status == "NO_UNMET_DEMAND":
-            warnings.append(
-                "MCLP 状态 NO_UNMET_DEMAND：现状面积与需求代理覆盖已充分，没有尚未被既有药店覆盖的正权重需求，新增覆盖增益为0；未产生推荐候选点。"
-            )
+            if walking_primary:
+                warnings.append("路网多目标状态 NO_UNMET_DEMAND：现状需求点的路网覆盖已达到服务阈值，且候选点不能改善其出行距离；没有新增需求，未产生推荐点。")
+            else:
+                warnings.append(
+                    "MCLP 状态 NO_UNMET_DEMAND：现状面积与需求代理覆盖已充分，没有尚未被既有药店覆盖的正权重需求，新增覆盖增益为0（欧氏降级模式）；未产生推荐候选点。"
+                )
             if suggested_count == 0 and count_source == "AUTO_ESTIMATED":
                 warnings.append(f"自动建议新增数量已按实际覆盖结果调整为0：{suggested_rationale}")
         elif not solution.has_solution:
-            warnings.append(f"MCLP 未获得可行解（状态 {solution.status}）：候选点列表仅代表单点评分排序，不代表组合最优，不可直接作为推荐方案")
+            warnings.append(f"{model_label}未获得可行解（状态 {solution.status}）：候选点列表仅代表单点评分排序，不代表组合最优，不可直接作为推荐方案")
         if len(cands_by_index) < k and cands_by_index:
             warnings.append(f"满足硬约束的候选点仅 {len(cands_by_index)} 个，少于请求新增设施数量 {k}")
+        if solution.has_solution and len(selected_ids) < k:
+            warnings.append(
+                f"{model_label}实际只选择 {len(selected_ids)} 个候选点，少于请求预算 {k}：没有伪造额外推荐坐标；"
+                "可能原因是可用候选不足，或分层目标下额外候选不增加覆盖/出行收益。"
+            )
         warnings = _merge_warnings(warnings)
         summary = {
             "status": solution.status,
@@ -1551,16 +1882,31 @@ class WorkflowNodes(FinalizationNodesMixin):
         )
         network_access = ws.network_access or {}
         network_available = bool(network_access.get("available"))
-        network_check = {
-            "name": "networkCoverage",
-            "status": "AVAILABLE_AUXILIARY" if network_available else "NOT_AVAILABLE",
-            "note": (
-                f"真实 OSM 路网最短路径可达性已作为辅助指标计算（阈值 {network_access.get('thresholdMeters')} 米，"
-                "非步行时间/非主优化口径）；主覆盖指标仍是欧氏距离缓冲区覆盖率。"
-                if network_available
-                else "网络最短路径可达性不可用（无可用路网或吸附失败）；主覆盖指标为欧氏距离缓冲区覆盖率，不代表真实道路可达性。"
-            ),
-        }
+        walking_quality_primary = bool(
+            (ws.walking_access or {}).get("available")
+            and (ws.candidate_payload or {}).get("analysisMode") == "WALKING_NETWORK"
+        )
+        if walking_quality_primary:
+            network_check = {
+                "name": "networkCoverage",
+                "status": "AVAILABLE_PRIMARY_WALKING",
+                "note": (
+                    "主选址已使用真实 OSM 步行路网边吸附与最短路覆盖矩阵（阈值 "
+                    f"{network_access.get('thresholdMeters', coverage_metrics.get('thresholdMeters'))} 米）；"
+                    "步行时间为固定步速估算，不是实时导航；面积覆盖率仍是欧氏缓冲区口径，仅作现状面积参照。"
+                ),
+            }
+        else:
+            network_check = {
+                "name": "networkCoverage",
+                "status": "AVAILABLE_AUXILIARY" if network_available else "NOT_AVAILABLE",
+                "note": (
+                    f"真实 OSM 路网最短路径可达性已作为辅助指标计算（阈值 {network_access.get('thresholdMeters')} 米，"
+                    "非步行时间/非主优化口径）；主覆盖指标仍是欧氏距离缓冲区覆盖率（显式欧氏降级模式）。"
+                    if network_available
+                    else "网络最短路径可达性不可用（无可用路网或吸附失败）；主覆盖指标为欧氏距离缓冲区覆盖率，不代表真实道路可达性。"
+                ),
+            }
         overall = "GOOD"
         if effective_mode == "MOCK":
             overall = "DEGRADED"
@@ -1628,9 +1974,28 @@ class WorkflowNodes(FinalizationNodesMixin):
         for item in strategy.disclaimers:
             if item not in limitations:
                 limitations.append(item)
+        walking_primary_for_limits = bool(
+            not coverage_only
+            and (ws.walking_access or {}).get("available")
+            and (ws.candidate_payload or {}).get("analysisMode") == "WALKING_NETWORK"
+        )
+        if walking_primary_for_limits:
+            environment = dict(environment or {})
+            environment["networkCoverageEnabled"] = True
+            environment["networkCoverageNote"] = (
+                "主选址模型已启用真实 OSM 步行路网边吸附与分层多目标优化；"
+                "面积覆盖率仍是欧氏缓冲区口径，仅作现状面积参照，不等同于路网可达性。"
+            )
+            environment["networkCoverageMode"] = "WALKING_NETWORK"
         extras = [
-            f"主覆盖与 MCLP 采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径，不代表步行/驾车时间或实际消费行为；"
-            "真实 OSM 道路最短路径可达性作为辅助指标单独披露于 metrics.networkAccessibility，不替换主解。",
+            (
+                "主选址使用真实 OSM 步行路网最短路口径（边吸附、吸附连接距离计入、固定步速估算），不是实时导航或个人出行时间；"
+                "面积覆盖率仍为欧氏距离缓冲区口径，仅作现状面积参照，不能与路网覆盖率混用。"
+                if walking_primary_for_limits
+                else
+                f"主覆盖与 MCLP 采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径（当前为显式欧氏降级模式），不代表步行/驾车时间或实际消费行为；"
+                "真实 OSM 道路最短路径可达性作为辅助指标单独披露于 metrics.networkAccessibility，不替换主解。"
+            ),
             environment.get("bridgeEvidenceNote", ""),
             environment.get("networkCoverageNote", ""),
             "需求代理网格不是人口数据；面积覆盖率与需求加权（代理）覆盖率分母不同，不得混用。",
@@ -1683,16 +2048,48 @@ class WorkflowNodes(FinalizationNodesMixin):
         if ws.scenarios:
             extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
         network_access = ws.network_access or {}
+        walking_access_payload = ws.walking_access or {}
+
+        def _is_walking_primary() -> bool:
+            return bool(ws.candidate_payload and ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" and walking_access_payload.get("available"))
+
         if network_access:
             if network_access.get("available"):
-                extras.append(
-                    "网络可达性=基于 OSM 道路几何构网的最短路径长度（米）与需求代理权重口径；"
-                    "未建模道路等级限速、单行、拥堵、步行时间，且只覆盖可吸附到道路节点的需求点；不替换欧氏 MCLP 主解。"
-                )
+                if _is_walking_primary():
+                    extras.append(
+                        "metrics.networkAccessibility 为旧版道路几何节点网络的向后兼容辅助诊断（最近顶点吸附、无步行时间、未作为主模型）；"
+                        "本次主选址模型为 metrics.walkingAccessibility：OSM 步行边吸附+路网距离覆盖矩阵+分层多目标 CP-SAT。"
+                    )
+                else:
+                    extras.append(
+                        "网络可达性=基于 OSM 道路几何构网的最短路径长度（米）与需求代理权重口径；"
+                        "未建模道路等级限速、单行、拥堵、步行时间，且只覆盖可吸附到道路节点的需求点；当前主优化为显式欧氏降级模式。"
+                    )
                 for item in network_access.get("warnings") or []:
                     extras.append(str(item))
             else:
                 extras.append("网络可达性辅助指标不可用：" + "；".join(str(w) for w in (network_access.get("warnings") or [])))
+        if walking_access_payload:
+            if walking_access_payload.get("available"):
+                extras.append(
+                    "主选址模型：真实 OSM 步行道路图边吸附+无向加权最短路，距离 = 需求点吸附连接距离 + 路网最短路径长度 + 候选/药店吸附连接距离；"
+                    "边权=道路几何长度（米），步行时间按固定步速估算，不是实时导航、坡度/过街等待或真实个人出行时间。"
+                    "候选点仅是真实道路边采样的潜在空间位置，不代表可建设用地/产权/规划许可，也不是真实人口或消费需求。"
+                )
+                extras.append(
+                    "主模型为分层字典序多目标：1) 最大化增量路网覆盖代理权重；2) 在覆盖最优下最小化加权平均出行距离（p-Median 代理）；"
+                    "3) 在平均距离不劣化下最小化最差出行距离（p-Center）；4) 在不劣化上述目标下最小化候选点共同覆盖需求的服务重叠（非固定距离阈值）。"
+                    "各阶段均披露状态、指标和责任限制；不是把不同单位随意相加的单一分数。"
+                )
+                for item in walking_access_payload.get("warnings") or []:
+                    extras.append(str(item))
+                for item in walking_access_payload.get("dataQualityLimitations") or []:
+                    extras.append(str(item))
+            else:
+                extras.append(
+                    "真实步行路网不可用或未启用（" + str(walking_access_payload.get("status") or "NO_WALKING_NETWORK") + "）："
+                    "主优化显式降级为欧氏距离模式；未估算步行时间，不将欧氏距离结果称为步行可达性优化。"
+                )
         for item in extras:
             if item and item not in limitations:
                 limitations.append(item)
@@ -1729,6 +2126,7 @@ class WorkflowNodes(FinalizationNodesMixin):
             },
         ]
         if not coverage_only and candidate_result is not None:
+            walking_algo_primary = bool(ws.candidate_payload and ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" and (ws.walking_access or {}).get("available"))
             algorithms.extend(
                 [
                     {
@@ -1744,13 +2142,20 @@ class WorkflowNodes(FinalizationNodesMixin):
                     },
                     {
                         "role": "组合优化",
-                        "name": MCLP_NAME,
-                        "version": MCLP_VERSION,
+                        "name": ROAD_MULTI_OBJECTIVE_NAME if walking_algo_primary else MCLP_NAME,
+                        "version": ROAD_MULTI_OBJECTIVE_VERSION if walking_algo_primary else MCLP_VERSION,
                         "config": {
                             "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
                             "timeLimitSeconds": self.settings.mclp_time_limit_seconds,
                             "numSearchWorkers": 1,
-                            "objective": "maximize sum_i w_i y_i",
+                            "objective": (
+                                "lexicographic: max incremental walking coverage; "
+                                "min weighted mean travel distance (p-Median surrogate); "
+                                "min worst travel distance (p-Center); min shared-demand overlap; sum y <= k"
+                                if walking_algo_primary
+                                else "maximize sum_i w_i y_i (explicit Euclidean fallback)"
+                            ),
+                            "analysisMode": "WALKING_NETWORK" if walking_algo_primary else "EUCLIDEAN_FALLBACK",
                         },
                     },
                 ]
@@ -1761,7 +2166,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                     "role": "环境诊断",
                     "name": "ENVIRONMENT_SUMMARY",
                     "version": "1.0.0",
-                    "config": {"networkType": "walking", "networkCoverageEnabled": False},
+                    "config": {"networkType": "walking", "networkCoverageEnabled": True, "networkCoverageMode": "WALKING_IF_AVAILABLE_ELSE_EXPLICIT_FALLBACK"},
                 },
                 {
                     "role": "报告模板",
@@ -1791,12 +2196,22 @@ class WorkflowNodes(FinalizationNodesMixin):
                 "selectionMethod": ws.selection_method,
                 "selectedCandidateIds": list(ws.candidate_payload["selectedCandidateIds"]),
                 "selectedCount": len(ws.candidate_payload["selectedCandidateIds"]),
+                "analysisMode": "WALKING_NETWORK" if ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" else "EUCLIDEAN_FALLBACK",
+                "requestedFacilityCount": int(ws.candidate_payload.get("requestedFacilityCount", 0) or 0),
+                "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
+                "candidateShortfall": int(ws.candidate_payload.get("candidateShortfall", 0) or 0),
+                "selectionShortfall": int(ws.candidate_payload.get("selectionShortfall", 0) or 0),
             }
         metrics_payload = {
             "coverage": coverage_metrics,
             "demandProxy": ws.candidate_payload["demandGrid"],
             "optimization": optimization_payload,
             "whatIf": ws.scenarios,
+            "walkingAccessibility": ws.walking_access or {
+                "available": False,
+                "status": "NOT_COMPUTED",
+                "warnings": ["本次未计算步行可达性（可能为覆盖-only任务）"],
+            },
             "networkAccessibility": ws.network_access or {"available": False, "status": "NOT_AVAILABLE"},
             "facilityCounts": {
                 "suggestedFacilityCount": ws.candidate_payload.get("suggestedFacilityCount", 0),

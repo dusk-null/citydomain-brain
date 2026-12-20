@@ -66,6 +66,8 @@ const DEFAULT_VISIBILITY: Record<string, boolean> = {
   candidates: true,
   candidate_service_areas: false,
   demand_proxy: false,
+  walking_blind_spots: true,
+  walking_after_coverage: false,
   roads: false,
   waterways: false,
   bridges: false,

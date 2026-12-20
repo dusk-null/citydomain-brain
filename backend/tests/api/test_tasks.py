@@ -619,6 +619,16 @@ def test_events_for_unknown_task_returns_404(client):
     assert r.json()["code"] == "TASK_NOT_FOUND"
 
 
+def test_mock_task_is_explicit_euclidean_fallback_and_never_claims_fake_walking(client):
+    tid, _final = _completed_mock(client)
+    data = client.get(f"/api/v1/tasks/{tid}/result").json()["data"]
+    assert data["optimization"]["analysisMode"] == "EUCLIDEAN_FALLBACK"
+    walking = data["metrics"]["walkingAccessibility"]
+    assert walking["available"] is False
+    assert "MOCK" in walking.get("status", "").upper() or "NOT_APPLICABLE" in walking.get("status", "").upper()
+    assert any("显式降级" in item or "欧氏距离模式" in item for item in data["limitations"])
+
+
 def test_candidate_audit_counts_match_real_task_outputs(client):
     tid, _final = _completed_mock(client)
     data = client.get(f"/api/v1/tasks/{tid}/result").json()["data"]

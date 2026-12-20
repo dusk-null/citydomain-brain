@@ -38,10 +38,13 @@ class Candidate:
     roadDistanceMeters: float | None = None
     selectedByOptimization: bool = False
     optimizationGroupRank: int | None = None
+    generationSource: str = "UNCOVERED_AREA_GRID"
+    locationNature: str = "POTENTIAL_SPATIAL_CANDIDATE_NOT_BUILDABLE"
 
     def api_item(self) -> dict:
         return {
             "candidateId": self.candidateId,
+            "candidateIndex": self.index,
             "longitude": round(self.lng, 7),
             "latitude": round(self.lat, 7),
             "coordinateSystem": "WGS84",
@@ -58,6 +61,8 @@ class Candidate:
             "roadDistanceMeters": round(self.roadDistanceMeters, 2) if self.roadDistanceMeters is not None else None,
             "reasons": list(self.reasons),
             "limitations": list(self.limitations),
+            "generationSource": self.generationSource,
+            "locationNature": self.locationNature,
         }
 
 
@@ -139,6 +144,8 @@ def generate_candidates(
     road_score_decay_meters: float,
     facility_label: str,
     limitations_common: list[str],
+    region_metric: BaseGeometry | None = None,
+    road_candidate_points_metric: list[tuple[float, float]] | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> CandidateGenerationResult:
     weights_original = {k: float(v) for k, v in scoring_weights.items()}
@@ -161,7 +168,13 @@ def generate_candidates(
         "BUSINESS_CONSTRAINT": 0,
         "WATER_EXCLUSION": 0,
     }
-    raw_generation_executed = uncovered_area > 0
+    road_seed_points = [
+        Point(float(x), float(y))
+        for x, y in (road_candidate_points_metric or [])
+        if math.isfinite(float(x)) and math.isfinite(float(y))
+    ]
+    use_road_seeds = len(road_seed_points) > 0
+    raw_generation_executed = use_road_seeds or uncovered_area > 0
     raw_count = 0
     after_region_count: int | None = 0 if raw_generation_executed else None
     after_constraint_count: int | None = 0 if raw_generation_executed else None
@@ -174,6 +187,7 @@ def generate_candidates(
     if spacing <= 0:
         spacing = 500.0
     selected_points: list[Point] = []
+    point_sources: dict[tuple[float, float], str] = {}
 
     def collect(candidate_points: list[Point]) -> list[Point]:
         kept: list[Point] = []
@@ -203,7 +217,7 @@ def generate_candidates(
             kept.append(p)
         return kept
 
-    if raw_generation_executed:
+    if uncovered_area > 0 and not use_road_seeds:
         for _ in range(30):
             grid, raw_attempt_count, outside_count = _grid_candidates(uncovered_metric, spacing)
             raw_count = raw_attempt_count
@@ -234,9 +248,32 @@ def generate_candidates(
                 after_region_count += 1
                 if collect([rp]):
                     selected_points.append(rp)
+                    point_sources[(round(float(rp.x), 6), round(float(rp.y), 6))] = "UNCOVERED_AREA_REPRESENTATIVE_POINT"
             after_constraint_count = len(selected_points)
             if selected_points:
                 warnings.append("规则网格在硬约束下无有效候选，已使用未覆盖区域内部代表点作为候选")
+    if use_road_seeds:
+        # 道路优先候选生成：只使用真实步行道路边采样点；绝不由坐标/距离阈值编造道路位置。
+        raw_count += len(road_seed_points)
+        region_for_filter = region_metric if region_metric is not None and not region_metric.is_empty else uncovered_metric
+        inside: list[Point] = []
+        for p in road_seed_points:
+            if region_for_filter is not None and not region_for_filter.is_empty and not region_for_filter.covers(p):
+                reason_counts["OUTSIDE_REGION"] += 1
+                continue
+            inside.append(p)
+        after_region_count = (after_region_count or 0) + len(inside)
+        road_kept = collect(inside)
+        for p in road_kept:
+            point_sources[(round(float(p.x), 6), round(float(p.y), 6))] = "ROAD_NETWORK_EDGE_SAMPLE"
+        selected_points.extend(road_kept)
+        if len(selected_points) > max_candidates:
+            reason_counts["BUSINESS_CONSTRAINT"] += len(selected_points) - max_candidates
+            selected_points = selected_points[:max_candidates]
+            warnings.append(f"路网采样候选点超过上限 {max_candidates}，已按确定性顺序截断")
+        after_constraint_count = len(selected_points)
+        if not selected_points:
+            warnings.append("真实步行道路边采样候选全部被水体/既有设施间距/区域边界过滤；未伪造候选点")
     deduped_points: list[Point] = []
     if raw_generation_executed:
         seen_points: set[tuple[float, float]] = set()
@@ -269,6 +306,8 @@ def generate_candidates(
     if not selected_points:
         if not raw_generation_executed:
             warnings.append("未生成候选点：现状面积覆盖率已达100%，未覆盖区面积为0（候选点仅在未覆盖区生成）")
+        elif use_road_seeds:
+            warnings.append("路网优先候选生成未得到满足硬约束的潜在候选位置")
         else:
             warnings.append("未生成任何满足硬约束的候选点（未覆盖区候选网格全部被水体/最小间距等业务约束排除）")
 
@@ -295,6 +334,7 @@ def generate_candidates(
             lat=0.0,
             score=0.0,
             rank=0,
+            generationSource=point_sources.get((round(float(p.x), 6), round(float(p.y), 6)), "UNCOVERED_AREA_GRID"),
         )
         cand.lng, cand.lat = lng, lat
         if len(demand_np):
@@ -415,6 +455,7 @@ def generate_candidates(
         "filterReasonCounts": dict(reason_counts),
         "filterReasons": dict(reason_counts),
         "fallbackUsed": fallback_used,
+        "candidateGenerationMode": "ROAD_NETWORK_EDGE_SAMPLE" if use_road_seeds else "UNCOVERED_AREA_GRID",
         "stages": [
             {"stage": "RAW_GENERATION", "executed": raw_generation_executed, "count": counts["rawCandidateCount"], "reason": stage_reason},
             {"stage": "REGION_FILTER", "executed": raw_generation_executed, "count": after_region_count, "reason": stage_reason},

@@ -64,7 +64,7 @@ function select(candidateId: string) {
         </div>
       </template>
       <template v-else-if="isOptimized">
-        <b>选择方法：MCLP 组合优化（{{ payload.selectionMethod }}）</b>
+        <b>选择方法：组合优化（{{ payload.selectionMethod }}）</b>
         <div>
           状态 <span class="mono">{{ payload.optimizationStatus }}</span> · 请求新增 {{ payload.requestedFacilityCount }} 家，实际选中
           {{ payload.selectedCandidateIds.length }} 个；目标值 {{ payload.optimizationSummary?.objectiveValue }}（新增覆盖代理需求权重）。
@@ -116,7 +116,7 @@ function select(candidateId: string) {
         <span class="row-main">
           <span class="row-top">
             <span class="cand-id mono">{{ item.candidateId }}</span>
-            <span v-if="item.selectedByOptimization" class="badge badge-green">★ MCLP 选中 #{{ item.optimizationRank }}</span>
+        <span v-if="item.selectedByOptimization" class="badge badge-green">★ 组合优化选中 #{{ item.optimizationRank }}</span>
             <span v-else-if="isOptimized" class="badge badge-gray">未入选</span>
             <span v-else class="badge badge-amber">仅单点评分</span>
           </span>
@@ -129,7 +129,7 @@ function select(candidateId: string) {
       </button>
     </div>
     <p v-if="!isCoverageOnly" class="list-note">
-      单点评分与组合优化是两套口径：左上角序号为单点评分名次；绿色「MCLP 选中」才来自 CP-SAT 组合优化。<b>未入选不代表位置差，入选也不代表可建设。</b>
+        单点评分与组合优化是两套口径：左上角序号为单点评分名次；绿色「组合优化选中」才来自 CP-SAT 路网多目标/降级 MCLP。<b>未入选不代表位置差，入选也不代表可建设。</b>
     </p>
   </div>
   <div v-else class="empty-state"><span class="spinner"></span> 正在加载候选点…</div>

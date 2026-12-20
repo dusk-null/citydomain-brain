@@ -45,6 +45,8 @@ const activeCount = computed(() => Number(result.value?.parameters?.newFacilityC
 const suggestedCount = computed(() =>
   Number(result.value?.suggestedFacilityCount ?? result.value?.parameters?.newFacilityCount?.effectiveValue ?? 0),
 )
+const walking = computed(() => result.value?.metrics.walkingAccessibility)
+const walkingMode = computed(() => result.value?.optimization?.analysisMode === 'WALKING_NETWORK' && Boolean(walking.value?.available))
 
 watch(
   () => taskStore.taskId,
@@ -111,10 +113,35 @@ async function retry() {
           <section class="rp-card card">
             <header class="rp-card-head">
               <div class="section-title"><span class="step">▥</span> 候选点评分（Top 10）</div>
-              <span class="badge badge-green">绿色 = MCLP 选中</span>
+              <span class="badge badge-green">绿色 = 组合优化选中</span>
             </header>
             <AnalysisChart kind="candidates" />
             <p class="field-hint">评分由「需求密度 / 覆盖缺口 / 道路可达性」按行业配置权重加权；缺失维度不可用并重新归一化。单点名次与组合优化选中是两种口径。</p>
+          </section>
+
+          <section v-if="walkingMode" class="rp-card card">
+            <header class="rp-card-head">
+              <div class="section-title"><span class="step">WALK</span> 真实步行路网多目标评价</div>
+              <span class="badge badge-green">{{ walking?.analysisMode === 'WALKING_NETWORK' ? '主模型口径' : '降级' }}</span>
+            </header>
+            <p class="narration">
+              {{ walking?.dataQuality?.status }} · 道路要素 {{ walking?.dataQuality?.roadFeatureCount }}（可步行 {{ walking?.dataQuality?.eligibleWalkFeatureCount }}）·
+              排除穿水无桥边 {{ walking?.dataQuality?.waterBlockedEdgeCount ?? 0 }} · 排除铁路/围栏交叉边 {{ walking?.dataQuality?.barrierBlockedEdgeCount ?? 0 }}
+            </p>
+            <div class="env-grid">
+              <div><span>需求点吸附</span><b>{{ walking?.demandSnap?.snappedCount }} / {{ walking?.demandSnap?.count }}（{{ Math.round(Number(walking?.demandSnap?.snapRatio ?? 0) * 100) }}%）</b></div>
+              <div><span>药店吸附</span><b>{{ walking?.facilitySnap?.snappedCount }} / {{ walking?.facilitySnap?.count }}</b></div>
+              <div><span>候选点吸附</span><b>{{ walking?.candidateSnap?.snappedCount }} / {{ walking?.candidateSnap?.count }}</b></div>
+              <div><span>最大吸附距离</span><b>{{ formatNumber(Number(walking?.demandSnap?.maxSnapDistanceMeters ?? 0), 0) }} m（需求）</b></div>
+              <div><span>现状路网覆盖率</span><b>{{ formatNumber(Number(walking?.baselineNetworkCoverageRatio ?? 0) * 100, 1) }}%</b></div>
+              <div><span>选中后路网覆盖率</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.afterCoverageRatio ?? 0) * 100, 1) }}%</b></div>
+              <div><span>平均出行距离</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.baselineMeanTravelMeters ?? 0), 0) }} → {{ formatNumber(Number(walking?.selectedEvaluation?.afterMeanTravelMeters ?? 0), 0) }} m</b></div>
+              <div><span>最差出行距离</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.baselineWorstTravelMeters ?? 0), 0) }} → {{ formatNumber(Number(walking?.selectedEvaluation?.afterWorstTravelMeters ?? 0), 0) }} m</b></div>
+              <div><span>与既有服务重叠</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.overlapWithExistingRatio ?? 0) * 100, 1) }}%</b></div>
+              <div><span>候选间路网距离均值</span><b>{{ walking?.selectedEvaluation?.pairwiseRoadDistanceMetersMean === null ? '跨分量不可达/不足两对' : `${formatNumber(Number(walking?.selectedEvaluation?.pairwiseRoadDistanceMetersMean), 0)} m` }}</b></div>
+            </div>
+            <p class="field-hint">目标阶段：{{ (result.optimization?.objectiveStages ?? []).join(' → ') }}。数据质量限制与未吸附点均保留在指标中，不以直线距离替代缺失步行距离。</p>
+            <ul v-if="walking?.warnings?.length" class="reason-list"><li v-for="(w, i) in walking.warnings" :key="i">{{ w }}</li></ul>
           </section>
 
           <section class="rp-card card">
@@ -130,8 +157,8 @@ async function retry() {
               <div><span>桥梁 / 隧道标签</span><b>{{ result.environment.bridgeCount }} / {{ result.environment.tunnelCount }} 个 way</b></div>
             </div>
             <div class="info-box">
-              <b>覆盖主口径是欧氏距离缓冲区。</b>{{ result.environment.networkCoverageNote }}
-              <template v-if="result.metrics.networkAccessibility?.available">
+              <b>{{ walkingMode ? '面积覆盖率仅为欧氏缓冲参照；主选址为真实步行路网口径。' : '覆盖主口径是欧氏距离缓冲区（显式降级）。' }}</b>{{ result.environment.networkCoverageNote }}
+              <template v-if="result.metrics.networkAccessibility?.available && !walkingMode">
                 真实 OSM 路网最短路径可达性仅作为辅助指标单独披露，不等于真实步行时间，也不替换主优化解。
               </template>
             </div>
@@ -169,7 +196,7 @@ async function retry() {
               <div class="section-title"><span class="step">▥</span> 方案对比图（需求代理覆盖率）</div>
             </header>
             <AnalysisChart kind="whatif" />
-            <p class="field-hint">基线为既有药店覆盖；新增后为 MCLP 选中候选点按同一服务半径扩展后的代理需求覆盖率。该图为代理需求口径，不是人口覆盖率或面积覆盖率。</p>
+            <p class="field-hint">What-if 的数值以每个方案返回的 analysisMode 为准：步行路网模式为路网最短路口径，欧氏降级模式为欧氏代理需求口径；两者不可混用。该图不是真实人口覆盖率或面积覆盖率。</p>
           </section>
         </template>
 

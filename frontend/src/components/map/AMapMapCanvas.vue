@@ -64,6 +64,8 @@ const ORDER = [
   'bridges',
   'candidate_service_areas',
   'demand_proxy',
+  'walking_blind_spots',
+  'walking_after_coverage',
   'facilities',
   'candidates',
 ]
@@ -264,6 +266,32 @@ function buildLayerOverlays(layer: LayerPayload, selectedCandidateId: string | n
             radius: 2.1,
             fillColor: '#6366f1',
             fillOpacity: 0.42,
+            strokeWeight: 0,
+            zIndex,
+            clickable: false,
+            bubble: false,
+          }),
+        )
+      } else if (layerId === 'walking_blind_spots') {
+        overlays.push(
+          new amapApi.CircleMarker({
+            center: [gLng, gLat],
+            radius: 3.2,
+            fillColor: '#ef4444',
+            fillOpacity: 0.8,
+            strokeWeight: 0,
+            zIndex,
+            clickable: false,
+            bubble: false,
+          }),
+        )
+      } else if (layerId === 'walking_after_coverage') {
+        overlays.push(
+          new amapApi.CircleMarker({
+            center: [gLng, gLat],
+            radius: featureProps.newlyCovered ? 3.8 : 2.2,
+            fillColor: featureProps.newlyCovered ? '#10b981' : '#94a3b8',
+            fillOpacity: featureProps.newlyCovered ? 0.9 : 0.4,
             strokeWeight: 0,
             zIndex,
             clickable: false,

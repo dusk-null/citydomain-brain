@@ -25,6 +25,9 @@ class TaskWorkspace:
     candidate_result: CandidateGenerationResult | None = None
     optimization: McplpSolution | None = None
     network_access: dict[str, Any] | None = None
+    walking_network: Any | None = None
+    walking_access: dict[str, Any] | None = None
+    walking_matrix: dict[str, Any] | None = None
     scenarios: list[dict[str, Any]] = field(default_factory=list)
     selection_method: str = ""
     candidate_payload: dict[str, Any] | None = None

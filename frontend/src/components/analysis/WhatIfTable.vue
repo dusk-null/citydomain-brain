@@ -88,7 +88,7 @@ function statusText(status: string): string {
 
         <div v-if="scenario.hasSolution" class="scenario-metrics">
           <div class="metric-cell wide">
-            <span>需求代理覆盖率（前 → 后）</span>
+            <span>{{ scenario.analysisMode === 'WALKING_NETWORK' ? '步行路网覆盖率（前 → 后）' : '需求代理覆盖率（前 → 后）' }}</span>
             <b class="mono">{{ formatPercent(scenario.coverageRatioBefore) }} → {{ formatPercent(scenario.coverageRatioAfter) }}</b>
           </div>
           <div class="metric-cell">
@@ -99,13 +99,24 @@ function statusText(status: string): string {
             <span>新增覆盖权重</span>
             <b class="mono">{{ formatNumber(scenario.newlyCoveredWeight, 2) }}</b>
           </div>
+          <template v-if="scenario.analysisMode === 'WALKING_NETWORK'">
+            <div class="metric-cell wide">
+              <span>平均 / 最差路网出行距离（前 → 后）</span>
+              <b class="mono">{{ formatNumber(Number(scenario.meanTravelBeforeMeters ?? 0), 0) }} → {{ formatNumber(Number(scenario.meanTravelAfterMeters ?? 0), 0) }} m / {{ formatNumber(Number(scenario.worstTravelBeforeMeters ?? 0), 0) }} → {{ formatNumber(Number(scenario.worstTravelAfterMeters ?? 0), 0) }} m</b>
+            </div>
+            <div class="metric-cell">
+              <span>与现有服务重叠</span>
+              <b class="mono">{{ formatPercent(Number(scenario.overlapWithExistingRatio ?? 0)) }}</b>
+            </div>
+          </template>
         </div>
       </article>
     </div>
 
     <div class="whatif-note">
-      <b>口径与假设：</b>各方案在<b>同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数</b>下由 OR-Tools CP-SAT 求解，比较的是「新增覆盖的代理需求权重」对应的需求代理覆盖率，<b>不是面积覆盖率，也不是真实人口覆盖率</b>。
-      MCLP 允许最多选择 k 个候选点（≤ k）；若某个方案状态为可行解（FEASIBLE）而非 OPTIMAL，表示在时间限制内找到可行解但未证明最优。
+      <b>口径与假设：</b>各方案在<b>同一数据快照、同一需求代理网格、同一候选集、同一服务半径与参数</b>下由 OR-Tools CP-SAT 求解；
+      {{ scenarios.some((s) => s.analysisMode === 'WALKING_NETWORK') ? '本次为真实步行路网口径（分层多目标：路网覆盖 → 平均出行距离 → 最差出行距离 → 服务重叠），不是面积或真实人口覆盖率，也不是等权综合分数。' : '本次为欧氏距离显式降级模式，比较的是「新增覆盖的代理需求权重」对应的需求代理覆盖率，不是面积覆盖率，也不是真实人口覆盖率。' }}
+      允许最多选择 k 个候选点（≤ k）；若某个方案状态为可行解（FEASIBLE）而非 OPTIMAL，表示在时间限制内找到可行解但未证明最优。
       What-if 是模型假设下的确定性对比，不是对未来真实结果的保证。
     </div>
   </div>

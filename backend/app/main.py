@@ -84,6 +84,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                     "persistentSessions": persistent,
                     "multiInstanceSafeClaim": persistent,
                     "networkCoverageEnabled": False,
+                    "legacyAuxiliaryNetworkCoverageEnabled": False,
+                    "walkingNetworkOptimizationEnabled": True,
                 },
                 "security": {
                     "apiAuthEnabled": bool(settings.api_auth_enabled),

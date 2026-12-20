@@ -9,9 +9,10 @@ from app.spatial.candidates.generator import generate_candidates
 from app.spatial.coordinate.projection import project_to_metric
 
 
-def _base(region_metric, epsg, **overrides):
+def _base(geometry, epsg, **overrides):
     kwargs = dict(
-        uncovered_metric=region_metric,
+        uncovered_metric=geometry,
+        region_metric=geometry,
         epsg=epsg,
         existing_lnglat=[],
         demand_points=[],
@@ -164,3 +165,26 @@ def test_report_text_for_full_coverage_does_not_claim_three_new_facilities_are_n
     assert "业务建议新增数量为 0 家" in summary
     assert "NO_UNMET_DEMAND" in summary
     assert "MCLP 组合优化未得到可行解" not in summary
+
+
+def test_road_network_seeded_candidates_can_be_generated_when_euclidean_uncovered_area_is_empty():
+    from shapely.geometry import box
+
+    region = box(500_000, 3_900_000, 500_400, 3_900_400)
+    seeds = [(500_100.0, 3_900_100.0), (500_300.0, 3_900_300.0)]
+    result = _base(
+        Polygon(),
+        32650,
+        region_metric=region,
+        road_candidate_points_metric=seeds,
+        water_exclusion_buffer_meters=0.0,
+        max_candidates=2,
+    )
+    assert len(result.candidates) == 2
+    assert result.audit["candidateGenerationMode"] == "ROAD_NETWORK_EDGE_SAMPLE"
+    assert result.audit["rawCandidateCount"] == 2
+    assert result.audit["afterRegionFilterCount"] == 2
+    assert result.audit["finalCandidateCount"] == 2
+    assert all(c.generationSource == "ROAD_NETWORK_EDGE_SAMPLE" for c in result.candidates)
+    assert all(c.locationNature == "POTENTIAL_SPATIAL_CANDIDATE_NOT_BUILDABLE" for c in result.candidates)
+    assert not any("现状面积覆盖率已达100%" in w for w in result.warnings)

@@ -89,6 +89,16 @@ await page.locator('[data-testid="confirm-start"]').click()
 await page.locator('.result-panel .rp-tabs').waitFor({ timeout: 60000 })
 await page.waitForTimeout(1200)
 ok('confirmed task result displayed', (await page.locator('.result-panel .rp-title').innerText()).length > 0)
+const resultTaskId = page.url().split('/tasks/')[1]
+const resultData = await page.evaluate(async (id) => (await (await fetch(`/api/v1/tasks/${id}/result`)).json()).data, resultTaskId)
+ok('primary optimization mode is explicit', resultData?.optimization?.analysisMode === 'WALKING_NETWORK' || resultData?.optimization?.analysisMode === 'EUCLIDEAN_FALLBACK', JSON.stringify({ mode: resultData?.optimization?.analysisMode }))
+const walkingMode = resultData?.optimization?.analysisMode === 'WALKING_NETWORK'
+if (walkingMode) {
+  ok('walking primary exposes snap/coverage/travel evidence', resultData?.metrics?.walkingAccessibility?.available === true && Number.isFinite(resultData.metrics.walkingAccessibility.baselineNetworkCoverageRatio) && Boolean(resultData.metrics.walkingAccessibility.selectedEvaluation))
+  ok('walking UI summary and blind-spot layer are shown', (await page.locator('.result-panel').innerText()).includes('真实步行路网多目标评价') && (await page.locator('.layer-control').innerText()).includes('步行路网服务盲区'))
+} else {
+  ok('Euclidean fallback is explicitly disclosed', String(resultData?.metrics?.walkingAccessibility?.warnings || []).includes('降级') || JSON.stringify(resultData?.limitations || []).includes('降级'))
+}
 
 // Layer toggle really changes rendered layer hook
 const rendered = async () => await page.locator('.map-root').getAttribute('data-rendered-layers') || ''
@@ -112,6 +122,7 @@ await marker.click()
 await page.locator('.candidate-detail .cd-title').waitFor({ timeout: 5000 })
 const mapClickedTitle = (await page.locator('.candidate-detail .cd-title').innerText()).trim()
 ok('map candidate click updates detail', mapClickedTitle.startsWith('cand_'))
+if (walkingMode) ok('candidate detail explains walking-network evidence', (await page.locator('.candidate-detail').innerText()).includes('真实步行路网与多目标优化依据'))
 
 // List click also updates detail
 const rows = page.locator('.candidate-row')

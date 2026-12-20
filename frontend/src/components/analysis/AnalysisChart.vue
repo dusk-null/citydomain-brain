@@ -36,7 +36,7 @@ function buildOption(): any {
           const index = params?.[0]?.dataIndex ?? 0
           const item = items[index]
           if (!item) return ''
-          return `${item.candidateId} · 单点评分第 ${item.rank} 名<br/>评分：${item.score.toFixed(4)}<br/>${item.selectedByOptimization ? '★ MCLP 组合优化选中' : '未入选 MCLP 推荐集'}<br/>新增覆盖代理需求权重：${item.estimatedNewDemandWeight.toFixed(2)}`
+          return `${item.candidateId} · 单点评分第 ${item.rank} 名<br/>评分：${item.score.toFixed(4)}<br/>${item.selectedByOptimization ? '★ 组合优化选中' : '未入选推荐集'}<br/>单点新增覆盖代理需求权重：${item.estimatedNewDemandWeight.toFixed(2)}`
         },
       },
       xAxis: {
