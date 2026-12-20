@@ -12,8 +12,8 @@ if (!executablePath) throw new Error('No Chrome/Edge executable; set E2E_CHROME_
 const browser = await chromium.launch({ headless: true, executablePath })
 const checks = []
 const pageErrors = []
-const PIN = { longitude: 113.926, latitude: 35.302, accuracy: 22 }
-const PROMPT_REGION = '定位新乡站附近1km的药店'
+const PIN = { longitude: 114.0576, latitude: 35.301, accuracy: 22 }
+const PROMPT_REGION = '分析新乡站附近1km药店'
 function ok(name, condition, detail = '') {
   checks.push(Boolean(condition))
   if (!condition) throw new Error(`FAILED: ${name} ${detail}`)
@@ -87,6 +87,34 @@ const focusMarker = (page) => page.locator('.focus-location-marker')
   await page.waitForTimeout(3500)
   ok('refresh restores explicit Xinxiang focus marker', (await focusMarker(page).count()) === 1 && (await focusMarker(page).textContent()).includes('新乡站'))
   ok('initial browser geolocation does not show current marker while explicit focus restored', (await page.locator('.user-location').count()) === 0)
+  await context.close()
+}
+
+// C: after a real analysis region is restored on refresh, the map must fit that region, not browser geolocation.
+{
+  const { context, page } = await makePage()
+  await page.waitForTimeout(2600)
+  ok('analysis-region refresh scenario starts with current-position marker', (await page.locator('.user-location').count()) === 1)
+  await send(page, '定位到新乡站')
+  await send(page, PROMPT_REGION, 9000)
+  ok('analysis region is locked before refresh', (await page.locator('.station-region').innerText()).includes('新乡站') && (await page.locator('.region-confirm-card').count()) === 1)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(4000)
+  ok('refresh restores current analysis region label', (await page.locator('.station-region').innerText()).includes('新乡站'))
+  ok('refresh restores region polygon on a visible map area', (await page.locator('.poly-region').count()) > 0 && Boolean(await page.locator('.poly-region').first().boundingBox()))
+  ok('refresh after region does not auto-show Pingyuan current marker', (await page.locator('.user-location').count()) === 0)
+  ok('refresh after region does not show old explicit map focus', (await focusMarker(page).count()) === 0)
+  await context.close()
+}
+
+// D: direct analysis around Pingyuan Lake fits the Pingyuan Lake region correctly.
+{
+  const { context, page } = await makePage()
+  await page.waitForTimeout(2600)
+  await send(page, '分析平原湖附近1km药店', 9000)
+  ok('direct Pingyuan analysis resolves its region', (await page.locator('.station-region').innerText()).includes('平原湖') && (await page.locator('.region-confirm-card').count()) === 1)
+  const regionBox = await page.locator('.poly-region').first().boundingBox()
+  ok('direct Pingyuan analysis region is visible and fitted', Boolean(regionBox) && regionBox.x < 1440 && regionBox.y < 900 && regionBox.x + regionBox.width > 0 && regionBox.y + regionBox.height > 0)
   await context.close()
 }
 
