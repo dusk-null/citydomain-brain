@@ -30,7 +30,13 @@ from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
 from app.application.agent_session_service import AgentSessionService
 from app.application.location_context_service import browser_gps_from_state, requires_real_browser_gps
-from app.application.map_location_service import MapLocationService, build_map_location_command, parse_map_location_command
+from app.application.map_location_service import (
+    MapLocationCommand,
+    MapLocationService,
+    build_map_location_command,
+    looks_like_location_reassignment_cue,
+    parse_map_location_command,
+)
 from app.application.ports import (
     AgentConversationWorkflowPort,
     AgentLoopOutcomePort,
@@ -117,7 +123,7 @@ _ANALYSIS_HINTS = (
 )
 
 _MAP_LOCATION_GUIDANCE = (
-    "我可以进行地图定位。请补充明确的地点，例如“定位到新乡站”或“地图定位到新乡站”；"
+    "我可以进行地图定位。请补充明确的地点，例如“定位到某地点”或“把当前位置改成某地点”；"
     "如果要做药店分析，请说明区域、半径和分析目标。"
 )
 _MAP_LOCATION_FALLBACK_CUES = (
@@ -810,9 +816,10 @@ class AgentChatService:
         prompt = str(prepared.get("prompt") or "").strip()
         if not prompt:
             return None
-        if any(marker in prompt for marker in _MAP_LOCATION_FALLBACK_EXCLUDE):
+        reassignment_like = looks_like_location_reassignment_cue(prompt)
+        if any(marker in prompt for marker in _MAP_LOCATION_FALLBACK_EXCLUDE) and not reassignment_like:
             return None
-        if not any(cue in prompt for cue in _MAP_LOCATION_FALLBACK_CUES):
+        if not reassignment_like and not any(cue in prompt for cue in _MAP_LOCATION_FALLBACK_CUES):
             return None
         decision = None
         classifier = self.map_location_intent
@@ -825,8 +832,10 @@ class AgentChatService:
             command = build_map_location_command(str(getattr(decision, "query", "") or ""))
             if command is not None:
                 return self._map_location_response(prepared, command)
+        if decision is not None and getattr(decision, "intent", None) == "BROWSER_GPS":
+            return self._map_location_response(prepared, MapLocationCommand(query="我的真实位置", user_current=True))
         if decision is not None and getattr(decision, "intent", None) in (
-            "SPATIAL_ANALYSIS", "FACILITY_SEARCH", "LOCATION_AND_ANALYSIS",
+            "SPATIAL_ANALYSIS", "FACILITY_SEARCH", "LOCATION_AND_ANALYSIS", "ANALYSIS",
         ):
             # 分析和设施搜索仍交给既有 ToolLoop/分析流程，不能被纯定位截获。
             return None
@@ -872,7 +881,7 @@ class AgentChatService:
             return self._error_response(
                 prepared,
                 "MAP_LOCATION_NOT_FOUND",
-                f"没有找到“{command.query}”。请补充更完整的省/市/区或地标名称（例如“新乡站”“深圳市南山区”）后重试。",
+                f"没有找到“{command.query}”。请补充更完整的省/市/区或地标名称后重试。",
             )
         response = None
         if result.status == "AMBIGUOUS":

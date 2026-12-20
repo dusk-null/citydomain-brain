@@ -282,3 +282,87 @@ def test_rule_miss_without_reliable_llm_classification_gives_guidance_not_no_cap
     assert "我可以进行地图定位" in data["reply"]
     assert "没有地图定位" not in data["reply"] and "没法直接" not in data["reply"]
     assert not _events(data, "map_fly_to") and calls == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "将当前位置改成新乡站",
+        "把当前位置设置为新乡站",
+        "将分析位置切换到新乡站",
+        "把当前选定地点改为新乡站",
+        "当前分析中心改为新乡站",
+        "以后以新乡站为当前位置",
+        "当前位置换成新乡站",
+        "地图中心改到新乡站",
+    ],
+)
+def test_position_change_expressions_use_real_api_and_update_flow_without_task(client, monkeypatch, message):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(client, sessionId=f"map_reassign_{abs(hash(message))}", message=message, dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION", data.get("reply")
+    assert data["supported"] is True and data["taskCreated"] is None and data["regionResolved"] is None
+    events = _events(data, "map_fly_to")
+    assert len(events) == 1 and events[0]["data"]["locationName"] == "新乡站"
+    assert events[0]["data"]["locationSource"] == "MAP_POI"
+    assert calls[-1]["keyword"] == "新乡站"
+    assert container.store.list_tasks() == []
+
+
+@pytest.mark.parametrize("place", ["新乡站", "郑州大学第一附属医院", "新乡万达广场", "人民公园", "深圳市南山区", "河南省新乡市红旗区平原路1号"])
+@pytest.mark.parametrize(
+    "template",
+    ["定位到{place}", "将当前位置改成{place}", "把分析中心切换到{place}", "地图中心设置为{place}", "以后以{place}为分析中心"],
+)
+def test_generalized_position_change_place_and_expression_matrix(place, template):
+    message = template.format(place=place)
+    command = parse_map_location_command(message)
+    assert command is not None, message
+    assert command.query == place and command.user_current is False, (message, command)
+
+
+def test_position_change_ambiguous_and_not_found_do_not_emit_map_fly(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    ambiguous = _chat(client, sessionId="map_reassign_ambiguous", message="将当前位置改成新乡火车站", dataMode="MOCK")
+    assert ambiguous["parseSource"] == "MAP_LOCATION" and ambiguous["taskCreated"] is None
+    assert _events(ambiguous, "map_choice_required") and not _events(ambiguous, "map_fly_to")
+    not_found = _chat(client, sessionId="map_reassign_not_found", message="将当前位置改成不存在的地点zzzz", dataMode="MOCK")
+    assert not_found["regionResolved"] is None and not_found["taskCreated"] is None
+    assert not _events(not_found, "map_fly_to")
+    assert "没有找到" in not_found["reply"] or "地图定位" in not_found["reply"]
+
+
+def test_llm_classifier_allows_browser_gps_and_analysis_but_map_location_needs_verbatim_place():
+    browser = MapLocationIntentOutput(intent="BROWSER_GPS", locationQuery="")
+    assert validate_map_intent_output(browser, "重新定位我").intent == "BROWSER_GPS"
+    analysis = MapLocationIntentOutput(intent="ANALYSIS", locationQuery="")
+    assert validate_map_intent_output(analysis, "分析当前位置附近药店").intent == "ANALYSIS"
+    invented = MapLocationIntentOutput(intent="MAP_LOCATION", locationQuery="郑州站")
+    assert validate_map_intent_output(invented, "将当前位置改成新乡站").intent == "OTHER"
+
+
+def test_restricted_llm_fallback_supports_generic_position_change_phrasing(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    fake = _FakeMapIntentClassifier(MapLocationIntentDecision(intent="MAP_LOCATION", query="新乡站"))
+    monkeypatch.setattr(container.agent_chat, "map_location_intent", fake)
+    message = "把默认中心换到新乡站"
+    assert parse_map_location_command(message) is None
+    data = _chat(client, sessionId="map_llm_reassign_fallback", message=message, dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION" and _events(data, "map_fly_to")
+    assert fake.calls == [message]
+
+
+def test_analysis_and_real_gps_phrases_are_not_position_change_commands():
+    assert parse_map_location_command("分析当前位置2km内药店") is None
+    assert parse_map_location_command("统计当前选定地点周边2km设施") is None
+    assert parse_map_location_command("分析我真实当前位置2km内药店") is None
+    assert parse_map_location_command("以我为中心，附近2km的药店分布") is None
+    real_gps = parse_map_location_command("重新定位我")
+    assert real_gps is not None and real_gps.user_current is True
+    assert parse_map_location_command("将当前位置改成新乡站，然后分析周边药店") is None

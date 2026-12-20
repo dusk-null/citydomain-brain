@@ -22,25 +22,61 @@ _LOCATION_ACTIONS = (
     r"(?:重新定位到|重新定位|定位到|定位|导航到|导航|移动到|移动|跳到|跳转到|前往|带我去|带我到)"
 )
 _MAP_LOCATION_PATTERNS = (
-    # 地图定位到新乡站 / 地图上定位新乡站 / 帮我在地图上找到新乡站 / 地图显示新乡站
+    # 地图定位到某地点 / 地图上定位某地点 / 帮我在地图上找到某地点 / 地图显示某地点
     re.compile(
         rf"{_POLITE}(?:在)?(?:地图中心|地图视图|地图画面|地图)(?:上)?\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
     ),
-    # 把地图移动到新乡站 / 将地图中心移动到新乡站
+    # 把地图移动到某地点 / 将地图中心移动到某地点
     re.compile(
         rf"{_POLITE}(?:把|将)\s*(?:地图中心|地图视图|地图画面|地图)\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
     ),
-    # 带我看看新乡站的位置
+    # 带我看看某地点的位置
     re.compile(rf"{_POLITE}带我(?:去)?\s*(?:看看|看一下|看|逛逛)\s*(?P<query>.+?)\s*$"),
-    # 定位到新乡站 / 给我定位到新乡火车站 / 重新定位到当前位置
+    # 定位到某地点 / 给我定位到某地点 / 重新定位到当前位置
     re.compile(rf"{_POLITE}{_LOCATION_ACTIONS}(?:一下)?\s*(?P<query>.+?)\s*$"),
-    # 新乡站在哪里？ / 新乡站的位置
+    # 某地点在哪里？ / 某地点的位置
     re.compile(rf"{_POLITE}(?P<query>.+?)\s*(?:在哪里|在哪儿|在哪|的位置)[？?。!！]?$"),
+)
+_LOCATION_TARGET = (
+    r"(?:当前|现在|目前|最新)?(?:的)?(?:选定)?"
+    r"(?:位置|地点|分析位置|分析中心|地图中心|地图位置|地图焦点|中心|定位)"
+)
+_REASSIGN_VERBS = (
+    r"(?:改成|改为|改到|换成|换到|换为|设置为|设为|设置成|切换到|切到|切换为|"
+    r"调整为|调整到|调到|移动到|移到|更新为|更新成|定为|变成)"
+)
+_LOCATION_REASSIGN_PATTERNS = (
+    # 将当前位置改成某地点 / 把当前选定地点改为某地点 / 地图中心改到某地点
+    re.compile(
+        rf"{_POLITE}(?:(?:把|将|给)\s*)?{_LOCATION_TARGET}\s*(?:{_REASSIGN_VERBS})\s*(?:为|成|到|至)?\s*(?P<query>.+?)\s*$"
+    ),
+    # 把某地点设为默认的位置 / 某地点设置为分析中心
+    re.compile(
+        rf"{_POLITE}(?:(?:把|将)\s*)?(?P<query>.+?)\s*(?:设为|设置为|定为|作为|当作)\s*"
+        rf"(?:当前|默认|新的)?(?:的)?(?:位置|地点|分析中心|中心|定位)\s*$"
+    ),
+    # 以后以某地点为当前位置 / 把某地点作为分析中心
+    re.compile(
+        rf"{_POLITE}(?:以后|今后|之后|从现在起|后续|默认|以后都)?\s*(?:以|把|将)?\s*(?P<query>.+?)\s*"
+        rf"(?:作为|为)\s*(?:当前|默认|新的)?(?:的)?{_LOCATION_TARGET}\s*$"
+    ),
+)
+_LOCATION_REASSIGN_CUE = re.compile(
+    rf"(?:{_LOCATION_TARGET}.*{_REASSIGN_VERBS}|{_REASSIGN_VERBS}.*(?:位置|地点|分析中心|分析位置|地图中心|中心|定位)"
+    rf"|(?:以|把|将).{{0,80}}(?:作为|为).*(?:位置|地点|分析中心|中心|定位)$)"
+)
+_GPS_FETCH_PATTERN = re.compile(
+    rf"{_POLITE}(?:获取|获得|刷新|重新获取|更新)(?:一下)?\s*(?:我|我的)?\s*(?:真实(?:的)?)?\s*"
+    r"(?:当前(?:的)?)?\s*(?:位置|定位)\s*(?:信息)?\s*[。.!！]?$"
 )
 _ANALYSIS_MARKERS = (
     "分析", "覆盖", "推荐", "选址", "服务半径", "半径", "多少家", "几家", "候选",
     "优化", "需求", "设施", "药店", "药房", "医院", "学校", "便利店", "充电桩",
     "消防站", "公共厕所",
+)
+_QUERY_ANALYSIS_HINTS = (
+    "分析", "评估", "覆盖", "推荐", "选址", "服务半径", "半径", "多少家", "几家", "候选",
+    "优化", "需求", "设施", "附近", "周边", "周围", "公里", "千米", "km", "KM", "Km", "米",
 )
 _RELATIVE_PREFIXES = ("附近的", "附近", "周边的", "周边", "周围的", "周围", "离我近的")
 _META_MARKERS = ("能力", "功能", "怎么", "如何", "为什么", "什么", "介绍", "帮助", "支持")
@@ -115,12 +151,8 @@ def _clean_location_query(query: str) -> str:
 def build_map_location_command(query: str) -> MapLocationCommand | None:
     """验证并规范化一个地点搜索词（确定性规则和受限 LLM 分类共用）。"""
     value = _clean_location_query(query)
-    if not value or any(marker in value for marker in _ANALYSIS_MARKERS):
+    if not value:
         return None
-    if any(marker in value for marker in _META_MARKERS):
-        return None
-    if value == "我":
-        value = "我的真实位置"
     relative = False
     for prefix in _RELATIVE_PREFIXES:
         if value.startswith(prefix):
@@ -129,6 +161,14 @@ def build_map_location_command(query: str) -> MapLocationCommand | None:
             break
     if not value:
         return None
+    # POI 名称可以包含“医院/学校/药店/公园”等地点类型词（这些是合法地名的一部分）；
+    # 只有分析/半径/覆盖类修饰词才阻止把整个短语当作纯地点搜索。
+    if any(marker in value for marker in _QUERY_ANALYSIS_HINTS):
+        return None
+    if any(marker in value for marker in _META_MARKERS):
+        return None
+    if value == "我":
+        value = "我的真实位置"
     return MapLocationCommand(
         query=value,
         relative=relative,
@@ -142,8 +182,19 @@ def parse_map_location_command(prompt: str) -> MapLocationCommand | None:
     规则基于“动作词 + 地点实体/上下文”，不是仅凭包含“地图”二字判断。
     """
     text = (prompt or "").strip()
-    if not text or any(marker in text for marker in _ANALYSIS_MARKERS):
+    if not text:
         return None
+    if _GPS_FETCH_PATTERN.match(text):
+        return MapLocationCommand(query="我的真实位置", user_current=True)
+    # 位置变更表达中的“分析位置/分析中心”是位置对象的一部分，不能因为含“分析”二字
+    # 就被区域分析标记提前截断；仍然要求目的地不含分析/半径/药店等语义。
+    for pattern in _LOCATION_REASSIGN_PATTERNS:
+        match = pattern.match(text)
+        if match is None:
+            continue
+        command = build_map_location_command(match.group("query"))
+        if command is not None:
+            return command
     for pattern in _MAP_LOCATION_PATTERNS:
         match = pattern.match(text)
         if match is None:
@@ -151,7 +202,14 @@ def parse_map_location_command(prompt: str) -> MapLocationCommand | None:
         command = build_map_location_command(match.group("query"))
         if command is not None:
             return command
+    if any(marker in text for marker in _ANALYSIS_MARKERS):
+        return None
     return None
+
+
+def looks_like_location_reassignment_cue(text: str) -> bool:
+    """Generic preflight cue for the restricted LLM fallback; never extracts or creates coordinates."""
+    return bool(_LOCATION_REASSIGN_CUE.search((text or "").strip()))
 
 
 def _norm(value: str | None) -> str:
@@ -272,5 +330,6 @@ __all__ = [
     "MapLocationResult",
     "MapLocationService",
     "build_map_location_command",
+    "looks_like_location_reassignment_cue",
     "parse_map_location_command",
 ]

@@ -3,11 +3,13 @@ import { test } from 'node:test'
 
 import {
   browserGpsContext,
+  isLocationReassignmentPrompt,
   isStaleLocationUpdate,
   mapLocationContext,
   normalizeSelectedLocation,
   requiresRealBrowserGps,
 } from '../src/utils/locationContext.ts'
+import { isUserLocationPrompt } from '../src/utils/geolocation.ts'
 
 const NOW = 1_800_000_000_000
 const POI = {
@@ -74,4 +76,26 @@ test('older asynchronous location responses cannot replace a newer selected cont
   assert.equal(isStaleLocationUpdate(20, 20), false)
   assert.equal(isStaleLocationUpdate(20, 21), false)
   assert.equal(isStaleLocationUpdate(null, 1), false)
+})
+
+test('position-change phrasing is a generic preflight guard, not browser GPS or analysis', () => {
+  for (const message of [
+    '将当前位置改成新乡站',
+    '把当前位置设置为新乡站',
+    '将分析位置切换到新乡站',
+    '把当前选定地点改为新乡站',
+    '当前分析中心改为新乡站',
+    '以后以新乡站为当前位置',
+    '当前位置换成新乡站',
+    '地图中心改到新乡站',
+    '把新乡站设为默认的位置',
+  ]) {
+    assert.equal(isLocationReassignmentPrompt(message), true, message)
+  }
+  assert.equal(isLocationReassignmentPrompt('分析当前位置2km内药店'), false)
+  assert.equal(isLocationReassignmentPrompt('分析我真实当前位置2km内药店'), false)
+  assert.equal(isLocationReassignmentPrompt('以我为中心，附近2km的药店分布'), false)
+  assert.equal(isLocationReassignmentPrompt('重新定位我'), false)
+  // Existing generic "当前位置" detection alone would cause a false GPS prefetch; backend is still authoritative.
+  assert.equal(isUserLocationPrompt('将当前位置改成新乡站'), true)
 })

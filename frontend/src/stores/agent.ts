@@ -15,7 +15,7 @@ import { apiErrorMessage } from '@/api/http'
 import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
 import { isUserLocationPrompt } from '@/utils/geolocation'
 import type { BrowserLocation } from '@/utils/geolocation'
-import { requiresRealBrowserGps } from '@/utils/locationContext'
+import { isLocationReassignmentPrompt, requiresRealBrowserGps } from '@/utils/locationContext'
 import type { SelectedLocationContext } from '@/utils/locationContext'
 
 import { useChatStore } from './chat'
@@ -251,7 +251,8 @@ export const useAgentStore = defineStore('agent', () => {
     try {
       // 统一选定位置上下文：普通“当前位置”优先使用最近一次明确选定位置；
       // 只有“真实当前位置/重新定位我/我现在所在的位置”才强制刷新浏览器 GPS。
-      const asksCurrentLocation = isUserLocationPrompt(trimmed)
+      const locationReassignment = isLocationReassignmentPrompt(trimmed)
+      const asksCurrentLocation = isUserLocationPrompt(trimmed) && !locationReassignment
       const forcesRealGps = requiresRealBrowserGps(trimmed)
       let userLocation: BrowserLocation | null = null
       let locationContext: SelectedLocationContext | null = geolocationStore.selectedLocation
