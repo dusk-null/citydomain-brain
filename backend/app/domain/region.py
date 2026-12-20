@@ -35,6 +35,10 @@ class RegionRecord(BaseModel):
     adcode: str | None = None
     radiusMeters: float | None = None
     sourceProvider: str = "USER"
+    locationSource: str | None = None
+    locationName: str | None = None
+    locationAccuracyMeters: float | None = None
+    placeId: str | None = None
     createdAt: str = ""
 
     def api_dump(self) -> dict[str, Any]:

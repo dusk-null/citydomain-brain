@@ -38,7 +38,7 @@ def test_chat_user_location_uses_browser_coordinates_not_default_shenzhen(client
     assert region["centroid"][0] == pytest.approx(113.926, abs=1e-4)
     assert region["centroid"][1] == pytest.approx(35.303, abs=1e-4)
     assert region["areaSquareMeters"] == pytest.approx(math.pi * 1000**2, rel=0.02)
-    assert "我的位置附近" in (region.get("name") or "")
+    assert "我的真实位置附近" in (region.get("name") or "")
     assert data["regionIntent"]["type"] == "USER_LOCATION"
     assert any(call["name"] == "region.resolve_user_location" for call in data["skillCalls"])
     assert "深圳" not in (region.get("name") or "")
@@ -86,7 +86,7 @@ def test_chat_xinxiang_user_location_phrase_uses_browser_coordinates_and_2km_buf
     assert region["centroid"][0] == pytest.approx(113.926, abs=1e-4)
     assert region["centroid"][1] == pytest.approx(35.302, abs=1e-4)
     assert region["areaSquareMeters"] == pytest.approx(math.pi * 2000**2, rel=0.01)
-    assert "我的位置附近" in region["name"]
+    assert "我的真实位置附近" in region["name"]
     assert data["regionIntent"]["type"] == "USER_LOCATION"
     assert data["taskCreated"] is None
     assert any(call["name"] == "region.resolve_user_location" for call in data["skillCalls"])

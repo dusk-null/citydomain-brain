@@ -182,9 +182,22 @@ function fitToContent(): void {
 
 /** 初次进入且还没有分析区域/结果时，尝试把浏览器 Geolocation 结果定位到地图（仅浏览器原生来源）。 */
 function locateInitialPosition(): void {
-  if (regionStore.current || taskStore.result || mapStore.focusLocation) return
+  if (
+    regionStore.current ||
+    taskStore.result ||
+    mapStore.focusLocation ||
+    (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
+  ) return
   void geolocationStore.ensurePosition(8000).then((location) => {
-      if (!location || !rootRef.value || regionStore.current || taskStore.result || mapStore.focusLocation) return
+      if (
+        !location ||
+        !rootRef.value ||
+        regionStore.current ||
+        taskStore.result ||
+        mapStore.focusLocation ||
+        (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
+      ) return
+      geolocationStore.selectBrowserGps(location, { onlyIfNoSelection: true })
       const world = lngLatToWorld(location.longitude, location.latitude)
       center.x = world.x
       center.y = world.y

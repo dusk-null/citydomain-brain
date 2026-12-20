@@ -17,6 +17,7 @@ class PlaceCandidate:
     city: str | None = None
     district: str | None = None
     adcode: str | None = None
+    place_id: str | None = None
 
 
 @dataclass(frozen=True)

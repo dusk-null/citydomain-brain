@@ -660,10 +660,23 @@ function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number):
  * 避免桌面端在浏览器定位失败时用 IP 粗位置冒充设备位置。失败由 geolocationStore 给出明确错误。
  */
 function locateInitialPosition(): void {
-  if (regionStore.current || taskStore.result || mapStore.focusLocation) return
+  if (
+    regionStore.current ||
+    taskStore.result ||
+    mapStore.focusLocation ||
+    (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
+  ) return
   bestUserAccuracy = Number.POSITIVE_INFINITY
   void geolocationStore.ensurePosition(10000).then((location) => {
-    if (!location || unmounted || regionStore.current || taskStore.result || mapStore.focusLocation) return
+    if (
+      !location ||
+      unmounted ||
+      regionStore.current ||
+      taskStore.result ||
+      mapStore.focusLocation ||
+      (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
+    ) return
+    geolocationStore.selectBrowserGps(location, { onlyIfNoSelection: true })
     const [lng, lat] = wgs84ToGcj02(location.longitude, location.latitude)
     applyLocatedPosition(lng, lat, location.accuracy)
   })

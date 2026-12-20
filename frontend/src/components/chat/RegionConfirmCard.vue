@@ -20,9 +20,19 @@ const displayName = computed(() => {
 const sourceLabel = computed(() => {
   const item = region.value
   if (!item) return ''
+  if (item.locationSource === 'MAP_POI') return '用户明确选定的地图地点（源 WGS84）'
+  if (item.locationSource === 'ADDRESS') return '用户提供的地址（源 WGS84）'
+  if (item.locationSource === 'BROWSER_GPS') return '浏览器定位（源 WGS84）'
   if (item.sourceProvider === 'USER') return `用户绘制/选择（源 ${item.sourceCoordinateSystem}）`
   if (item.sourceProvider === 'USER_LOCATION') return `浏览器定位（源 ${item.sourceCoordinateSystem}）`
   return `高德地图（源 ${item.sourceCoordinateSystem}）`
+})
+const centerSourceLabel = computed(() => {
+  const source = region.value?.locationSource
+  if (source === 'MAP_POI') return '用户明确选定的地图地点'
+  if (source === 'ADDRESS') return '用户提供的地址'
+  if (source === 'BROWSER_GPS') return '浏览器定位'
+  return ''
 })
 const startedHere = computed(() => Boolean(agent.draft?.startedTaskId) && agent.draft?.startedTaskId === taskStore.taskId)
 const startDisabled = computed(() => !agent.canConfirm || agent.starting || taskStore.isActive || startedHere.value)
@@ -51,6 +61,19 @@ const startTitle = computed(() => {
       <div>
         <dt>来源</dt>
         <dd>{{ sourceLabel }}</dd>
+      </div>
+      <div v-if="region.locationName">
+        <dt>中心地点</dt>
+        <dd>{{ region.locationName }}</dd>
+      </div>
+      <div v-if="centerSourceLabel">
+        <dt>中心位置来源</dt>
+        <dd>
+          {{ centerSourceLabel }}
+          <template v-if="region.locationSource === 'BROWSER_GPS' && (region.locationAccuracyMeters ?? 0) > 0">
+            · 精度约 ±{{ Math.round(region.locationAccuracyMeters ?? 0) }} m
+          </template>
+        </dd>
       </div>
       <div>
         <dt>坐标</dt>

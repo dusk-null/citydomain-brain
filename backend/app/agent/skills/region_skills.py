@@ -35,10 +35,13 @@ class UseCurrentDrawingInput(SkillInput):
 
 
 class ResolveUserLocationInput(SkillInput):
-    longitude: float = Field(..., ge=-180.0, le=180.0, description="浏览器当前位置经度（WGS84）")
-    latitude: float = Field(..., ge=-90.0, le=90.0, description="浏览器当前位置纬度（WGS84）")
+    longitude: float = Field(..., ge=-180.0, le=180.0, description="当前位置经度（WGS84）")
+    latitude: float = Field(..., ge=-90.0, le=90.0, description="当前位置纬度（WGS84）")
     radiusMeters: float = Field(..., gt=0, le=50_000, description="当前位置周边用于构造分析区域的半径（米）")
     accuracyMeters: float = Field(default=0.0, ge=0.0, le=1_000_000.0, description="浏览器上报的定位精度（米，可选）")
+    source: Literal["BROWSER_GPS", "MAP_POI", "ADDRESS"] = Field(default="BROWSER_GPS", description="位置来源")
+    locationName: str | None = Field(default=None, max_length=200, description="选定地点名称")
+    placeId: str | None = Field(default=None, max_length=200, description="可选地点标识")
 
 
 def _resolve_administrative(payload: ResolveAdministrativeInput, services: Any) -> RegionSkillOutput:
@@ -59,7 +62,13 @@ def _use_current_drawing(payload: UseCurrentDrawingInput, services: Any) -> Regi
 
 def _resolve_user_location(payload: ResolveUserLocationInput, services: Any) -> RegionSkillOutput:
     region = services.region_service.create_user_location_buffer(
-        payload.longitude, payload.latitude, payload.radiusMeters, payload.accuracyMeters
+        payload.longitude,
+        payload.latitude,
+        payload.radiusMeters,
+        payload.accuracyMeters,
+        location_source=payload.source,
+        location_name=payload.locationName,
+        place_id=payload.placeId,
     )
     return RegionSkillOutput(region=region, reused=False)
 

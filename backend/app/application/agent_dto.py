@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.location_context import SelectedLocationContext
 from app.domain.parameter import ParameterValue
 from app.domain.region import RegionRecord
 
@@ -59,6 +60,16 @@ class AgentChatRequest(BaseModel):
     confirmation_token: str | None = Field(default=None, alias="confirmationToken", max_length=128, description="服务端签发、绑定待确认会话草稿的一次性确认凭据；LLM 工具无法伪造")
     data_mode: Literal["REAL", "MOCK"] | None = Field(default=None, alias="dataMode", description="确认时选择的数据模式；None 由后端 Settings.data_mode 兜底")
     user_location: AgentUserLocation | None = Field(default=None, alias="userLocation", description="浏览器当前位置（WGS84），用于“当前位置/我的位置”区域解析")
+    location_context: SelectedLocationContext | None = Field(
+        default=None,
+        alias="locationContext",
+        description="统一当前选定位置上下文（MAP_POI/ADDRESS/BROWSER_GPS，WGS84）",
+    )
+    require_browser_gps: bool = Field(
+        default=False,
+        alias="requireBrowserGps",
+        description="本轮明确要求真实浏览器当前位置；不得回退到 MAP_POI/ADDRESS 上下文",
+    )
 
     @model_validator(mode="after")
     def _require_message_or_confirm(self) -> AgentChatRequest:

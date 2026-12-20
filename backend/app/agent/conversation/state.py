@@ -20,6 +20,9 @@ class AgentConversationState(TypedDict, total=False):
     base_region_id: str | None
     # 浏览器上送的当前位置（WGS84）；仅 USER_LOCATION 意图使用，不持久化到草稿
     user_location: dict[str, float] | None
+    # 统一当前选定位置上下文（MAP_POI / ADDRESS / BROWSER_GPS，WGS84）与真实 GPS 强制标志
+    location_context: dict[str, Any] | None
+    require_browser_gps: bool
     # 阶段 24：LLM 直接调用 Region Skill 后，把已解析 regionId 强制交给后续工作流复用
     region_override_id: str | None
     updated_at: str
@@ -69,6 +72,7 @@ class AgentConversationState(TypedDict, total=False):
     region_error: dict[str, Any] | None
     region_reused: bool
     region_skill: str | None
+    location_selection: dict[str, Any] | None
     skill_calls: list[dict[str, Any]]
 
     # ---- 最终输出草稿 / uiEvents / Skill 审计

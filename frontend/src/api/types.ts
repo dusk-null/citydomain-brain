@@ -69,6 +69,10 @@ export interface RegionRecord {
   adcode?: string | null
   radiusMeters?: number | null
   sourceProvider: string
+  locationSource?: 'BROWSER_GPS' | 'MAP_POI' | 'ADDRESS' | null
+  locationName?: string | null
+  locationAccuracyMeters?: number | null
+  placeId?: string | null
   createdAt: string
 }
 

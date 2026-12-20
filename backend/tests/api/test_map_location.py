@@ -151,7 +151,7 @@ def test_map_location_user_current_uses_fresh_browser_coordinates(client, monkey
     events = _events(data, "map_fly_to")
     assert len(events) == 1
     payload = events[0]["data"]
-    assert payload["locationName"] == "我的位置"
+    assert payload["locationName"] == "我的真实位置"
     assert payload["longitude"] == pytest.approx(113.926) and payload["latitude"] == pytest.approx(35.302)
     assert payload["provider"] == "BROWSER_GEOLOCATION"
     assert payload["dataSource"] == "BROWSER_GEOLOCATION"

@@ -185,12 +185,22 @@ class RegionService:
 
     # ------------------------------------------------------- user location buffer
     def create_user_location_buffer(
-        self, longitude: float, latitude: float, radius_meters: float, accuracy_meters: float = 0.0
+        self,
+        longitude: float,
+        latitude: float,
+        radius_meters: float,
+        accuracy_meters: float = 0.0,
+        *,
+        location_source: str = "BROWSER_GPS",
+        location_name: str | None = None,
+        place_id: str | None = None,
     ) -> RegionRecord:
-        """以浏览器上送的 WGS84 当前位置为圆心，在 UTM 米制投影下构造分析缓冲区域。
+        """以选定的 WGS84 当前位置上下文为圆心，在 UTM 米制投影下构造分析缓冲区域。
 
-        不调用高德地理编码，不使用默认城市；坐标无效/半径非法时显式报错。
+        坐标只来自浏览器 GPS 或经过验证的选定位置上下文；不调用高德地理编码/默认城市。
         """
+        if location_source not in ("BROWSER_GPS", "MAP_POI", "ADDRESS"):
+            raise AppError("INVALID_REQUEST", "location_source 无效", status_code=400)
         try:
             lon = float(longitude)
             lat = float(latitude)
@@ -209,12 +219,23 @@ class RegionService:
         geom_wgs = unproject_from_metric(buffer_metric, epsg)
         normalized = self._normalize_or_raise(geojson_from_shape(geom_wgs))
         radius_label = f"{radius:g} 米"
-        warnings = [
-            "分析区域基于浏览器/设备定位坐标构造的欧氏圆，不代表真实道路可达范围或行政区边界",
-            "浏览器定位精度受设备 GPS/WiFi/网络环境影响"
-            + (f"（前端上报精度约 ±{accuracy:g} 米）" if accuracy > 0 else ""),
-            *normalized.warnings,
-        ]
+        if location_source == "BROWSER_GPS":
+            display_name = "我的真实位置"
+            warnings = [
+                "分析区域基于浏览器/设备定位坐标构造的欧氏圆，不代表真实道路可达范围或行政区边界",
+                "浏览器定位精度受设备 GPS/WiFi/网络环境影响"
+                + (f"（前端上报精度约 ±{accuracy:g} 米）" if accuracy > 0 else ""),
+            ]
+            accuracy_value: float | None = accuracy
+        else:
+            display_name = (location_name or "选定地点").strip() or "选定地点"
+            source_label = "用户明确选定的地图地点" if location_source == "MAP_POI" else "用户提供的地址"
+            warnings = [
+                f"分析区域基于{source_label}坐标构造的欧氏圆，不代表真实道路可达范围或行政区边界",
+                f"位置来源：{source_label}（非浏览器 GPS）",
+            ]
+            accuracy_value = None
+        warnings = [*warnings, *normalized.warnings]
         region = RegionRecord(
             regionId=f"region_{uuid.uuid4().hex[:12]}",
             regionType=RegionType.ADDRESS_BUFFER,
@@ -223,10 +244,14 @@ class RegionService:
             metricCrs=f"EPSG:{epsg}",
             source="USER_LOCATION",
             sourceProvider="USER_LOCATION",
+            locationSource=location_source,
+            locationName=display_name,
+            locationAccuracyMeters=accuracy_value,
+            placeId=place_id,
             sourceCoordinateSystem="WGS84",
             sourceCrs="EPSG:4326",
             transformationApplied=[
-                "浏览器当前位置 WGS84（EPSG:4326）",
+                f"当前位置上下文 {location_source} WGS84（EPSG:4326）",
                 f"WGS84->EPSG:{epsg}（UTM 米制投影）",
                 f"Point.buffer({radius:g} m, quad_segs=32) 在米制 CRS 中构造缓冲区",
                 f"EPSG:{epsg}->WGS84 输出标准化 Polygon",
@@ -237,8 +262,8 @@ class RegionService:
             centroid=[round(lon, 8), round(lat, 8)],
             bbox=[round(v, 8) for v in normalized.bbox],
             vertexCount=normalized.vertex_count,
-            name=f"我的位置附近 {radius_label}",
-            formattedAddress=f"我的位置附近 {radius_label}",
+            name=f"{display_name}附近 {radius_label}",
+            formattedAddress=f"{display_name}附近 {radius_label}",
             radiusMeters=radius,
             createdAt=utc_now_iso(),
         )

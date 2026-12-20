@@ -47,6 +47,8 @@ _META_MARKERS = ("能力", "功能", "怎么", "如何", "为什么", "什么", 
 _USER_CURRENT_QUERIES = (
     "当前位置", "我的位置", "我现在的位置", "我现在位置", "我当前的位置",
     "我所在的位置", "我所在位置", "我这里", "我的定位", "当前定位",
+    "我的真实位置", "我真实的位置", "真实当前位置", "真实位置",
+    "我现在所在的位置", "我现在所在位置",
 )
 _GENERIC_PLACE_WORDS = (
     "万达广场", "广场", "火车站", "火车", "汽车站", "医院", "学校", "大学", "公园",
@@ -73,6 +75,8 @@ class MapLocationCandidate:
     coordinate_system: str = "WGS84"
     city: str | None = None
     district: str | None = None
+    place_id: str | None = None
+    accuracy: float | None = None
 
     def ui_dump(self) -> dict:
         return {
@@ -86,6 +90,8 @@ class MapLocationCandidate:
             "coordinateSystem": self.coordinate_system,
             "city": self.city,
             "district": self.district,
+            "placeId": self.place_id,
+            "accuracy": self.accuracy,
         }
 
 
@@ -113,6 +119,8 @@ def build_map_location_command(query: str) -> MapLocationCommand | None:
         return None
     if any(marker in value for marker in _META_MARKERS):
         return None
+    if value == "我":
+        value = "我的真实位置"
     relative = False
     for prefix in _RELATIVE_PREFIXES:
         if value.startswith(prefix):
@@ -199,6 +207,7 @@ class MapLocationService:
                     data_source=item.data_source,
                     city=item.city,
                     district=item.district,
+                    place_id=item.place_id,
                 )
             )
             if len(candidates) >= 5:
@@ -244,7 +253,7 @@ class MapLocationService:
         if not math.isfinite(accuracy) or accuracy < 0 or accuracy > 5000:
             return MapLocationResult(status="LOCATION_ACCURACY_INSUFFICIENT", query=command.query)
         selected = MapLocationCandidate(
-            location_name="我的位置",
+            location_name="我的真实位置",
             formatted_address="浏览器定位（WGS84）",
             longitude=round(longitude, 8),
             latitude=round(latitude, 8),
@@ -252,6 +261,7 @@ class MapLocationService:
             provider="BROWSER_GEOLOCATION",
             data_source="BROWSER_GEOLOCATION",
             coordinate_system="WGS84",
+            accuracy=accuracy,
         )
         return MapLocationResult(status="LOCATED", query=command.query, selected=selected, candidates=(selected,))
 

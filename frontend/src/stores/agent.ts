@@ -15,6 +15,8 @@ import { apiErrorMessage } from '@/api/http'
 import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
 import { isUserLocationPrompt } from '@/utils/geolocation'
 import type { BrowserLocation } from '@/utils/geolocation'
+import { requiresRealBrowserGps } from '@/utils/locationContext'
+import type { SelectedLocationContext } from '@/utils/locationContext'
 
 import { useChatStore } from './chat'
 import { useGeolocationStore } from './geolocation'
@@ -121,6 +123,13 @@ export const useAgentStore = defineStore('agent', () => {
   const chat = useChatStore()
   const geolocationStore = useGeolocationStore()
   let promptRequestSequence = 0
+  let locationRequestCounter = 0
+
+  function nextLocationRequestId(): number {
+    const persisted = geolocationStore.selectedLocation?.requestId ?? 0
+    locationRequestCounter = Math.max(Date.now(), persisted + 1, locationRequestCounter + 1)
+    return locationRequestCounter
+  }
   const mapStore = useMapStore()
   const regionStore = useRegionStore()
   const taskStore = useTaskStore()
@@ -233,17 +242,45 @@ export const useAgentStore = defineStore('agent', () => {
     const trimmed = text.trim()
     if (!trimmed || parsing.value) return false
     const requestSequence = ++promptRequestSequence
+    const locationRequestId = nextLocationRequestId()
     if (!options.silentUser) chat.addUser(trimmed)
     parsing.value = true
     error.value = null
     actionError.value = null
     streamNode.value = null
     try {
-      // “当前位置/我的位置/以我为中心”等必须每次重新调用浏览器 Geolocation；
-      // 不读取旧缓存，也不把任何 IP/高德定位结果当作设备位置。
+      // 统一选定位置上下文：普通“当前位置”优先使用最近一次明确选定位置；
+      // 只有“真实当前位置/重新定位我/我现在所在的位置”才强制刷新浏览器 GPS。
+      const asksCurrentLocation = isUserLocationPrompt(trimmed)
+      const forcesRealGps = requiresRealBrowserGps(trimmed)
       let userLocation: BrowserLocation | null = null
-      if (isUserLocationPrompt(trimmed)) {
-        userLocation = await geolocationStore.ensurePosition()
+      let locationContext: SelectedLocationContext | null = geolocationStore.selectedLocation
+      let requireBrowserGps = false
+      if (forcesRealGps) {
+        requireBrowserGps = true
+        locationContext = null
+        const gps = await geolocationStore.ensurePosition()
+        if (gps) {
+          geolocationStore.selectBrowserGps(gps, { requestId: locationRequestId })
+          locationContext = geolocationStore.selectedLocation
+          userLocation = gps
+        }
+      } else if (asksCurrentLocation && !locationContext) {
+        const gps = await geolocationStore.ensurePosition()
+        if (gps) {
+          geolocationStore.selectBrowserGps(gps, { onlyIfNoSelection: true, requestId: locationRequestId })
+          locationContext = geolocationStore.selectedLocation
+          userLocation = gps
+        }
+      } else if (asksCurrentLocation && locationContext?.source === 'BROWSER_GPS') {
+        // Legacy GPS-only field is still sent for BROWSER_GPS, but no new Geolocation call.
+        userLocation = {
+          longitude: locationContext.coordinates.longitude,
+          latitude: locationContext.coordinates.latitude,
+          accuracy: locationContext.accuracy ?? 0,
+          source: 'BROWSER_GEOLOCATION',
+          timestamp: locationContext.timestamp,
+        }
       }
       const context = buildContext()
       const payload: AgentChatPayload = {
@@ -261,6 +298,8 @@ export const useAgentStore = defineStore('agent', () => {
               },
             }
           : {}),
+        ...(locationContext ? { locationContext } : {}),
+        ...(requireBrowserGps ? { requireBrowserGps: true } : {}),
         ...(context ? { context } : {}),
       }
       const resp = await chatWithAgentStream(payload, (evt) => {
@@ -287,6 +326,7 @@ export const useAgentStore = defineStore('agent', () => {
               dataSource: mapEvent.data.dataSource ? String(mapEvent.data.dataSource) : undefined,
               coordinateSystem: mapEvent.data.coordinateSystem ? String(mapEvent.data.coordinateSystem) : undefined,
             })
+            geolocationStore.updateSelectedFromMapData(mapEvent.data, locationRequestId)
           }
         }
         if (resp.reply) chat.addAssistant(resp.reply, 'info')

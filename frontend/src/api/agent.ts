@@ -1,9 +1,10 @@
 import { parseSseBuffer } from '@/utils/sse'
+import type { SelectedLocationContext } from '@/utils/locationContext'
 
 import { ApiError, apiAuthHeaders, apiPost } from './http'
 import type { ClarificationField, DataMode, ParameterSource, ParameterValue, RegionRecord } from './types'
 
-export type AgentRegionIntentType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'DRAWING_REFERENCE' | 'NONE'
+export type AgentRegionIntentType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'DRAWING_REFERENCE' | 'USER_LOCATION' | 'NONE'
 
 export interface AgentRegionIntent {
   type: AgentRegionIntentType
@@ -129,6 +130,10 @@ export interface AgentChatPayload {
   dataMode?: DataMode
   /** 浏览器当前位置（WGS84），仅用于“当前位置/我的位置”等区域意图 */
   userLocation?: { longitude: number; latitude: number; accuracy?: number }
+  /** 统一当前选定位置上下文（WGS84）；MAP_POI/ADDRESS 不会作为 userLocation 上送 */
+  locationContext?: SelectedLocationContext
+  /** 本轮明确要求真实浏览器定位；后端不得回退到旧 MAP_POI/ADDRESS */
+  requireBrowserGps?: boolean
 }
 
 export interface AgentChatResponse {

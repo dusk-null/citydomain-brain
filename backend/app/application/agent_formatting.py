@@ -50,8 +50,18 @@ def format_region_reply(region: dict[str, Any], *, reused: bool, user_location_p
     if region_type == "ADDRESS_BUFFER":
         radius = fmt_value(region.get("radiusMeters")) if region.get("radiusMeters") is not None else "?"
         if user_location_phrase and region.get("sourceProvider") == "USER_LOCATION":
+            location_source = region.get("locationSource") or "BROWSER_GPS"
+            location_name = region.get("locationName") or ("我的真实位置" if location_source == "BROWSER_GPS" else "选定地点")
+            if location_source == "BROWSER_GPS":
+                return (
+                    f"已根据你的真实当前位置解析分析区域：{location_name}附近 {radius} 米"
+                    f"（中心位置来源：浏览器定位；WGS84 → 内部 WGS84；"
+                    f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {area_km2(region)} km²）。已在地图上定位该区域。"
+                )
+            source_label = "用户明确选定的地图地点" if location_source == "MAP_POI" else "用户提供的地址"
             return (
-                f"已根据你的当前位置解析分析区域：我的位置附近 {radius} 米（浏览器定位 WGS84 → 内部 WGS84；"
+                f"已根据当前选定位置解析分析区域：{location_name}附近 {radius} 米"
+                f"（中心地点：{location_name}；中心位置来源：{source_label}；WGS84 → 内部 WGS84；"
                 f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {area_km2(region)} km²）。已在地图上定位该区域。"
             )
         return (

@@ -311,6 +311,7 @@ class AmapProvider:
                     city=city_name,
                     district=district_name,
                     adcode=_clean_text(poi.get("adcode")) or None,
+                    place_id=_clean_text(poi.get("id")) or None,
                 )
             )
             if len(candidates) >= size:

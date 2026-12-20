@@ -11,6 +11,11 @@ from app.agent.schemas import RegionIntent
 from app.agent.skills.base import SkillResult
 from app.agent.skills.registry import SkillRegistry
 from app.application.agent_budget import check_time_budget
+from app.application.location_context_service import (
+    browser_gps_from_state,
+    requires_real_browser_gps,
+    validate_location_context,
+)
 from app.application.services import ApplicationServices
 
 
@@ -80,39 +85,65 @@ class ConversationRegionResolver:
             }
 
         if intent.type == "USER_LOCATION":
-            location = state.get("user_location") or {}
-            try:
-                longitude = float(location.get("longitude"))
-                latitude = float(location.get("latitude"))
-                accuracy = float(location.get("accuracy") or 0.0)
-            except (TypeError, ValueError):
-                location = {}
-            if not location:
+            def location_error(code: str, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
                 return {
                     "region_intent": intent.model_dump(mode="json"),
                     "region_resolved": None,
-                    "region_error": {
-                        "code": "LOCATION_REQUIRED",
-                        "message": "你提到了当前位置，但本轮还没有拿到浏览器定位（或尚未授权）。请在浏览器允许位置权限后重试，或直接告诉我地点（例如“新乡市牧野区…”）",
-                    },
+                    "region_error": {"code": code, "message": message},
                     "region_reused": False,
                     "region_skill": None,
                     "skill_calls": skill_calls,
                     "warnings": _merge_warnings(warnings),
+                    "location_selection": data,
                 }
+
+            force_gps = bool(state.get("require_browser_gps")) or requires_real_browser_gps(prompt_text)
+            selected_context = state.get("location_context")
+            location_name = "我的真实位置"
+            location_source = "BROWSER_GPS"
+            place_id: str | None = None
+            accuracy = 0.0
+            if force_gps:
+                browser = browser_gps_from_state(state)
+                if browser is None:
+                    return location_error(
+                        "LOCATION_REQUIRED",
+                        "你明确要求真实当前位置，但本轮还没有拿到浏览器定位（或尚未授权）。请在浏览器允许位置权限后重试；不会回退到之前选定的地点。",
+                    )
+                longitude, latitude = browser["longitude"], browser["latitude"]
+                accuracy = float(browser.get("accuracy") or 0.0)
+            elif selected_context is not None:
+                valid_context, context_error = validate_location_context(selected_context)
+                if context_error is not None or valid_context is None:
+                    code = (context_error or {}).get("code", "LOCATION_CONTEXT_INVALID")
+                    message = (context_error or {}).get("message", "当前选定位置无效，请重新定位地点。")
+                    return location_error(code, message)
+                coordinates = valid_context["coordinates"]
+                longitude, latitude = coordinates["longitude"], coordinates["latitude"]
+                location_source = str(valid_context["source"])
+                location_name = str(valid_context["name"])
+                place_id = valid_context.get("place_id")
+                accuracy = float(valid_context.get("accuracy") or 0.0)
+            else:
+                legacy = state.get("user_location") or {}
+                try:
+                    longitude = float(legacy.get("longitude"))
+                    latitude = float(legacy.get("latitude"))
+                    accuracy = float(legacy.get("accuracy") or 0.0)
+                except (TypeError, ValueError):
+                    legacy = {}
+                if not legacy:
+                    return location_error(
+                        "LOCATION_REQUIRED",
+                        "本轮还没有可用的当前位置上下文。请先定位到具体地点，或在浏览器允许位置权限后重试；也可以直接告诉我地点和半径。",
+                    )
+                location_source = "BROWSER_GPS"
+                location_name = "我的真实位置"
             if accuracy > 5000.0:
-                return {
-                    "region_intent": intent.model_dump(mode="json"),
-                    "region_resolved": None,
-                    "region_error": {
-                        "code": "LOCATION_ACCURACY_INSUFFICIENT",
-                        "message": f"浏览器定位精度不足（约 ±{accuracy:g} 米，可能来自网络粗定位），无法可靠确认当前位置；请开启设备定位后重试，或直接输入地址。",
-                    },
-                    "region_reused": False,
-                    "region_skill": None,
-                    "skill_calls": skill_calls,
-                    "warnings": _merge_warnings(warnings),
-                }
+                return location_error(
+                    "LOCATION_ACCURACY_INSUFFICIENT",
+                    f"浏览器定位精度不足（约 ±{accuracy:g} 米，可能来自网络粗定位），无法可靠确认当前位置；请开启设备定位后重试，或直接输入地址。",
+                )
             radius = intent.radiusMeters
             if radius is None:
                 return {
@@ -142,10 +173,27 @@ class ConversationRegionResolver:
                 }
             result = call_skill(
                 "region.resolve_user_location",
-                {"longitude": longitude, "latitude": latitude, "radiusMeters": float(radius), "accuracyMeters": max(0.0, accuracy)},
+                {
+                    "longitude": longitude,
+                    "latitude": latitude,
+                    "radiusMeters": float(radius),
+                    "accuracyMeters": max(0.0, accuracy) if location_source == "BROWSER_GPS" else 0.0,
+                    "source": location_source,
+                    "locationName": location_name,
+                    "placeId": place_id,
+                },
             )
             out = finish(result)
             out["region_intent"] = intent.model_dump(mode="json")
+            out["location_selection"] = {
+                "source": location_source,
+                "name": location_name,
+                "longitude": longitude,
+                "latitude": latitude,
+                "accuracy": accuracy if location_source == "BROWSER_GPS" else None,
+                "placeId": place_id,
+                "forcedBrowserGps": force_gps,
+            }
             return out
 
         if intent.type == "ADMINISTRATIVE":

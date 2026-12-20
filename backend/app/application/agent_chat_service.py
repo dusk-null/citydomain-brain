@@ -29,6 +29,7 @@ from typing import Any
 from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
 from app.application.agent_session_service import AgentSessionService
+from app.application.location_context_service import browser_gps_from_state, requires_real_browser_gps
 from app.application.map_location_service import MapLocationService, build_map_location_command, parse_map_location_command
 from app.application.ports import (
     AgentConversationWorkflowPort,
@@ -260,6 +261,8 @@ class AgentChatService:
             "context_region_id": context_region_id,
             "base_region_id": base_region_id,
             "user_location": req.user_location.model_dump() if req.user_location else None,
+            "location_context": req.location_context.model_dump() if req.location_context else None,
+            "require_browser_gps": bool(req.require_browser_gps or requires_real_browser_gps(prompt)),
             "context_parameters": context_parameters,
             "context_clarification_fields": clarification_fields,
             "updated_at": updated_at,
@@ -838,7 +841,7 @@ class AgentChatService:
             result = self.map_location.locate(
                 command,
                 region_id=prepared.get("current_region_id"),
-                user_location=(prepared.get("initial_state") or {}).get("user_location"),
+                user_location=browser_gps_from_state(prepared.get("initial_state") or {}),
             )
         except Exception as exc:  # noqa: BLE001 - 外部地点搜索失败不能伪造坐标
             logger.warning("map location lookup failed session=%s error=%s", prepared.get("session_id"), type(exc).__name__)
@@ -877,7 +880,12 @@ class AgentChatService:
             for index, candidate in enumerate(result.candidates, start=1):
                 address = candidate.formatted_address if candidate.formatted_address and candidate.formatted_address != candidate.location_name else ""
                 lines.append(f"{index}. {candidate.location_name}" + (f"（{address}）" if address else ""))
-            lines.append("请回复更具体的名称，例如“定位到新乡站”或“定位到新乡东站”。不会自动猜测并锁定其他城市。")
+            examples = [candidate.location_name for candidate in result.candidates[:2]]
+            if examples:
+                advice = " 或 ".join(f"“定位到{name}”" for name in examples)
+                lines.append(f"请回复更具体的名称，例如 {advice}。不会自动猜测并锁定其他城市。")
+            else:
+                lines.append("请回复更具体的名称。不会自动猜测并锁定其他城市。")
             reply = "\n".join(lines)
             events = [
                 {
@@ -901,7 +909,14 @@ class AgentChatService:
                 + "。已请求地图移动到该地点并添加定位标记；本次仅做地图定位，不会创建分析任务或修改当前分析区域。"
             )
             data = selected.ui_dump()
-            data.update({"operation": "MAP_FLY_TO"})
+            data.update(
+                {
+                    "operation": "MAP_FLY_TO",
+                    "locationSource": "BROWSER_GPS"
+                    if selected.provider == "BROWSER_GEOLOCATION"
+                    else "MAP_POI",
+                }
+            )
             events = [
                 {"type": "map_fly_to", "data": data},
                 {"type": "agent_text", "data": {"text": reply}},
