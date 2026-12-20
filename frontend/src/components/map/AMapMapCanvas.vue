@@ -595,7 +595,7 @@ function formatAccuracy(accuracyMeters: number): string {
 }
 
 /** 应用一个定位结果；若后到结果更精确（accuracy 更小）则更新地图、蓝色圆点与精度圈。 */
-function applyLocatedPosition(wgsLng: number, wgsLat: number, lng: number, lat: number, accuracyMeters: number): void {
+function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number): void {
   if (unmounted || !mapInstance || regionStore.current || taskStore.result) return
   const accuracy = Number.isFinite(accuracyMeters) && accuracyMeters > 0 ? accuracyMeters : 0
   // 精度未知（0）不能覆盖已有的精确结果；更差的结果不更新
@@ -648,68 +648,24 @@ function applyLocatedPosition(wgsLng: number, wgsLat: number, lng: number, lat: 
     userAccuracy.value = accuracy
     zoomLevel.value = 15.3
     userLocated.value = true
-    geolocationStore.setPosition({ longitude: wgsLng, latitude: wgsLat, accuracy })
   } catch (error) {
     console.warn('[AMap] 定位当前位置失败', error)
   }
 }
 
 /**
- * 初次进入且还没有分析区域/结果时，尝试把地图定位到当前位置（用户授权后）。
- * 同时尝试浏览器 Geolocation（WGS84 → GCJ02）与高德 Geolocation 插件（GCJ02）；
- * 先到先显示，后到的更精确结果（accuracy 更小）会覆盖粗定位；失败静默保留默认中心。
+ * 初次进入且还没有分析区域/结果时，尝试把浏览器 Geolocation 结果定位到地图。
+ * 仅使用浏览器原生 API（WGS84 → GCJ02 后显示）；禁止使用高德定位插件/IP 定位，
+ * 避免桌面端在浏览器定位失败时用 IP 粗位置冒充设备位置。失败由 geolocationStore 给出明确错误。
  */
 function locateInitialPosition(): void {
   if (regionStore.current || taskStore.result) return
   bestUserAccuracy = Number.POSITIVE_INFINITY
-  if (typeof navigator !== 'undefined' && navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const [lng, lat] = wgs84ToGcj02(position.coords.longitude, position.coords.latitude)
-        applyLocatedPosition(position.coords.longitude, position.coords.latitude, lng, lat, Number(position.coords.accuracy) || 0)
-      },
-      () => {
-        /* 用户未授权 / 浏览器定位不可用 / 超时：等待高德定位或保留默认中心 */
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
-    )
-  }
-  try {
-    if (typeof amapApi?.plugin === 'function') {
-      amapApi.plugin('AMap.Geolocation', () => {
-        if (unmounted || regionStore.current || taskStore.result) return
-        try {
-          const geolocation = new amapApi.Geolocation({
-            enableHighAccuracy: true,
-            timeout: 10000,
-            maximumAge: 0,
-            convert: true,
-            showButton: false,
-            showMarker: false,
-            showCircle: false,
-            panToLocation: false,
-            zoomToAccuracy: false,
-            noIpLocate: 1,
-            needAddress: false,
-          })
-          geolocation.getCurrentPosition((status: string, result: any) => {
-            if (status !== 'complete' || !result?.position) return
-            const pos = result.position
-            const lng = typeof pos.getLng === 'function' ? pos.getLng() : (pos.lng ?? pos[0])
-            const lat = typeof pos.getLat === 'function' ? pos.getLat() : (pos.lat ?? pos[1])
-            if (!Number.isFinite(Number(lng)) || !Number.isFinite(Number(lat))) return
-            // 高德 Geolocation 返回 GCJ-02（convert:true），无需再次纠偏
-            const [wgsLng, wgsLat] = gcj02ToWgs84(Number(lng), Number(lat))
-            applyLocatedPosition(wgsLng, wgsLat, Number(lng), Number(lat), Number(result.accuracy) || 0)
-          })
-        } catch {
-          /* 定位插件失败：保留浏览器定位结果 */
-        }
-      })
-    }
-  } catch {
-    /* ignore */
-  }
+  void geolocationStore.ensurePosition(10000).then((location) => {
+    if (!location || unmounted || regionStore.current || taskStore.result) return
+    const [lng, lat] = wgs84ToGcj02(location.longitude, location.latitude)
+    applyLocatedPosition(lng, lat, location.accuracy)
+  })
 }
 
 function zoomBy(factor: number): void {

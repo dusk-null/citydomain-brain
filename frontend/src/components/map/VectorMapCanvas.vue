@@ -160,32 +160,20 @@ function fitToContent(): void {
   }
 }
 
-/** 初次进入且还没有分析区域/结果时，尝试把地图定位到浏览器当前位置（用户授权后）。 */
+/** 初次进入且还没有分析区域/结果时，尝试把浏览器 Geolocation 结果定位到地图（仅浏览器原生来源）。 */
 function locateInitialPosition(): void {
   if (regionStore.current || taskStore.result) return
-  if (typeof navigator === 'undefined' || !navigator.geolocation) return
-  navigator.geolocation.getCurrentPosition(
-    (position) => {
-      if (!rootRef.value || regionStore.current || taskStore.result) return
-      const world = lngLatToWorld(position.coords.longitude, position.coords.latitude)
+  void geolocationStore.ensurePosition(8000).then((location) => {
+      if (!location || !rootRef.value || regionStore.current || taskStore.result) return
+      const world = lngLatToWorld(location.longitude, location.latitude)
       center.x = world.x
       center.y = world.y
       scale.value = clampScale(8_000_000)
       userHasMoved.value = false
-      userLocation.value = [position.coords.longitude, position.coords.latitude]
-      userAccuracy.value = Number(position.coords.accuracy) || 0
+      userLocation.value = [location.longitude, location.latitude]
+      userAccuracy.value = location.accuracy
       userLocated.value = true
-      geolocationStore.setPosition({
-        longitude: position.coords.longitude,
-        latitude: position.coords.latitude,
-        accuracy: Number(position.coords.accuracy) || 0,
-      })
-    },
-    () => {
-      /* 用户未授权 / 定位不可用 / 超时：保留默认中心，不阻断地图 */
-    },
-    { enableHighAccuracy: true, timeout: 8000, maximumAge: 300000 },
-  )
+  })
 }
 
 // --------------------------------------------------------------- layer loads

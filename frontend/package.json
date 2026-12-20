@@ -13,7 +13,8 @@
     "format:check": "prettier --check src",
     "preview": "vite preview",
     "test": "node --test tests/*.test.mjs",
-    "test:e2e": "node e2e/acceptance.mjs"
+    "test:e2e": "node e2e/acceptance.mjs",
+    "test:e2e:geo": "node e2e/geolocation.mjs"
   },
   "dependencies": {
     "axios": "^1.7.0",

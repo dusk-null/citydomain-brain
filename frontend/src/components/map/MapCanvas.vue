@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 
+import { useGeolocationStore } from '@/stores/geolocation'
 import { errorMessage, loadAmapJsApi } from '@/utils/amapLoader'
 
 import AMapMapCanvas from './AMapMapCanvas.vue'
@@ -18,6 +19,7 @@ const securityCode = (import.meta.env.VITE_AMAP_SECURITY_CODE || '').trim()
 
 const engine = ref<Engine>(amapKey ? 'loading' : 'vector')
 const fallbackReason = ref('')
+const geolocationStore = useGeolocationStore()
 
 onMounted(async () => {
   if (!amapKey) {
@@ -40,9 +42,12 @@ function onAmapFallback(reason: string) {
 </script>
 
 <template>
-  <div class="map-engine-shell">
+  <div class="map-engine-shell" :class="{ 'has-geo-error': Boolean(geolocationStore.error) }">
     <div class="map-search-anchor">
       <MapLocationSearch />
+      <div v-if="geolocationStore.error" class="geo-error" role="alert">
+        {{ geolocationStore.error }}
+      </div>
     </div>
     <div v-if="engine === 'loading'" class="engine-loading">
       <span class="spinner"></span>
@@ -83,9 +88,24 @@ function onAmapFallback(reason: string) {
   width: min(310px, calc(100% - 260px));
   min-width: 210px;
 }
+.geo-error {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border: 1px solid #d2ba8f;
+  border-left: 3px solid var(--warning);
+  border-radius: 2px;
+  background: rgba(248, 240, 223, 0.98);
+  color: #704c1c;
+  font-size: 10px;
+  line-height: 1.5;
+  box-shadow: 0 1px 2px rgba(32, 37, 34, 0.08);
+}
 /* 搜索框固定在地图左上；原生工具栏下移，避免两个控件重叠竞争。 */
 :deep(.map-toolbar) {
   top: 58px !important;
+}
+.map-engine-shell.has-geo-error :deep(.map-toolbar) {
+  top: 104px !important;
 }
 .engine-loading {
   position: absolute;
@@ -127,6 +147,9 @@ function onAmapFallback(reason: string) {
   }
   :deep(.map-toolbar) {
     top: 52px !important;
+  }
+  .map-engine-shell.has-geo-error :deep(.map-toolbar) {
+    top: 100px !important;
   }
   .engine-fallback-note {
     bottom: 32px;

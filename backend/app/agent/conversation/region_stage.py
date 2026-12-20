@@ -100,6 +100,19 @@ class ConversationRegionResolver:
                     "skill_calls": skill_calls,
                     "warnings": _merge_warnings(warnings),
                 }
+            if accuracy > 5000.0:
+                return {
+                    "region_intent": intent.model_dump(mode="json"),
+                    "region_resolved": None,
+                    "region_error": {
+                        "code": "LOCATION_ACCURACY_INSUFFICIENT",
+                        "message": f"浏览器定位精度不足（约 ±{accuracy:g} 米，可能来自网络粗定位），无法可靠确认当前位置；请开启设备定位后重试，或直接输入地址。",
+                    },
+                    "region_reused": False,
+                    "region_skill": None,
+                    "skill_calls": skill_calls,
+                    "warnings": _merge_warnings(warnings),
+                }
             radius = intent.radiusMeters
             if radius is None:
                 return {

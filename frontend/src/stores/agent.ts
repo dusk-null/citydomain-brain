@@ -13,6 +13,8 @@ import type {
 } from '@/api/agent'
 import { apiErrorMessage } from '@/api/http'
 import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
+import { isUserLocationPrompt } from '@/utils/geolocation'
+import type { BrowserLocation } from '@/utils/geolocation'
 
 import { useChatStore } from './chat'
 import { useGeolocationStore } from './geolocation'
@@ -235,11 +237,10 @@ export const useAgentStore = defineStore('agent', () => {
     actionError.value = null
     streamNode.value = null
     try {
-      let userLocation = geolocationStore.position
-      if (
-        !userLocation &&
-        /(当前位置|我的位置|我现在的位置|我当前的位置|我所在的位置|我所在位置|当前定位|我的定位|我这里|我附近|离我最近|离我近的|我周围)/.test(trimmed)
-      ) {
+      // “当前位置/我的位置/以我为中心”等必须每次重新调用浏览器 Geolocation；
+      // 不读取旧缓存，也不把任何 IP/高德定位结果当作设备位置。
+      let userLocation: BrowserLocation | null = null
+      if (isUserLocationPrompt(trimmed)) {
         userLocation = await geolocationStore.ensurePosition()
       }
       const context = buildContext()
@@ -447,15 +448,6 @@ export const useAgentStore = defineStore('agent', () => {
           confirm: true,
           ...(confirmationToken.value ? { confirmationToken: confirmationToken.value } : {}),
           dataMode: dataMode.value,
-          ...(geolocationStore.position
-            ? {
-                userLocation: {
-                  longitude: geolocationStore.position.longitude,
-                  latitude: geolocationStore.position.latitude,
-                  accuracy: geolocationStore.position.accuracy,
-                },
-              }
-            : {}),
           ...(context ? { context } : {}),
         },
         (evt) => {
