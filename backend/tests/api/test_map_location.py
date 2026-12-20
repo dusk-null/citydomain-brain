@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.application.map_location_service import parse_map_location_command
-from app.domain.map_location import PlaceCandidate
+from app.agent.map_location_intent import MapLocationIntentOutput, validate_map_intent_output
+from app.application.map_location_service import build_map_location_command, parse_map_location_command
+from app.domain.map_location import MapLocationIntentDecision, PlaceCandidate
 from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
 from tests.api.test_agent_chat import _chat, _fake_district
 
@@ -124,7 +125,7 @@ def test_map_location_preserves_existing_analysis_draft_and_confirmation_pending
     draft = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米", dataMode="MOCK")
     assert draft["canConfirm"] is True and draft["confirmationToken"]
     before = container.store.get_agent_session(sid)
-    result = _chat(client, sessionId=sid, message="定位到深圳市南山区", dataMode="MOCK")
+    result = _chat(client, sessionId=sid, message="地图定位到新乡站", dataMode="MOCK")
     assert result["parseSource"] == "MAP_LOCATION" and _events(result, "map_fly_to")
     assert result["taskCreated"] is None and result["regionResolved"] is None
     after = container.store.get_agent_session(sid)
@@ -174,3 +175,110 @@ def test_map_location_user_current_without_or_coarse_browser_location_is_rejecte
     )
     assert coarse["supported"] is False and coarse["taskCreated"] is None
     assert "精度不足" in coarse["reply"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "地图定位到新乡站",
+        "地图上定位新乡站",
+        "帮我在地图上找到新乡站",
+        "把地图移动到新乡站",
+        "地图跳转到新乡站",
+        "将地图中心移动到新乡站",
+        "地图显示新乡站",
+        "带我看看新乡站的位置",
+        "定位到新乡站",
+        "新乡站在哪里？",
+    ],
+)
+def test_required_natural_language_map_location_expressions_hit_real_api_map_fly(client, monkeypatch, message):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    data = _chat(client, sessionId=f"map_phrase_{abs(hash(message))}", message=message, dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION"
+    assert data["supported"] is True
+    assert data["taskCreated"] is None
+    assert data["regionResolved"] is None
+    events = _events(data, "map_fly_to")
+    assert len(events) == 1
+    assert events[0]["data"]["locationName"] == "新乡站"
+    assert events[0]["data"]["operation"] == "MAP_FLY_TO"
+    assert calls[-1]["keyword"] == "新乡站"
+    assert container.store.list_tasks() == []
+
+
+def test_fire_new_xiang_station_phrase_remains_ambiguous_choice(client, monkeypatch):
+    container = client.app.state.container
+    monkeypatch.setattr(container.amap, "search_places", _fake_search([]))
+    data = _chat(client, sessionId="map_regression_ambiguous_station", message="给我定位到新乡火车站", dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION" and data["taskCreated"] is None
+    assert _events(data, "map_choice_required") and not _events(data, "map_fly_to")
+
+
+def test_map_location_rules_do_not_steal_analysis_facility_search_or_chat():
+    for message in (
+        "搜索新乡站附近的药店",
+        "分析新乡站周边2公里药店覆盖",
+        "定位新乡站，然后分析周边药店",
+    ):
+        assert parse_map_location_command(message) is None, message
+    for message in ("你好", "你能做什么", "地图定位能力是什么"):
+        assert parse_map_location_command(message) is None, message
+    assert build_map_location_command("新乡站的位置").query == "新乡站"
+    assert build_map_location_command("我的位置").user_current is True
+
+
+def test_restricted_llm_intent_validation_only_accepts_verbatim_location_query():
+    message = "地图定位到新乡站"
+    valid = MapLocationIntentOutput(intent="MAP_LOCATION", locationQuery="新乡站")
+    decision = validate_map_intent_output(valid, message)
+    assert decision.intent == "MAP_LOCATION" and decision.query == "新乡站"
+    invented = MapLocationIntentOutput(intent="MAP_LOCATION", locationQuery="上海市")
+    assert validate_map_intent_output(invented, message).intent == "OTHER"
+    analysis = MapLocationIntentOutput(intent="SPATIAL_ANALYSIS", locationQuery="新乡站")
+    assert validate_map_intent_output(analysis, message).intent == "SPATIAL_ANALYSIS"
+    empty = MapLocationIntentOutput(intent="MAP_LOCATION", locationQuery="")
+    assert validate_map_intent_output(empty, message).intent == "OTHER"
+
+
+class _FakeMapIntentClassifier:
+    available = True
+
+    def __init__(self, decision):
+        self.decision = decision
+        self.calls = []
+
+    def classify(self, message):
+        self.calls.append(message)
+        return self.decision
+
+
+def test_restricted_llm_fallback_can_route_to_existing_map_location_service(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    fake = _FakeMapIntentClassifier(MapLocationIntentDecision(intent="MAP_LOCATION", query="新乡站"))
+    monkeypatch.setattr(container.agent_chat, "map_location_intent", fake)
+    message = "能在地图上帮我定一下新乡站"
+    assert parse_map_location_command(message) is None
+    data = _chat(client, sessionId="map_llm_fallback_ok", message=message, dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION"
+    assert _events(data, "map_fly_to") and data["taskCreated"] is None
+    assert fake.calls == [message]
+
+
+def test_rule_miss_without_reliable_llm_classification_gives_guidance_not_no_capability(client, monkeypatch):
+    container = client.app.state.container
+    calls = []
+    monkeypatch.setattr(container.amap, "search_places", _fake_search(calls))
+    monkeypatch.setattr(container.agent_chat, "map_location_intent", None)
+    message = "能在地图上帮我定一下新乡站"
+    assert parse_map_location_command(message) is None
+    data = _chat(client, sessionId="map_llm_fallback_guidance", message=message, dataMode="MOCK")
+    assert data["parseSource"] == "MAP_LOCATION_GUIDANCE"
+    assert data["taskCreated"] is None and data["regionResolved"] is None
+    assert "我可以进行地图定位" in data["reply"]
+    assert "没有地图定位" not in data["reply"] and "没法直接" not in data["reply"]
+    assert not _events(data, "map_fly_to") and calls == []

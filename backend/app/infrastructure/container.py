@@ -12,6 +12,7 @@ from app.agent.conversation.builder import CONVERSATION_NODE_NAMES, build_conver
 from app.agent.conversational_llm import ConversationalGate
 from app.agent.graph.builder import build_workflow
 from app.agent.llm import ExplanationGenerator, RequestParser
+from app.agent.map_location_intent import MapLocationIntentClassifier
 from app.agent.registry.capabilities import build_default_registry
 from app.agent.skills.region_skills import build_default_skill_registry
 from app.agent.tool_loop import AgentToolLoop
@@ -124,6 +125,7 @@ class Container:
             conversational_gate=self.chat_gate,
             tool_loop=self.agent_tool_loop,
             map_location=self.map_location,
+            map_location_intent=MapLocationIntentClassifier(settings),
         )
         self.agent_parse = AgentParseService(
             region_store=self.store,

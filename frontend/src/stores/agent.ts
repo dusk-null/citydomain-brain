@@ -292,7 +292,12 @@ export const useAgentStore = defineStore('agent', () => {
         if (resp.reply) chat.addAssistant(resp.reply, 'info')
         return true
       }
-      if (resp.parseSource === 'SMALL_TALK' || resp.parseSource === 'LLM_CHAT' || resp.parseSource === 'LLM_AGENT') {
+      if (
+        resp.parseSource === 'SMALL_TALK' ||
+        resp.parseSource === 'MAP_LOCATION_GUIDANCE' ||
+        resp.parseSource === 'LLM_CHAT' ||
+        resp.parseSource === 'LLM_AGENT'
+      ) {
         // 寒暄：后端快速友好回复，不改动当前会话草稿/区域/参数，也不创建任务
         chat.addAssistant(resp.reply, 'info')
         return true

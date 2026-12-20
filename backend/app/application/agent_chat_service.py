@@ -29,12 +29,13 @@ from typing import Any
 from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
 from app.application.agent_session_service import AgentSessionService
-from app.application.map_location_service import MapLocationService, parse_map_location_command
+from app.application.map_location_service import MapLocationService, build_map_location_command, parse_map_location_command
 from app.application.ports import (
     AgentConversationWorkflowPort,
     AgentLoopOutcomePort,
     AgentToolLoopPort,
     ConversationalGatePort,
+    MapLocationIntentClassifierPort,
 )
 from app.core.config import Settings
 from app.domain.events import utc_now_iso
@@ -114,6 +115,19 @@ _ANALYSIS_HINTS = (
     "区", "县", "市", "省", "镇", "街道", "大学", "学院", "校区",
 )
 
+_MAP_LOCATION_GUIDANCE = (
+    "我可以进行地图定位。请补充明确的地点，例如“定位到新乡站”或“地图定位到新乡站”；"
+    "如果要做药店分析，请说明区域、半径和分析目标。"
+)
+_MAP_LOCATION_FALLBACK_CUES = (
+    "地图", "定位", "导航", "带我", "跳转", "跳到", "移动到", "移到", "中心移动",
+    "在哪里", "在哪儿", "在哪", "的位置",
+)
+_MAP_LOCATION_FALLBACK_EXCLUDE = (
+    "分析", "评估", "覆盖", "选址", "推荐", "药店", "药房", "服务半径", "半径", "候选",
+    "优化", "需求", "设施", "多少家", "几家", "任务", "报告", "导出", "取消", "重试", "确认", "开始",
+)
+
 
 def _is_meta_question(text: str) -> bool:
     compact = re.sub(r"[\s,，。.!！?？~～、]+", "", (text or "").strip().lower())
@@ -147,6 +161,7 @@ class AgentChatService:
         conversational_gate: ConversationalGatePort,
         tool_loop: AgentToolLoopPort,
         map_location: MapLocationService | None = None,
+        map_location_intent: MapLocationIntentClassifierPort | None = None,
     ) -> None:
         self.settings = settings
         self.sessions = session_service
@@ -155,6 +170,7 @@ class AgentChatService:
         self.chat_gate = conversational_gate
         self.agent_loop = tool_loop
         self.map_location = map_location
+        self.map_location_intent = map_location_intent
 
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         """会话回合审计（默认 SQLite 持久化）：返回最近 turns（含 rawOutput 等 LLM 元数据），无会话时 count=0。"""
@@ -763,6 +779,9 @@ class AgentChatService:
             return self._error_response(prepared, confirmation_error[0], confirmation_error[1])
         if prepared.get("map_location_command"):
             return self._map_location_response(prepared, prepared["map_location_command"])
+        fallback = self._try_map_location_fallback(prepared)
+        if fallback is not None:
+            return fallback
         if self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
@@ -780,6 +799,36 @@ class AgentChatService:
         if conversational is not None:
             return conversational
         return self._run_deterministic_chat(prepared)
+
+    def _try_map_location_fallback(self, prepared: dict[str, Any]) -> dict[str, Any] | None:
+        """确定性规则未命中时的受限补充；未确认/分析类消息不进入本分支。"""
+        if prepared.get("confirmation_requested"):
+            return None
+        prompt = str(prepared.get("prompt") or "").strip()
+        if not prompt:
+            return None
+        if any(marker in prompt for marker in _MAP_LOCATION_FALLBACK_EXCLUDE):
+            return None
+        if not any(cue in prompt for cue in _MAP_LOCATION_FALLBACK_CUES):
+            return None
+        decision = None
+        classifier = self.map_location_intent
+        if classifier is not None and getattr(classifier, "available", False):
+            try:
+                decision = classifier.classify(prompt)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("map location intent fallback failed type=%s", type(exc).__name__)
+        if decision is not None and getattr(decision, "intent", None) == "MAP_LOCATION":
+            command = build_map_location_command(str(getattr(decision, "query", "") or ""))
+            if command is not None:
+                return self._map_location_response(prepared, command)
+        if decision is not None and getattr(decision, "intent", None) in (
+            "SPATIAL_ANALYSIS", "FACILITY_SEARCH", "LOCATION_AND_ANALYSIS",
+        ):
+            # 分析和设施搜索仍交给既有 ToolLoop/分析流程，不能被纯定位截获。
+            return None
+        # 未命中规则且模型无法可靠补判：不声称“没有地图定位能力”，也不进入区域/任务流程。
+        return self._small_talk_response(prepared, reply=_MAP_LOCATION_GUIDANCE, parse_source="MAP_LOCATION_GUIDANCE")
 
     def _map_location_response(self, prepared: dict[str, Any], command: Any) -> dict[str, Any]:
         """纯地图定位：只返回地图操作 UI 事件，不创建区域/任务，不改写分析草稿与确认状态。"""
@@ -898,6 +947,11 @@ class AgentChatService:
         if prepared.get("map_location_command"):
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "map_location", "status": "started"})
             yield self._sse("agent_result", self._map_location_response(prepared, prepared["map_location_command"]))
+            return
+        fallback = self._try_map_location_fallback(prepared)
+        if fallback is not None:
+            yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "map_location", "status": "started"})
+            yield self._sse("agent_result", fallback)
             return
         if self._should_use_agent_loop(prepared):
             try:

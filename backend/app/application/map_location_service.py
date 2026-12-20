@@ -14,9 +14,28 @@ from app.application.ports import PlaceSearchPort, RegionStorePort
 from app.domain.map_location import PlaceCandidate
 from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
 
-_PREFIX = re.compile(
-    r"^\s*(?:(?:请|麻烦|帮我|给我|我想|我要|可以|能不能|能否)\s*)*"
-    r"(?:重新定位到|重新定位|定位到|定位|导航到|导航|带我去|带我到|移动到|跳到|跳转到|前往)\s*(?P<query>.+?)\s*$"
+_POLITE = r"^\s*(?:(?:请|麻烦|帮我|给我|我想|我要|可以|能不能|能否|请帮我|麻烦你|帮忙)\s*)*"
+_MAP_ACTIONS = (
+    r"(?:定位到|定位|导航到|导航|跳转到|跳转|移动到|移动|显示到|显示|找到|找|查看|看看|看一下|前往|切到|调到|带到|移到|搜索|查找)"
+)
+_LOCATION_ACTIONS = (
+    r"(?:重新定位到|重新定位|定位到|定位|导航到|导航|移动到|移动|跳到|跳转到|前往|带我去|带我到)"
+)
+_MAP_LOCATION_PATTERNS = (
+    # 地图定位到新乡站 / 地图上定位新乡站 / 帮我在地图上找到新乡站 / 地图显示新乡站
+    re.compile(
+        rf"{_POLITE}(?:在)?(?:地图中心|地图视图|地图画面|地图)(?:上)?\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
+    ),
+    # 把地图移动到新乡站 / 将地图中心移动到新乡站
+    re.compile(
+        rf"{_POLITE}(?:把|将)\s*(?:地图中心|地图视图|地图画面|地图)\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
+    ),
+    # 带我看看新乡站的位置
+    re.compile(rf"{_POLITE}带我(?:去)?\s*(?:看看|看一下|看|逛逛)\s*(?P<query>.+?)\s*$"),
+    # 定位到新乡站 / 给我定位到新乡火车站 / 重新定位到当前位置
+    re.compile(rf"{_POLITE}{_LOCATION_ACTIONS}(?:一下)?\s*(?P<query>.+?)\s*$"),
+    # 新乡站在哪里？ / 新乡站的位置
+    re.compile(rf"{_POLITE}(?P<query>.+?)\s*(?:在哪里|在哪儿|在哪|的位置)[？?。!！]?$"),
 )
 _ANALYSIS_MARKERS = (
     "分析", "覆盖", "推荐", "选址", "服务半径", "半径", "多少家", "几家", "候选",
@@ -24,6 +43,7 @@ _ANALYSIS_MARKERS = (
     "消防站", "公共厕所",
 )
 _RELATIVE_PREFIXES = ("附近的", "附近", "周边的", "周边", "周围的", "周围", "离我近的")
+_META_MARKERS = ("能力", "功能", "怎么", "如何", "为什么", "什么", "介绍", "帮助", "支持")
 _USER_CURRENT_QUERIES = (
     "当前位置", "我的位置", "我现在的位置", "我现在位置", "我当前的位置",
     "我所在的位置", "我所在位置", "我这里", "我的定位", "当前定位",
@@ -77,30 +97,53 @@ class MapLocationResult:
     candidates: tuple[MapLocationCandidate, ...] = ()
 
 
-def parse_map_location_command(prompt: str) -> MapLocationCommand | None:
-    """识别纯地图定位请求；分析/设施搜索/范围请求返回 None，交给原有分析链路。"""
-    text = (prompt or "").strip()
-    if not text or any(marker in text for marker in _ANALYSIS_MARKERS):
+def _clean_location_query(query: str) -> str:
+    value = (query or "").strip().strip("“”\"'‘’")
+    value = re.sub(r"[吧啊呀呢。.!！?？]+$", "", value).strip()
+    if value not in _USER_CURRENT_QUERIES:
+        value = re.sub(r"(?:的位置|在哪里|在哪儿|在哪)$", "", value).strip()
+    value = re.sub(r"[吧啊呀呢。.!！?？]+$", "", value).strip()
+    return value
+
+
+def build_map_location_command(query: str) -> MapLocationCommand | None:
+    """验证并规范化一个地点搜索词（确定性规则和受限 LLM 分类共用）。"""
+    value = _clean_location_query(query)
+    if not value or any(marker in value for marker in _ANALYSIS_MARKERS):
         return None
-    match = _PREFIX.match(text)
-    if match is None:
-        return None
-    query = re.sub(r"[吧啊呀。.!！?？]+$", "", match.group("query").strip()).strip()
-    if not query or any(marker in query for marker in _ANALYSIS_MARKERS):
+    if any(marker in value for marker in _META_MARKERS):
         return None
     relative = False
     for prefix in _RELATIVE_PREFIXES:
-        if query.startswith(prefix):
-            query = query[len(prefix):].strip()
+        if value.startswith(prefix):
+            value = value[len(prefix):].strip()
             relative = True
             break
-    if not query:
+    if not value:
         return None
     return MapLocationCommand(
-        query=query,
+        query=value,
         relative=relative,
-        user_current=any(phrase in query for phrase in _USER_CURRENT_QUERIES),
+        user_current=any(phrase in value for phrase in _USER_CURRENT_QUERIES),
     )
+
+
+def parse_map_location_command(prompt: str) -> MapLocationCommand | None:
+    """识别纯地图定位请求；分析/设施搜索/范围请求返回 None，交给原有分析链路。
+
+    规则基于“动作词 + 地点实体/上下文”，不是仅凭包含“地图”二字判断。
+    """
+    text = (prompt or "").strip()
+    if not text or any(marker in text for marker in _ANALYSIS_MARKERS):
+        return None
+    for pattern in _MAP_LOCATION_PATTERNS:
+        match = pattern.match(text)
+        if match is None:
+            continue
+        command = build_map_location_command(match.group("query"))
+        if command is not None:
+            return command
+    return None
 
 
 def _norm(value: str | None) -> str:
@@ -218,5 +261,6 @@ __all__ = [
     "MapLocationCommand",
     "MapLocationResult",
     "MapLocationService",
+    "build_map_location_command",
     "parse_map_location_command",
 ]

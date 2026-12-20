@@ -14,7 +14,7 @@ from shapely.geometry.base import BaseGeometry
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import TaskStatus
 from app.domain.events import EventEnvelope
-from app.domain.map_location import PlaceCandidate
+from app.domain.map_location import MapLocationIntentDecision, PlaceCandidate
 from app.domain.region import RegionRecord
 from app.domain.task import TaskRecord
 
@@ -149,6 +149,15 @@ class PlaceSearchPort(Protocol):
 
 
 @runtime_checkable
+class MapLocationIntentClassifierPort(Protocol):
+    """受限 LLM 意图分类器（仅在确定性规则未命中且消息具有地图定位线索时补充）。"""
+
+    available: bool
+
+    def classify(self, message: str) -> MapLocationIntentDecision | None: ...
+
+
+@runtime_checkable
 class AmapPoiPort(Protocol):
     """高德 POI 分页检索能力（药店/需求锚点/水体风险 POI 共用）。"""
 
@@ -271,6 +280,7 @@ __all__ = [
     "RegionLookupResultPort",
     "GeocoderPort",
     "PlaceSearchPort",
+    "MapLocationIntentClassifierPort",
     "AmapPoiPort",
     "OsmEnvironmentPort",
     "MockMapDataPort",

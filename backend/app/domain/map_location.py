@@ -19,4 +19,12 @@ class PlaceCandidate:
     adcode: str | None = None
 
 
-__all__ = ["PlaceCandidate"]
+@dataclass(frozen=True)
+class MapLocationIntentDecision:
+    """受限 LLM 补充意图分类结果；仅 MAP_LOCATION 可进入地图定位。"""
+
+    intent: str
+    query: str = ""
+
+
+__all__ = ["MapLocationIntentDecision", "PlaceCandidate"]
