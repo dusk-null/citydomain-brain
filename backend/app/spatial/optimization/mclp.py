@@ -85,19 +85,31 @@ def solve_mclp(
     status_base = {"candidate_count": candidate_count, "demand_count": demand_count, "k": k}
     if k <= 0:
         return McplpSolution(status="INVALID_INPUT", objective_weight=0.0, message="设施数量 k 必须大于 0", **status_base)
-    if candidate_count <= 0:
-        return McplpSolution(status="NO_CANDIDATES", objective_weight=0.0, message="没有满足硬约束的候选点", **status_base)
     if demand_count == 0:
         return McplpSolution(status="NO_DEMAND", objective_weight=0.0, message="没有需求代理点", **status_base)
 
     scale = 1_000_000
     int_weights = [max(0, int(round(w * scale))) for w in weights]
     positive_demand = [i for i, w in enumerate(int_weights) if w > 0]
+    # 先判断是否存在未满足需求，再判断候选点：覆盖率已达100%时即使候选点为0，
+    # 正确状态是“无未满足需求”而不是“没有可行候选点”。
     if not positive_demand:
         return McplpSolution(
             status="NO_UNMET_DEMAND",
             objective_weight=0.0,
             message="没有尚未被既有设施覆盖的正权重需求代理点（新增设施无边际覆盖增益）",
+            **status_base,
+        )
+    if candidate_count <= 0:
+        return McplpSolution(status="NO_CANDIDATES", objective_weight=0.0, message="没有满足硬约束的候选点", **status_base)
+    if not any(
+        any(0 <= j < candidate_count for j in (covering[i] if i < len(covering) else []))
+        for i in positive_demand
+    ):
+        return McplpSolution(
+            status="NO_COVERAGE_GAIN",
+            objective_weight=0.0,
+            message="存在未满足需求，但候选点对任何正权重需求都没有覆盖链接，无法产生新增覆盖增益；未选择候选点",
             **status_base,
         )
 

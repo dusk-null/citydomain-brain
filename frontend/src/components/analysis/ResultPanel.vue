@@ -42,6 +42,9 @@ const statusText = computed(() => {
 })
 
 const activeCount = computed(() => Number(result.value?.parameters?.newFacilityCount?.effectiveValue ?? 0))
+const suggestedCount = computed(() =>
+  Number(result.value?.suggestedFacilityCount ?? result.value?.parameters?.newFacilityCount?.effectiveValue ?? 0),
+)
 
 watch(
   () => taskStore.taskId,
@@ -75,7 +78,7 @@ async function retry() {
         <div class="rp-sub">
           <span class="mono">{{ result.taskId }}</span>
           <span>生成于 {{ formatTime(result.generatedAt) }}</span>
-          <span class="rp-param-badge">新增 {{ activeCount }} 家 · 半径 {{ formatNumber(result.metrics.coverage.thresholdMeters, 0) }} m</span>
+          <span class="rp-param-badge">建议新增 {{ suggestedCount }} 家 · 半径 {{ formatNumber(result.metrics.coverage.thresholdMeters, 0) }} m</span>
         </div>
       </header>
 

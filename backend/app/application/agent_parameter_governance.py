@@ -99,7 +99,10 @@ class ParameterGovernanceService:
             elif source == "LLM_PARSED":
                 parsed_inputs[name] = value
             elif source == "AUTO_ESTIMATED":
-                auto_inputs[name] = value
+                # AUTO_ESTIMATED 是按“当前区域面积/当前参数”派生的估算值，不是用户意图。
+                # 绝不能把上一轮 2km 面积算出的 k=3 带到新的 1km 区域；每轮按当前区域重算。
+                if name != "newFacilityCount":
+                    auto_inputs[name] = value
         for name, value in new_parsed.items():
             if name in known_names and value is not None:
                 parsed_inputs[name] = value

@@ -21,6 +21,7 @@ const statusLabel: Record<string, string> = {
   MODEL_INVALID: '模型无效',
   NO_CANDIDATES: '无候选点',
   NO_UNMET_DEMAND: '无未满足需求',
+  NO_COVERAGE_GAIN: '候选点覆盖增益为 0',
   INVALID_INPUT: '非法输入',
 }
 

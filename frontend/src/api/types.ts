@@ -296,11 +296,41 @@ export interface ScoringInfo {
   note: string
 }
 
+export interface CandidateAuditStage {
+  stage: string
+  executed: boolean
+  count: number | null
+  reason?: string | null
+}
+
+export interface CandidateAudit {
+  rawCandidateCount: number | null
+  afterRegionFilterCount: number | null
+  afterConstraintFilterCount: number | null
+  afterDeduplicationCount: number | null
+  afterGeometryValidationCount: number | null
+  finalCandidateCount: number | null
+  mclpInputCandidateCount: number | null
+  mclpSelectedCount: number | null
+  filterReasonCounts?: Record<string, number>
+  filterReasons?: Record<string, number>
+  stages?: CandidateAuditStage[]
+  fallbackUsed?: boolean
+  notes?: string
+  [key: string]: any
+}
+
 export interface CandidatePayload {
   taskId: string
   coordinateSystem: string
   coordinateSemantic: string
   items: CandidateItem[]
+  candidateCount?: number
+  suggestedFacilityCount?: number
+  suggestedFacilityCountSource?: string
+  suggestedFacilityCountRationale?: string
+  selectedFacilityCount?: number
+  candidateAudit?: CandidateAudit
   selectionMethod: string
   algorithmName: string
   algorithmVersion: string
@@ -503,6 +533,12 @@ export interface AnalysisResult {
       note?: string
       [key: string]: unknown
     }
+    facilityCounts?: {
+      suggestedFacilityCount?: number
+      candidateCount?: number
+      selectedFacilityCount?: number
+      requestedFacilityCount?: number
+    }
   }
   environment: EnvironmentSummary
   dataMode: {
@@ -519,6 +555,12 @@ export interface AnalysisResult {
   optimization: McplpSummary & { selectionMethod?: string; selectedCandidateIds?: string[] }
   whatIf: WhatIfScenario[]
   selectedCandidateIds: string[]
+  suggestedFacilityCount?: number
+  suggestedFacilityCountSource?: string | null
+  suggestedFacilityCountRationale?: string | null
+  candidateCount?: number
+  selectedFacilityCount?: number
+  candidateAudit?: CandidateAudit
   evidence: Record<string, any>
   /** 阶段 4：确定性后置校验报告 */
   postValidation?: PostValidationReport | null

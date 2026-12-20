@@ -30,6 +30,7 @@ from app.core.exceptions import AppError, TaskCancelledError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode, TaskStatus
 from app.domain.events import utc_now_iso
+from app.domain.facility_count import reconcile_suggested_facility_count
 from app.domain.provenance import provenance_from_meta
 from app.domain.task import ClarificationFieldModel, ClarificationState
 from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
@@ -975,6 +976,26 @@ class WorkflowNodes(FinalizationNodesMixin):
                 "coordinateSystem": "WGS84",
                 "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
                 "items": [],
+                "candidateCount": 0,
+                "suggestedFacilityCount": 0,
+                "selectedFacilityCount": 0,
+                "candidateAudit": {
+                    "rawCandidateCount": None,
+                    "afterRegionFilterCount": None,
+                    "afterConstraintFilterCount": None,
+                    "afterDeduplicationCount": None,
+                    "afterGeometryValidationCount": None,
+                    "finalCandidateCount": 0,
+                    "mclpInputCandidateCount": None,
+                    "mclpSelectedCount": None,
+                    "filterReasonCounts": {},
+                    "stages": [
+                        {"stage": "RAW_GENERATION", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
+                        {"stage": "MCLP_INPUT", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
+                        {"stage": "MCLP_SELECTION", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
+                    ],
+                    "notes": "newFacilityCount=0 的用户显式覆盖-only分析：候选生成与 MCLP 均未执行，未执行阶段为 null。",
+                },
                 "selectionMethod": "NONE_COVERAGE_ONLY",
                 "algorithmName": MCLP_NAME,
                 "algorithmVersion": MCLP_VERSION,
@@ -1082,6 +1103,7 @@ class WorkflowNodes(FinalizationNodesMixin):
         candidate_summary = {
             "candidateCount": len(candidate_result.candidates),
             "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
+            "candidateAudit": candidate_result.audit,
             "scoring": {
                 "weightsOriginal": candidate_result.weights_original,
                 "weightsApplied": candidate_result.weights_applied,
@@ -1107,6 +1129,7 @@ class WorkflowNodes(FinalizationNodesMixin):
             "candidates_generated",
             {
                 "candidateCount": len(candidate_result.candidates),
+                "candidateAudit": candidate_result.audit,
                 "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
                 "demandGrid": demand_summary,
                 "scoring": candidate_summary["scoring"],
@@ -1259,6 +1282,8 @@ class WorkflowNodes(FinalizationNodesMixin):
                     cand.optimizationGroupRank = rank
                     selected_ids.append(cand.candidateId)
             selection_method = "MCLP_CP_SAT"
+        elif solution.status == "NO_UNMET_DEMAND":
+            selection_method = "NONE_NO_UNMET_DEMAND"
         elif not cands:
             selection_method = "NONE_NO_CANDIDATES"
         else:
@@ -1367,11 +1392,43 @@ class WorkflowNodes(FinalizationNodesMixin):
             "unavailableDimensions": candidate_result.unavailable_dimensions,
             "note": "单点评分：加权和仅评价候选点自身；某维度数据缺失时标记不可用并仅对有效维度重新归一化",
         }
+        count_item = state["parameters"].get("newFacilityCount") or {}
+        requested_count = int(count_item.get("effectiveValue", k) or 0)
+        count_source = str(count_item.get("source") or "UNKNOWN")
+        suggested_count, suggested_basis, suggested_rationale = reconcile_suggested_facility_count(
+            requested_count=requested_count,
+            count_source=count_source,
+            area_coverage_ratio=float(coverage.area_coverage_ratio or 0.0),
+            demand_coverage_ratio=float(candidate_result.baselineCoverageRatio or 0.0),
+        )
+        candidate_audit = dict(candidate_result.audit or {})
+        audit_counts = dict(candidate_audit.get("counts") or {})
+        audit_counts["mclpInputCandidateCount"] = len(cands_by_index)
+        audit_counts["mclpSelectedCount"] = len(selected_ids)
+        candidate_audit.update(audit_counts)
+        candidate_audit["counts"] = audit_counts
+        audit_stages = [
+            stage for stage in (candidate_audit.get("stages") or [])
+            if stage.get("stage") not in ("MCLP_INPUT", "MCLP_SELECTION")
+        ]
+        audit_stages.extend(
+            [
+                {"stage": "MCLP_INPUT", "executed": True, "count": len(cands_by_index), "reason": None},
+                {"stage": "MCLP_SELECTION", "executed": True, "count": len(selected_ids), "reason": solution.status},
+            ]
+        )
+        candidate_audit["stages"] = audit_stages
         candidate_payload = {
             "taskId": task_id,
             "coordinateSystem": "WGS84",
             "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
             "items": [c.api_item() for c in cands],
+            "candidateCount": len(cands),
+            "suggestedFacilityCount": suggested_count,
+            "suggestedFacilityCountSource": suggested_basis,
+            "suggestedFacilityCountRationale": suggested_rationale,
+            "selectedFacilityCount": len(selected_ids),
+            "candidateAudit": candidate_audit,
             "selectionMethod": selection_method,
             "algorithmName": MCLP_NAME,
             "algorithmVersion": MCLP_VERSION,
@@ -1385,6 +1442,8 @@ class WorkflowNodes(FinalizationNodesMixin):
             "scoring": scoring_payload,
             "demandGrid": demand_payload,
             "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
+            "coverageAreaCoverageRatio": float(coverage.area_coverage_ratio or 0.0),
+            "demandBaselineCoverageRatio": float(candidate_result.baselineCoverageRatio or 0.0),
             "limitations": list(strategy.disclaimers),
             "generatedAt": utc_now_iso(),
         }
@@ -1393,6 +1452,12 @@ class WorkflowNodes(FinalizationNodesMixin):
         warnings = list(state.get("warnings", []))
         if solution.status == "FEASIBLE":
             warnings.append(f"MCLP 在 {time_limit:g} 秒时间限制内仅找到可行解（gap={solution.gap}），未证明最优")
+        elif solution.status == "NO_UNMET_DEMAND":
+            warnings.append(
+                "MCLP 状态 NO_UNMET_DEMAND：现状面积与需求代理覆盖已充分，没有尚未被既有药店覆盖的正权重需求，新增覆盖增益为0；未产生推荐候选点。"
+            )
+            if suggested_count == 0 and count_source == "AUTO_ESTIMATED":
+                warnings.append(f"自动建议新增数量已按实际覆盖结果调整为0：{suggested_rationale}")
         elif not solution.has_solution:
             warnings.append(f"MCLP 未获得可行解（状态 {solution.status}）：候选点列表仅代表单点评分排序，不代表组合最优，不可直接作为推荐方案")
         if len(cands_by_index) < k and cands_by_index:
@@ -1608,7 +1673,13 @@ class WorkflowNodes(FinalizationNodesMixin):
         if coverage_only:
             extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
         elif solution is not None and not solution.has_solution:
-            extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
+            if solution.status == "NO_UNMET_DEMAND":
+                extras.append(
+                    f"组合优化状态为 NO_UNMET_DEMAND（{solution.message}）：现状覆盖充分，无新增需求；"
+                    "未生成候选点，不提供新增选址推荐，不可将面积配额初始估算当作已验证建设需求。"
+                )
+            else:
+                extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
         if ws.scenarios:
             extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
         network_access = ws.network_access or {}
@@ -1727,6 +1798,12 @@ class WorkflowNodes(FinalizationNodesMixin):
             "optimization": optimization_payload,
             "whatIf": ws.scenarios,
             "networkAccessibility": ws.network_access or {"available": False, "status": "NOT_AVAILABLE"},
+            "facilityCounts": {
+                "suggestedFacilityCount": ws.candidate_payload.get("suggestedFacilityCount", 0),
+                "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
+                "selectedFacilityCount": int(ws.candidate_payload.get("selectedFacilityCount", 0) or 0),
+                "requestedFacilityCount": int(ws.candidate_payload.get("requestedFacilityCount", 0) or 0),
+            },
         }
         top_candidates = (
             [
@@ -1765,6 +1842,12 @@ class WorkflowNodes(FinalizationNodesMixin):
             "algorithms": algorithms,
             "limitations": limitations,
             "selectedCandidateIds": ws.candidate_payload["selectedCandidateIds"],
+            "suggestedFacilityCount": int(ws.candidate_payload.get("suggestedFacilityCount", 0) or 0),
+            "suggestedFacilityCountSource": ws.candidate_payload.get("suggestedFacilityCountSource"),
+            "suggestedFacilityCountRationale": ws.candidate_payload.get("suggestedFacilityCountRationale"),
+            "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
+            "selectedFacilityCount": int(ws.candidate_payload.get("selectedFacilityCount", 0) or 0),
+            "candidateAudit": ws.candidate_payload.get("candidateAudit") or {},
             "topCandidates": top_candidates,
             "scoring": ws.candidate_payload["scoring"],
             "coverageOnly": coverage_only,

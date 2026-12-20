@@ -44,6 +44,8 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
     uncovered_km2 = coverage.get("uncoveredAreaSquareMeters", 0.0) / 1_000_000.0
     facility_count = coverage.get("facilityCount", 0)
     k = params.get("newFacilityCount", {}).get("effectiveValue")
+    suggested_count = int(evidence.get("suggestedFacilityCount", k or 0) or 0)
+    candidate_count = int(evidence.get("candidateCount", 0) or 0)
     coverage_only = bool(evidence.get("coverageOnly")) or k == 0
     baseline_ratio = demand.get("baselineCoverageRatio", 0.0)
     total_weight = demand.get("totalDemandWeight", 0.0)
@@ -77,6 +79,12 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
             f"在新增不超过 {k} 家药店的预算下，MCLP 组合优化状态 {opt_status}，从候选点中选出 {selected_count} 个："
             f"{'、'.join(selected_ids) if selected_ids else '无'}；预计新增覆盖代理需求权重 {objective:.2f}，"
             f"需求代理覆盖率由 {_pct(baseline_ratio)} 提升至 {_pct(after_ratio)}。"
+        )
+    elif opt_status == "NO_UNMET_DEMAND":
+        summary_parts.append(
+            f"现状面积与需求代理覆盖已充分，无尚未满足的新增覆盖需求；业务建议新增数量为 {suggested_count} 家，"
+            f"未生成候选点（候选点 {candidate_count} 个），MCLP 状态 {opt_status}，实际选中0个。"
+            "本次不提供新增选址推荐；面积配额初始估算不应被解读为已验证的建设需求。"
         )
     else:
         summary_parts.append(f"MCLP 组合优化未得到可行解（状态：{opt_status}）。候选点列表仅按单点评分排序，不代表组合最优，不应直接作为选址方案。")

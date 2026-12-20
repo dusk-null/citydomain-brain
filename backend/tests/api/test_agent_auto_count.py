@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.agent.facility_count_planner import AUTO_FACILITY_RULE, estimate_new_facility_count
+from app.domain.facility_count import reconcile_suggested_facility_count
 from tests.api.test_agent_chat import _fake_district, _fake_geocode
 from tests.conftest import wait_task
 
@@ -21,6 +22,49 @@ def test_auto_facility_count_rule_is_deterministic_and_explained():
     assert estimate_new_facility_count(12_566_370.0, 800.0)[0] == k  # 确定性
     assert estimate_new_facility_count(12_566_370.0, 5000.0)[0] == 1  # 大服务半径仍至少 1 家
     assert estimate_new_facility_count(1_000_000_000.0, 100.0)[0] == 12  # 上限 12 家
+
+
+def test_stale_auto_count_is_not_carried_to_a_smaller_region(client):
+    container = client.app.state.container
+    strategy = container.applications.get("PHARMACY")
+    explicit, parsed, auto = container.parameter_governance.build_inputs(
+        strategy,
+        context_parameters={"newFacilityCount": {"value": 3, "source": "AUTO_ESTIMATED"}},
+        new_parsed={},
+    )
+    assert explicit == {} and parsed == {} and auto == {}
+    governed = container.parameter_governance.resolve_parameters(
+        strategy,
+        explicit=explicit,
+        parsed=parsed,
+        auto=auto,
+        region_area_square_meters=3_140_331.16,
+        auto_estimate_count=True,
+    )
+    item = governed.parameters["newFacilityCount"]
+    assert item["effectiveValue"] == 1  # 3.14 km² × 45% ÷ (π×0.8²) ≈ 0.70 → ceil 1
+    assert item["source"] == "AUTO_ESTIMATED"
+    assert "区域面积 3.14" in item["validationMessage"]
+
+
+def test_full_coverage_suppresses_auto_suggestion_but_not_explicit_request():
+    suggested, basis, rationale = reconcile_suggested_facility_count(
+        requested_count=3,
+        count_source="AUTO_ESTIMATED",
+        area_coverage_ratio=1.0,
+        demand_coverage_ratio=1.0,
+    )
+    assert suggested == 0
+    assert basis == "AUTO_ESTIMATED_SUPPRESSED_FULL_COVERAGE"
+    assert "100%" in rationale
+    suggested_partial, basis_partial, _ = reconcile_suggested_facility_count(
+        requested_count=3, count_source="AUTO_ESTIMATED", area_coverage_ratio=0.5, demand_coverage_ratio=0.8
+    )
+    assert suggested_partial == 3 and basis_partial == "AREA_QUOTA_V1"
+    explicit_suggested, explicit_basis, _ = reconcile_suggested_facility_count(
+        requested_count=3, count_source="LLM_PARSED", area_coverage_ratio=1.0, demand_coverage_ratio=1.0
+    )
+    assert explicit_suggested == 3 and explicit_basis == "LLM_PARSED"
 
 
 def test_missing_count_is_auto_estimated_and_analysis_starts_automatically(client):

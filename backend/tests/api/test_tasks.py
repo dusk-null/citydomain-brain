@@ -108,8 +108,8 @@ def test_mock_analysis_full_chain_and_contract(client):
 
     # 优化/What-if
     opt = data["optimization"]
-    assert opt["selectionMethod"] in ("MCLP_CP_SAT", "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED", "NONE_NO_CANDIDATES")
-    assert opt["status"] in ("OPTIMAL", "FEASIBLE", "NO_CANDIDATES", "NO_UNMET_DEMAND", "TIMEOUT", "INFEASIBLE", "INVALID_INPUT")
+    assert opt["selectionMethod"] in ("MCLP_CP_SAT", "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED", "NONE_NO_CANDIDATES", "NONE_NO_UNMET_DEMAND")
+    assert opt["status"] in ("OPTIMAL", "FEASIBLE", "NO_CANDIDATES", "NO_UNMET_DEMAND", "NO_COVERAGE_GAIN", "TIMEOUT", "INFEASIBLE", "INVALID_INPUT")
     assert data["selectedCandidateIds"] == opt.get("selectedCandidateIds", [])
     if opt["hasSolution"]:
         assert data["selectedCandidateIds"] and len(data["selectedCandidateIds"]) <= 3
@@ -132,7 +132,7 @@ def test_candidates_contract_and_single_point_vs_optimization(client):
     assert r.status_code == 200
     payload = r.json()["data"]
     assert payload["coordinateSystem"] == "WGS84"
-    assert payload["selectionMethod"] in ("MCLP_CP_SAT", "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED", "NONE_NO_CANDIDATES")
+    assert payload["selectionMethod"] in ("MCLP_CP_SAT", "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED", "NONE_NO_CANDIDATES", "NONE_NO_UNMET_DEMAND")
     assert payload["algorithmName"] == "MCLP_CP_SAT" and payload["algorithmVersion"]
     items = payload["items"]
     assert items
@@ -617,3 +617,18 @@ def test_events_for_unknown_task_returns_404(client):
     r = client.get("/api/v1/tasks/task_missing/events")
     assert r.status_code == 404
     assert r.json()["code"] == "TASK_NOT_FOUND"
+
+
+def test_candidate_audit_counts_match_real_task_outputs(client):
+    tid, _final = _completed_mock(client)
+    data = client.get(f"/api/v1/tasks/{tid}/result").json()["data"]
+    payload = client.get(f"/api/v1/tasks/{tid}/candidates").json()["data"]
+    audit = data["candidateAudit"]
+    assert audit["finalCandidateCount"] == len(payload["items"]) == data["candidateCount"] == payload["candidateCount"]
+    assert audit["mclpInputCandidateCount"] == data["candidateCount"]
+    assert audit["mclpSelectedCount"] == data["selectedFacilityCount"] == len(data["selectedCandidateIds"]) == payload["selectedCount"]
+    assert data["metrics"]["facilityCounts"]["candidateCount"] == data["candidateCount"]
+    assert data["metrics"]["facilityCounts"]["selectedFacilityCount"] == data["selectedFacilityCount"]
+    assert data["metrics"]["facilityCounts"]["suggestedFacilityCount"] == data["suggestedFacilityCount"]
+    assert isinstance(audit["filterReasonCounts"], dict)
+    assert {stage["stage"] for stage in audit["stages"]} >= {"RAW_GENERATION", "MCLP_INPUT", "MCLP_SELECTION"}

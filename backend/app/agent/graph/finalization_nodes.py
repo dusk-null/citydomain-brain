@@ -192,6 +192,12 @@ class FinalizationNodesMixin:
             "optimization": evidence["metrics"]["optimization"] if evidence else {},
             "whatIf": evidence["metrics"]["whatIf"] if evidence else [],
             "selectedCandidateIds": evidence["selectedCandidateIds"] if evidence else [],
+            "suggestedFacilityCount": evidence.get("suggestedFacilityCount", 0) if evidence else 0,
+            "suggestedFacilityCountSource": evidence.get("suggestedFacilityCountSource") if evidence else None,
+            "suggestedFacilityCountRationale": evidence.get("suggestedFacilityCountRationale") if evidence else None,
+            "candidateCount": evidence.get("candidateCount", 0) if evidence else 0,
+            "selectedFacilityCount": evidence.get("selectedFacilityCount", 0) if evidence else 0,
+            "candidateAudit": evidence.get("candidateAudit", {}) if evidence else {},
             "postValidation": state.get("post_validation") or {},
             "audit": {
                 "entries": self.store.get_audit_log(task_id),

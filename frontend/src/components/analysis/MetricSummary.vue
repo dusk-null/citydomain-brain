@@ -15,9 +15,18 @@ const isCoverageOnly = computed(
     optimization.value?.selectionMethod === 'NONE_COVERAGE_ONLY' ||
     props.result.parameters.newFacilityCount?.effectiveValue === 0,
 )
-const selectedCount = computed(() => props.result.selectedCandidateIds?.length ?? 0)
+const isNoUnmetDemand = computed(
+  () =>
+    optimization.value?.status === 'NO_UNMET_DEMAND' ||
+    optimization.value?.selectionMethod === 'NONE_NO_UNMET_DEMAND',
+)
 const k = computed(() => Number(props.result.parameters.newFacilityCount?.effectiveValue ?? optimization.value.k ?? 0))
+const suggestedCount = computed(() => Number(props.result.suggestedFacilityCount ?? k.value ?? 0))
+const suggestedRationale = computed(() => props.result.suggestedFacilityCountRationale || '面积配额值只是粗略初始估算，不等于已验证的建设需求')
+const candidateCount = computed(() => Number(props.result.candidateCount ?? 0))
+const selectedCount = computed(() => Number(props.result.selectedFacilityCount ?? props.result.selectedCandidateIds?.length ?? 0))
 const afterRatio = computed(() => {
+  if (isNoUnmetDemand.value) return demand.value.baselineCoverageRatio
   if (!optimization.value.hasSolution) return null
   if (demand.value.totalDemandWeight <= 0) return null
   return Math.min(1, (demand.value.baselineCoveredWeight + optimization.value.objectiveValue) / demand.value.totalDemandWeight)
@@ -28,7 +37,13 @@ const improvementPoints = computed(() => {
 })
 const isMock = computed(() => props.result.dataMode.effectiveDataMode === 'MOCK')
 const scoreLabel = computed(() =>
-  isCoverageOnly.value ? '仅分析现状，未启用选址优化' : optimization.value.hasSolution ? '选中候选点' : '未得到可行解',
+  isCoverageOnly.value
+    ? '仅分析现状，未启用选址优化'
+    : isNoUnmetDemand.value
+      ? '无未满足新增需求'
+      : optimization.value.hasSolution
+        ? '选中候选点'
+        : '未得到可行解',
 )
 </script>
 
@@ -64,11 +79,25 @@ const scoreLabel = computed(() =>
         <div class="ledger-value">{{ formatPercent(demand.baselineCoverageRatio) }}</div>
         <div class="ledger-note">代理估计，非真实人口口径</div>
       </div>
-      <div class="ledger-row" :class="isCoverageOnly ? '' : optimization.hasSolution ? 'row-accent' : 'row-warn'">
+      <div class="ledger-row">
+        <div class="ledger-label">建议新增数量 <small>业务建议</small></div>
+        <div class="ledger-value">{{ suggestedCount }} <small>家</small></div>
+        <div class="ledger-note">{{ suggestedRationale }}</div>
+      </div>
+      <div class="ledger-row">
+        <div class="ledger-label">实际候选点</div>
+        <div class="ledger-value">{{ candidateCount }} <small>个</small></div>
+        <div class="ledger-note">由未覆盖区和硬约束真实生成的候选位置数；不是按建议数量构造</div>
+      </div>
+      <div class="ledger-row" :class="isCoverageOnly ? '' : optimization.hasSolution ? 'row-accent' : isNoUnmetDemand ? '' : 'row-warn'">
         <div class="ledger-label">{{ isCoverageOnly ? '选址优化' : 'MCLP 组合优化推荐' }}</div>
         <template v-if="isCoverageOnly">
           <div class="ledger-value"><small>未启用</small></div>
           <div class="ledger-note">仅分析现状（newFacilityCount=0），未生成候选点、未运行组合优化</div>
+        </template>
+        <template v-else-if="isNoUnmetDemand">
+          <div class="ledger-value">0 <small>/ {{ k }} 家</small></div>
+          <div class="ledger-note">现状覆盖充分，无新增覆盖需求；未运行新增选址推荐 · 状态 {{ optimization.status }}</div>
         </template>
         <template v-else>
           <div class="ledger-value">{{ selectedCount }} <small>/ {{ k }} 家</small></div>
@@ -80,6 +109,7 @@ const scoreLabel = computed(() =>
         <div class="ledger-value">{{ afterRatio === null ? '—' : formatPercent(afterRatio) }}</div>
         <div class="ledger-note">
           <template v-if="isCoverageOnly">仅分析现状，未生成新增设施情景</template>
+          <template v-else-if="isNoUnmetDemand">无新增需求，覆盖率保持现状</template>
           <template v-else-if="improvementPoints !== null">较基线 {{ improvementPoints >= 0 ? '+' : '' }}{{ improvementPoints.toFixed(1) }} 个百分点（假设情景）</template>
           <template v-else>组合优化未得到可行解，不能推算提升</template>
         </div>
@@ -94,7 +124,7 @@ const scoreLabel = computed(() =>
 
     <div class="param-strip">
       <div v-for="(param, name) in result.parameters" :key="name" class="param-item">
-        <div class="param-name">{{ name === 'newFacilityCount' ? '建议新增数量' : name === 'serviceThresholdMeters' ? '服务半径' : name }}</div>
+        <div class="param-name">{{ name === 'newFacilityCount' ? '新增数量参数（请求/自动）' : name === 'serviceThresholdMeters' ? '服务半径' : name }}</div>
         <div class="param-value">
           {{ param.effectiveValue ?? '—' }}
           <span class="param-unit">{{ name === 'newFacilityCount' ? '家' : name === 'serviceThresholdMeters' ? '米' : '' }}</span>

@@ -73,6 +73,14 @@ def test_zero_weight_or_no_candidates_statuses():
     assert no_demand.selected_indices == []
     invalid_k = solve_mclp([1.0], [[0]], 0, candidate_count=1)
     assert invalid_k.status == "INVALID_INPUT"
+    # Coverage already fully satisfied: even with no candidates, the reason is no unmet demand.
+    fully_covered = solve_mclp([0.0, 0.0], [[], []], 2, candidate_count=0)
+    assert fully_covered.status == "NO_UNMET_DEMAND"
+    assert not fully_covered.has_solution
+    # Candidates exist and demand is positive, but the coverage matrix links no candidate.
+    no_link = solve_mclp([1.0, 2.0], [[], []], 2, candidate_count=1)
+    assert no_link.status == "NO_COVERAGE_GAIN"
+    assert no_link.selected_indices == [] and not no_link.has_solution
 
 
 def test_unsolvable_demand_points_are_excluded_not_infeasible():

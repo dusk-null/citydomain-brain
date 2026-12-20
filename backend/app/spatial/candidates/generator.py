@@ -76,6 +76,7 @@ class CandidateGenerationResult:
     spacingUsedMeters: float
     scoringVersion: str
     hardConstraints: dict = field(default_factory=dict)
+    audit: dict = field(default_factory=dict)
 
 
 def _existing_metric(existing_lnglat, epsg: int) -> np.ndarray:
@@ -100,19 +101,24 @@ def _covered_mask(points: np.ndarray, sources: np.ndarray, threshold: float) -> 
     return mask
 
 
-def _grid_candidates(geometry: BaseGeometry, spacing: float) -> list[Point]:
+def _grid_candidates(geometry: BaseGeometry, spacing: float) -> tuple[list[Point], int, int]:
     minx, miny, maxx, maxy = geometry.bounds
     pts: list[Point] = []
+    raw_count = 0
+    outside_count = 0
     y = miny + spacing / 2.0
     while y <= maxy:
         x = minx + spacing / 2.0
         while x <= maxx:
+            raw_count += 1
             p = Point(x, y)
             if geometry.covers(p):
                 pts.append(p)
+            else:
+                outside_count += 1
             x += spacing
         y += spacing
-    return pts
+    return pts, raw_count, outside_count
 
 
 def generate_candidates(
@@ -145,6 +151,23 @@ def generate_candidates(
     if water_metric is not None and not water_metric.is_empty and water_exclusion_buffer_meters > 0:
         water_exclusion = water_metric.buffer(water_exclusion_buffer_meters)
     uncovered_area = float(uncovered_metric.area) if not uncovered_metric.is_empty else 0.0
+    reason_counts = {
+        "OUTSIDE_REGION": 0,
+        "TOO_CLOSE_TO_EXISTING_FACILITY": 0,
+        "INVALID_GEOMETRY": 0,
+        "INVALID_COORDINATES": 0,
+        "DUPLICATE_CANDIDATE": 0,
+        "NO_DEMAND_COVERAGE": 0,
+        "BUSINESS_CONSTRAINT": 0,
+        "WATER_EXCLUSION": 0,
+    }
+    raw_generation_executed = uncovered_area > 0
+    raw_count = 0
+    after_region_count: int | None = 0 if raw_generation_executed else None
+    after_constraint_count: int | None = 0 if raw_generation_executed else None
+    after_dedup_count: int | None = 0 if raw_generation_executed else None
+    after_geometry_count: int | None = 0 if raw_generation_executed else None
+    fallback_used = False
     # 自适应起点：未覆盖区很小时自动加密（不低于 40m），点过多时再逐步放大到不超过上限
     adaptive_spacing = math.sqrt(uncovered_area / max(1, max_candidates)) * 0.95
     spacing = min(float(grid_spacing_meters), max(40.0, adaptive_spacing))
@@ -155,25 +178,46 @@ def generate_candidates(
     def collect(candidate_points: list[Point]) -> list[Point]:
         kept: list[Point] = []
         for p in candidate_points:
+            if p is None:
+                reason_counts["INVALID_GEOMETRY"] += 1
+                continue
+            try:
+                px, py = float(p.x), float(p.y)
+            except Exception:  # noqa: BLE001 - 无效几何/空点
+                reason_counts["INVALID_GEOMETRY"] += 1
+                continue
+            if not math.isfinite(px) or not math.isfinite(py):
+                reason_counts["INVALID_COORDINATES"] += 1
+                continue
+            if p.is_empty or not p.is_valid:
+                reason_counts["INVALID_GEOMETRY"] += 1
+                continue
             if water_exclusion is not None and water_exclusion.covers(p):
+                reason_counts["WATER_EXCLUSION"] += 1
                 continue
             if len(existing_xy) > 0:
                 dist = float(np.sqrt(np.min(np.sum((existing_xy - np.array([p.x, p.y])) ** 2, axis=1))))
                 if dist < min_distance_to_existing_meters:
+                    reason_counts["TOO_CLOSE_TO_EXISTING_FACILITY"] += 1
                     continue
             kept.append(p)
         return kept
 
-    if uncovered_area > 0:
+    if raw_generation_executed:
         for _ in range(30):
-            grid = _grid_candidates(uncovered_metric, spacing)
+            grid, raw_attempt_count, outside_count = _grid_candidates(uncovered_metric, spacing)
+            raw_count = raw_attempt_count
+            reason_counts["OUTSIDE_REGION"] = outside_count
+            after_region_count = len(grid)
             selected_points = collect(grid)
             if len(selected_points) <= max_candidates:
                 break
             spacing *= 1.12
         if len(selected_points) > max_candidates:
+            reason_counts["BUSINESS_CONSTRAINT"] += len(selected_points) - max_candidates
             selected_points = selected_points[:max_candidates]
             warnings.append(f"候选网格点数超过上限 {max_candidates}，已按确定性顺序截断")
+        after_constraint_count = len(selected_points)
         if not selected_points:
             # 兜底：取最大未覆盖多边形的内部代表点（仍执行硬约束）
             candidates_polys: list[BaseGeometry] = []
@@ -185,12 +229,48 @@ def generate_candidates(
                 if search_geom.is_empty:
                     continue
                 rp = search_geom.representative_point()
+                fallback_used = True
+                raw_count += 1
+                after_region_count += 1
                 if collect([rp]):
                     selected_points.append(rp)
+            after_constraint_count = len(selected_points)
             if selected_points:
                 warnings.append("规则网格在硬约束下无有效候选，已使用未覆盖区域内部代表点作为候选")
+    deduped_points: list[Point] = []
+    if raw_generation_executed:
+        seen_points: set[tuple[float, float]] = set()
+        for p in selected_points:
+            key = (round(float(p.x), 6), round(float(p.y), 6))
+            if key in seen_points:
+                reason_counts["DUPLICATE_CANDIDATE"] += 1
+                continue
+            seen_points.add(key)
+            deduped_points.append(p)
+        after_dedup_count = len(deduped_points)
+    geometry_points: list[tuple[Point, float, float]] = []
+    if raw_generation_executed:
+        for p in deduped_points:
+            try:
+                x, y = float(p.x), float(p.y)
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    reason_counts["INVALID_COORDINATES"] += 1
+                    continue
+                lng, lat = tr_inv.transform(x, y)
+                lng, lat = float(lng), float(lat)
+                if not (math.isfinite(lng) and math.isfinite(lat)) or not (-180 <= lng <= 180 and -90 <= lat <= 90):
+                    reason_counts["INVALID_COORDINATES"] += 1
+                    continue
+            except Exception:  # noqa: BLE001 - 异常坐标计入诊断而不是静默丢弃
+                reason_counts["INVALID_COORDINATES"] += 1
+                continue
+            geometry_points.append((p, lng, lat))
+        after_geometry_count = len(geometry_points)
     if not selected_points:
-        warnings.append("未生成任何满足硬约束的候选点（区域可能已完全覆盖，或未覆盖区全部被水体/既有设施约束排除）")
+        if not raw_generation_executed:
+            warnings.append("未生成候选点：现状面积覆盖率已达100%，未覆盖区面积为0（候选点仅在未覆盖区生成）")
+        else:
+            warnings.append("未生成任何满足硬约束的候选点（未覆盖区候选网格全部被水体/最小间距等业务约束排除）")
 
     # 2) 需求与既有覆盖基线
     demand_np = np.array([(d.x, d.y) for d in demand_points], dtype=float) if demand_points else np.empty((0, 2))
@@ -203,7 +283,7 @@ def generate_candidates(
 
     candidates_raw: list[Candidate] = []
     road_available = roads_metric is not None and not roads_metric.is_empty
-    for i, p in enumerate(selected_points):
+    for i, (p, lng, lat) in enumerate(geometry_points):
         if check_cancel is not None and i % 10 == 0:
             check_cancel()
         cand = Candidate(
@@ -216,8 +296,7 @@ def generate_candidates(
             score=0.0,
             rank=0,
         )
-        lng, lat = tr_inv.transform(p.x, p.y)
-        cand.lng, cand.lat = float(lng), float(lat)
+        cand.lng, cand.lat = lng, lat
         if len(demand_np):
             dist = np.sqrt(np.sum((demand_np - np.array([p.x, p.y])) ** 2, axis=1))
             within = dist <= threshold_meters
@@ -319,6 +398,35 @@ def generate_candidates(
         # 该说明保存在结果中，不作为警告混淆
         del warnings_note
 
+    counts: dict[str, int | None] = {
+        "rawCandidateCount": raw_count if raw_generation_executed else None,
+        "afterRegionFilterCount": after_region_count,
+        "afterConstraintFilterCount": after_constraint_count,
+        "afterDeduplicationCount": after_dedup_count,
+        "afterGeometryValidationCount": after_geometry_count,
+        "finalCandidateCount": len(candidates_raw),
+        "mclpInputCandidateCount": None,
+        "mclpSelectedCount": None,
+    }
+    stage_reason = None if raw_generation_executed else "NO_UNCOVERED_AREA"
+    audit = {
+        **counts,
+        "counts": dict(counts),
+        "filterReasonCounts": dict(reason_counts),
+        "filterReasons": dict(reason_counts),
+        "fallbackUsed": fallback_used,
+        "stages": [
+            {"stage": "RAW_GENERATION", "executed": raw_generation_executed, "count": counts["rawCandidateCount"], "reason": stage_reason},
+            {"stage": "REGION_FILTER", "executed": raw_generation_executed, "count": after_region_count, "reason": stage_reason},
+            {"stage": "CONSTRAINT_FILTER", "executed": raw_generation_executed, "count": after_constraint_count, "reason": stage_reason},
+            {"stage": "DEDUPLICATION", "executed": raw_generation_executed, "count": after_dedup_count, "reason": stage_reason},
+            {"stage": "GEOMETRY_VALIDATION", "executed": raw_generation_executed, "count": after_geometry_count, "reason": stage_reason},
+            {"stage": "FINAL_CANDIDATES", "executed": True, "count": len(candidates_raw), "reason": None},
+            {"stage": "MCLP_INPUT", "executed": False, "count": None, "reason": "PENDING_OPTIMIZATION_STAGE"},
+            {"stage": "MCLP_SELECTION", "executed": False, "count": None, "reason": "PENDING_OPTIMIZATION_STAGE"},
+        ],
+        "notes": "None 表示该阶段未执行（见 stages.executed）；0 表示已执行但结果为零。",
+    }
     return CandidateGenerationResult(
         candidates=ordered,
         weights_original=weights_original,
@@ -340,4 +448,5 @@ def generate_candidates(
             "candidateGridMetersRequested": grid_spacing_meters,
             "candidateGridMetersUsed": round(float(spacing), 2),
         },
+        audit=audit,
     )
