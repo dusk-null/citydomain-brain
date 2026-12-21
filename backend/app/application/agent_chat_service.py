@@ -57,6 +57,7 @@ from app.application.ports import (
 )
 from app.core.config import Settings
 from app.domain.events import utc_now_iso
+from app.domain.parsing import extract_implicit_location_range
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,7 @@ class AgentChatService:
         requested_confirmation = bool(req.confirm) or _is_confirm_text(prompt)
         draft_update = detect_draft_update(prompt, previous_draft)
         draft_update_dict = draft_update.to_dict() if draft_update is not None else None
+        implicit_location_range = extract_implicit_location_range(prompt) is not None
         map_location_command = None if (req.confirm or requested_confirmation) else parse_map_location_command(prompt)
         pending_map_interaction = self.sessions.get_active_map_pending(session_id)
         expired_map_interaction = None
@@ -387,6 +389,7 @@ class AgentChatService:
             "expired_map_interaction": expired_map_interaction,
             "has_analysis_draft": bool(previous_draft.get("regionId") or previous_draft.get("parameters")),
             "draft_update": draft_update_dict,
+            "has_implicit_location_range": implicit_location_range,
             "current_region_id": req.current_region_id,
             "started_monotonic": started_monotonic,
             "deadline_monotonic": deadline_monotonic,
@@ -897,7 +900,8 @@ class AgentChatService:
         draft_preflight = self._preflight_draft_update(prepared)
         if draft_preflight is not None:
             return draft_preflight
-        if draft_update is None and self._should_use_agent_loop(prepared):
+        deterministic_draft_turn = draft_update is not None or bool(prepared.get("has_implicit_location_range"))
+        if not deterministic_draft_turn and self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
             except AgentLoopStopped as exc:
@@ -910,7 +914,7 @@ class AgentChatService:
                 )
             if loop_response is not None:
                 return loop_response
-        conversational = None if draft_update is not None else self._try_conversational_reply(prepared)
+        conversational = None if deterministic_draft_turn else self._try_conversational_reply(prepared)
         if conversational is not None:
             return conversational
         return self._run_deterministic_chat(prepared)
@@ -1624,7 +1628,8 @@ class AgentChatService:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "draft_update", "status": "started"})
             yield self._sse("agent_result", draft_preflight)
             return
-        if draft_update is None and self._should_use_agent_loop(prepared):
+        deterministic_draft_turn = draft_update is not None or bool(prepared.get("has_implicit_location_range"))
+        if not deterministic_draft_turn and self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
             except AgentLoopStopped as exc:
@@ -1635,7 +1640,7 @@ class AgentChatService:
                 yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
                 yield self._sse("agent_result", loop_response)
                 return
-        conversational = None if draft_update is not None else self._try_conversational_reply(prepared)
+        conversational = None if deterministic_draft_turn else self._try_conversational_reply(prepared)
         if conversational is not None:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
             yield self._sse("agent_result", conversational)

@@ -19,7 +19,7 @@ from app.application.agent_formatting import format_clarification_sentence, form
 from app.application.agent_parameter_governance import ParameterGovernanceService, validate_governed_parameters
 from app.application.agent_request_parsing import RequestParsingService
 from app.application.services import ApplicationServices
-from app.domain.parsing import ParsedRequest
+from app.domain.parsing import ParsedRequest, RegionIntent, extract_implicit_location_range
 
 
 class ConversationNodes:
@@ -159,6 +159,21 @@ class ConversationNodes:
         check_token_budget(usage, int(getattr(self.application.settings, "agent_max_tokens_per_turn", 0)))
         check_time_budget(state)
         parsed = parse_result.parsed
+        implicit_range = extract_implicit_location_range(prompt)
+        if implicit_range is not None and parsed.regionIntent.type in ("NONE", "USER_LOCATION"):
+            # A bare “1km以内” analysis prompt has no place name but an explicit range:
+            # with a validated selected-location context it means a USER_LOCATION buffer
+            # at that radius (never the old 2km region / service threshold default).
+            parsed = parsed.model_copy(
+                update={
+                    "regionIntent": RegionIntent(
+                        type="USER_LOCATION",
+                        radiusMeters=implicit_range,
+                        confidence=max(float(parsed.regionIntent.confidence or 0.0), 0.78),
+                    )
+                }
+            )
+        parsed_intent_dump = parsed.model_dump(mode="json")
         region_intent_dump = parsed.regionIntent.model_dump(mode="json")
         warnings = _merge_warnings(list(parse_result.warnings))
         base: dict[str, Any] = {
@@ -166,7 +181,7 @@ class ConversationNodes:
             "llm_audit": parse_result.llm_audit,
             "parse_source": parse_result.parse_source,
             "parse_warning": parse_result.parse_warning,
-            "parsed_intent": parse_result.parsed_intent,
+            "parsed_intent": parsed_intent_dump,
             "region_intent": region_intent_dump,
             "warnings": warnings,
             "skill_calls": [],

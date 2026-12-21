@@ -80,4 +80,28 @@ def parse_bare_count(text: str) -> int | None:
     return _to_int(match.group(1))
 
 
-__all__ = ["ParsedRequest", "RegionIntent", "parse_bare_count"]
+_IMPLICIT_RANGE_PATTERN = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围)?(?:以内|内|范围)"
+)
+
+
+def extract_implicit_location_range(prompt: str) -> float | None:
+    """Extract a bare analysis-range (“1km以内”) when no place name is supplied.
+
+    This is never a service-threshold value. Coordinates still must come from the
+    validated selected-location context/browser location, never from text.
+    """
+    text = prompt or ""
+    for match in _IMPLICIT_RANGE_PATTERN.finditer(text):
+        prefix = text[max(0, match.start() - 8) : match.start()]
+        if any(token in prefix for token in ("服务半径", "覆盖半径", "服务阈值", "覆盖阈值", "服务距离", "服务范围", "半径", "阈值")):
+            continue
+        value = float(match.group(1))
+        if match.group(2).lower() in ("公里", "千米", "km"):
+            value *= 1000.0
+        if value > 0:
+            return value
+    return None
+
+
+__all__ = ["ParsedRequest", "RegionIntent", "parse_bare_count", "extract_implicit_location_range"]

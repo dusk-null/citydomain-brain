@@ -140,6 +140,8 @@ CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("只分析现状", ANALYSIS, NO_CONTEXT),
     ("在已选区域推荐几个候选点", ANALYSIS, NO_CONTEXT),
     ("分析青石镇药店覆盖", ANALYSIS, DRAFT_CONTEXT),
+    ("分析1km以内的药店分布", ANALYSIS, NO_CONTEXT),
+    ("分析1km以内的药店分布", ANALYSIS, DRAFT_CONTEXT),
     # DRAFT_UPDATE
     ("1km吧", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("500米", DRAFT_UPDATE, DRAFT_CONTEXT),
@@ -160,6 +162,8 @@ CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("服务半径1000米，新增2家", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("1km，3家吧", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("把半径改成1000米并确认", DRAFT_UPDATE, DRAFT_CONTEXT),
+    ("我说的不是1km吗", DRAFT_UPDATE, DRAFT_CONTEXT),
+    ("服务半径不是1000吗", DRAFT_UPDATE, DRAFT_CONTEXT),
     # CONFIRM
     ("确认", CONFIRM, DRAFT_CONTEXT),
     ("开始分析", CONFIRM, DRAFT_CONTEXT),

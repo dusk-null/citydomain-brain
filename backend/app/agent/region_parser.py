@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 from app.agent.schemas import RegionIntent
+from app.domain.parsing import extract_implicit_location_range
 
 _DRAWING_PHRASES = (
     "刚才画的",
@@ -484,6 +485,9 @@ def rule_parse_region(prompt: str) -> RegionIntent:
     admin = _find_admin(normalized)
     if admin is not None:
         return admin
+    implicit_range = extract_implicit_location_range(text)
+    if implicit_range is not None:
+        return RegionIntent(type="USER_LOCATION", radiusMeters=implicit_range, confidence=0.78)
     if any(phrase in text for phrase in _GENERIC_CURRENT_REFERENCES):
         return RegionIntent(type="DRAWING_REFERENCE", confidence=0.65)
     return RegionIntent()

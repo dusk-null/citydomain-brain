@@ -34,6 +34,12 @@ _EXPLICIT_COUNT_RE = re.compile(
 )
 _COVERAGE_ONLY_RE = re.compile(r"只分析现状|只看现状|只分析覆盖|只分析现状覆盖|仅分析现状|只看覆盖|只做覆盖|只做现状分析")
 _TRAILING_CONFIRM_RE = re.compile(r"(?:[，,\s]*(?:然后|再|之后)?(?:确认|开始分析|开始执行|开始))+\s*[。.!！?？]*\s*$")
+_CORRECTIVE_DISTANCE_PREFIX_RE = re.compile(
+    r"^(?:我)?(?:(?:说的|说过|说的是|的意思)?(?:不是|并非)|(?:是)?说(?:的|了)?(?:是)?|指的是|要的是|明明|本来就是|应该是|是)\s*"
+)
+_CORRECTIVE_DISTANCE_SUFFIX_RE = re.compile(
+    r"\s*(?:范围)?(?:以内|内)?\s*(?:吗|嘛|啊|呀|吧|呢|了)?\s*[。.!！?？]*\s*$"
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,23 @@ class DraftUpdateIntent:
 
 def _distance_meters(clause: str) -> float | None:
     match = _DISTANCE_RE.search(clause)
+    if not match:
+        return None
+    value = float(match.group(1))
+    if match.group(2).lower() in ("公里", "千米", "km"):
+        value *= 1000.0
+    return value if value > 0 else None
+
+
+def _corrective_distance(clause: str) -> float | None:
+    """Parse “我说的不是1km吗 / 我是说1km / 不是1km吗” as a distance correction."""
+    cleaned = _CORRECTIVE_DISTANCE_PREFIX_RE.sub("", clause, count=1).strip()
+    cleaned = _CORRECTIVE_DISTANCE_SUFFIX_RE.sub("", cleaned).strip()
+    match = re.fullmatch(
+        r"(?:那|那就|就|改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为)?\s*"
+        r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)",
+        cleaned,
+    )
     if not match:
         return None
     value = float(match.group(1))
@@ -138,6 +161,13 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
             else:
                 service_threshold = distance
             continue
+        corrective_distance = _corrective_distance(clean)
+        if corrective_distance is not None:
+            if buffer:
+                region_radius = corrective_distance
+            else:
+                service_threshold = corrective_distance
+            continue
         if _REGION_KEYWORD_RE.search(clean):
             if distance is None:
                 missing_value = True
@@ -151,7 +181,7 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
         # it resizes the buffer region or the service threshold parameter.
         bare_distance = re.fullmatch(
             r"\s*(?:那|那就|就|改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为|取)?\s*"
-            r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:吧|啊|呀|了)?\s*[。.!！?？]*",
+            r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围)?(?:以内|内)?\s*(?:吧|啊|呀|了)?\s*[。.!！?？]*",
             clean,
         )
         if bare_distance:

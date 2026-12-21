@@ -187,6 +187,45 @@ CandidateList（修复前）: “业务建议新增 2 家 · 实际候选点 4 �
 - 顺序改为：取消 → 显式 MAP_LOCATION 命令（user_current 才 GPS）→ 真实 GPS → 新分析；
 - 测试：pending 中点“重新定位到玄州县青石镇” → 旧 pending CANCELLED `SUPERSEDED_BY_NEW_MAP_LOCATION`、新 MAP_LOCATION、无 BROWSER_GPS 事件、无任务。
 
+#### P0 — 真实用户复现：“分析1km以内的药店分布”仍显示2km，“我说的不是1km吗”只改服务阈值（已修复）
+
+用户真实日志（2026-12-21）：
+
+```text
+定位到张雷村 → 候选选择张雷村民委员会 → 已定位 MAP_POI
+用户：分析1km以内的药店分布
+修复前：张雷村民委员会附近 2000 米，面积 12.56 km²
+用户：我说的不是1km吗
+修复前：区域仍是 2000 米/12.56 km²，只把服务半径改为 1000 米，
+        并把 AUTO 数量从3重算为2
+```
+
+根因（两层）：
+
+1. **初始隐式范围丢失**：`region_parser.rule_parse_region("分析1km以内的药店分布")` 返回 `NONE`，
+   它只识别“当前位置附近1km”等带地点/位置短语的半径；LLM 路径也没有把“1km以内”与已有
+   selected-location context 绑定，最终沿用了旧草稿/默认 2000m 缓冲区；
+2. **纠正句被错误归层**：用户说“我说的不是1km吗”时没有触发 `detect_draft_update`，无上下文解析
+   把它当作 `serviceThresholdMeters=1000`，所以 Polygon/面积/半径仍为2000m，服务阈值却变1000。
+
+修复：
+
+- `domain/parsing.extract_implicit_location_range` 识别带范围后缀的隐式距离
+  `1km以内 / 1000米内 / 3公里范围内`，排除“服务半径/覆盖半径/服务阈值/覆盖阈值/半径/阈值”；
+- `rule_parse_region` 在没有更明确行政区/地址/当前位置时，把隐式范围解析为
+  `USER_LOCATION + radiusMeters`；坐标只能来自通过校验的 selected-location context / browser location；
+- `ConversationNodes.parse_intent` 对 LLM/RULE 返回 `NONE/USER_LOCATION` 的隐式范围统一覆盖为
+  `USER_LOCATION` 对应半径，避免生产 LLM 返回旧草稿/错误默认值；
+- 带隐式范围的请求跳过不稳定的 LLM tool loop，直接走确定性 Graph；
+- `agent_draft_updates` 纠正句 `我说的不是1km吗 / 不是1km吗 / 我是说1km / 我指的是1km`：
+  有既有 buffer 草稿时改变**分析范围半径**（重建 Polygon/面积），服务阈值保持默认800；
+  带“服务半径不是1000吗”仍按服务阈值处理；`1km以内` 也可直接作为草稿范围纠正；
+- 新增 `tests/interaction/test_implicit_range_regressions.py` 7 个测试覆盖：
+  - selected MAP_POI + “分析1km以内…” → 1000m、面积≈3.14 km²、服务阈值默认800、名称正确；
+  - 旧2km草稿 + 新选中地点 + “分析1km以内…” → 不复用旧 regionId，新1000m区域、area约1/4、新 Token；
+  - “我说的不是1km吗 / 不是1km吗 / 我是说1km / 我指的是1km” → 重建1000m Polygon，不是只改服务阈值；
+  - “分析1km以内…服务半径500米” 同时正确得到区域1000m + 服务阈值500m。
+
 ---
 
 ## 二、新增的测试体系（可复用、多轮、真实生产链路）
@@ -199,7 +238,8 @@ backend/tests/interaction/
   scenario_runner.py                  # ConversationScenario：真实 chat → graph → session → task API
   test_draft_update_scenarios.py      # 17 用例：场景 D/E 参数、范围、GIS、Token、确认
   test_state_security_and_full_chain.py # 9 用例：Token 快照、并发/冲突、过期、慢 claim、全链路
-  intent_corpus.py                    # 71 条带上下文语义语料 + 生产确定性分支预测器
+  test_implicit_range_regressions.py  # 7 用例：用户实测“1km以内/我说的不是1km吗”回归
+  intent_corpus.py                    # 75 条带上下文语义语料 + 生产确定性分支预测器
   test_intent_matrix.py               # 意图准确率/高风险混淆/矩阵门禁
 frontend/e2e/interaction-quality.mjs  # 32 checks 真实 UI+Pinia+后端全链路/并发/澄清卡/刷新
 frontend/scripts/run-interaction-e2e.mjs # 隔离启动确定性后端/Vite，离线可重复，不杀用户 dev server
@@ -229,11 +269,11 @@ docs/agent-interaction-intent-matrix.json # 意图评测机器可读结果
 
 ### 2.3 意图评估体系
 
-`intent_corpus.py` 包含 **71 条**语义语料、10 类：
+`intent_corpus.py` 包含 **75 条**语义语料、10 类：
 
 ```text
-地图定位 6 / 地点修改 6 / 地点补充 6 / 地点消歧 5 / 分析请求 7 /
-参数修改 19 / 任务确认 5 / 任务取消 6 / GPS定位 5 / 无关新请求 6
+地图定位 6 / 地点修改 6 / 地点补充 6 / 地点消歧 5 / 分析请求 9 /
+参数修改 21 / 任务确认 5 / 任务取消 6 / GPS定位 5 / 无关新请求 6
 ```
 
 每类包含短消息、省略表达、相似但意图不同表达、歧义/上下文依赖：
@@ -249,7 +289,7 @@ docs/agent-interaction-intent-matrix.json # 意图评测机器可读结果
 结果：
 
 ```text
-71 / 71 正确 = 100.0%
+75 / 75 正确 = 100.0%
 高风险误分类 = 0
 完整 10×10 混淆矩阵见 docs/agent-interaction-intent-matrix.json
 ```
@@ -277,6 +317,7 @@ backend/tests/interaction/__init__.py
 backend/tests/interaction/scenario_runner.py
 backend/tests/interaction/test_draft_update_scenarios.py
 backend/tests/interaction/test_state_security_and_full_chain.py
+backend/tests/interaction/test_implicit_range_regressions.py
 backend/tests/interaction/intent_corpus.py
 backend/tests/interaction/test_intent_matrix.py
 frontend/src/utils/agentInteraction.ts
@@ -317,8 +358,8 @@ docs/agent-interaction-intent-matrix.json
 
 ```text
 后端原有完整套件基线：537 passed, 1 skipped
-本轮新增 interaction：28 tests（17 + 9 + 2）
-最终完整：565 passed, 1 skipped
+本轮新增 interaction：35 tests（17 + 9 + 2 + 7）
+最终完整：572 passed, 1 skipped
 
 前端 Node 单元：原有29 + 新增2 = 31 passed
 前端 E2E：
@@ -392,8 +433,8 @@ CI 不提供任何真实 DeepSeek/AMap Key，不执行在线 provider 测试；�
 
 ```text
 后端 Ruff (app/tests): All checks passed!
-后端 Pytest (完整): 565 passed, 1 skipped, 2986 warnings（统一门禁最终执行 26.05s）
-  （修复前完整套件基线：537 passed, 1 skipped；新增 28 interaction tests）
+后端 Pytest (完整): 572 passed, 1 skipped（统一门禁完整执行，含 35 个 interaction tests）
+（修复前完整套件基线：537 passed, 1 skipped；新增 35 interaction tests）
 
 前端 TypeScript: vue-tsc --noEmit -p tsconfig.app.json 通过
 前端 ESLint: eslint src --max-warnings=0 通过
@@ -410,11 +451,18 @@ Playwright：
   ─────────────────────────────────────────────────────────────
   合计 150/150 checks 通过
 
+> 用户“分析1km以内…”回归修复后的最终复跑：后端 572 passed, 1 skipped；
+> interaction E2E 32/32 再次通过，geo/focus/location/pending 均通过。
+> 真实上游 `test:e2e` acceptance 本次复跑时后端任务因 AMap 账号日配额
+> `USER_ABROAD_DAILY_QUERY_OVER_LIMIT (infocode=10045)` 在 DATA_PROVIDER_ERROR 失败，
+> 属于外部 Provider 配额，不是交互状态回归；上表 33/33 为配额耗尽前同一脚本的通过记录。
+> 离线确定性门禁不依赖该上游 Provider。
+
 意图评估（确定性语料）：
-  71/71 correct = 100.0%
+75/75 correct = 100.0%
   0 分类错误 / 0 高风险错误
   地图定位 6/6；地点修改 6/6；地点补充 6/6；地点消歧 5/5；
-  分析请求 7/7；参数修改 19/19；任务确认 5/5；任务取消 6/6；
+分析请求 9/9；参数修改 21/21；任务确认 5/5；任务取消 6/6；
   GPS定位 5/5；无关新请求 6/6
 ```
 
@@ -429,7 +477,7 @@ Playwright：
 | 草稿/Token 安全、旧 Token、并发/重复确认 | 100% |
 | 新旧请求冲突、过期/取消/慢 Provider | 100% |
 | 前端真实 Store/地图/确认卡/任务结果/刷新（新 E2E） | 32/32 |
-| 意图 10 类矩阵 | 71/71 |
+| 意图 10 类矩阵 | 75/75 |
 
 ---
 
@@ -465,4 +513,4 @@ Playwright：
 - 澄清卡必须回后端验证并拿新 Token，不能本地假装可确认；
 - 过期 pending 地图交互不能劫持新分析草稿；慢 Provider 的自身成功结果不能被自己过期 claim 清掉；
 - 业务建议、请求预算、候选池、MCLP 选中数和报告/前端文案必须同一套计数语义；
-- 无真实外部 API 的 28 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 71 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
+- 无真实外部 API 的 35 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
