@@ -19,7 +19,7 @@ from app.application.agent_formatting import format_clarification_sentence, form
 from app.application.agent_parameter_governance import ParameterGovernanceService, validate_governed_parameters
 from app.application.agent_request_parsing import RequestParsingService
 from app.application.services import ApplicationServices
-from app.domain.parsing import ParsedRequest, RegionIntent, extract_implicit_location_range
+from app.domain.parsing import ParsedRequest, RegionIntent, extract_implicit_location_range, has_explicit_service_radius
 
 
 class ConversationNodes:
@@ -159,6 +159,10 @@ class ConversationNodes:
         check_token_budget(usage, int(getattr(self.application.settings, "agent_max_tokens_per_turn", 0)))
         check_time_budget(state)
         parsed = parse_result.parsed
+        if parsed.serviceThresholdMeters is not None and not has_explicit_service_radius(prompt):
+            # “某小区1km的药店” is an analysis-range buffer, not a pharmacy service
+            # threshold. Only an explicit 服务半径/覆盖半径/半径/阈值 wording may set it.
+            parsed = parsed.model_copy(update={"serviceThresholdMeters": None})
         implicit_range = extract_implicit_location_range(prompt)
         if implicit_range is not None and parsed.regionIntent.type in ("NONE", "USER_LOCATION"):
             # A bare “1km以内” analysis prompt has no place name but an explicit range:

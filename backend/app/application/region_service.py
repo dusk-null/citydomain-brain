@@ -172,7 +172,10 @@ class RegionService:
             centroid=[round(wgs_lng, 8), round(wgs_lat, 8)],
             bbox=[round(v, 8) for v in normalized.bbox],
             vertexCount=normalized.vertex_count,
-            name=geo.formattedAddress,
+            # Keep the user's own address phrase as the region title; AMap's formatted
+            # address may contain door-distance fragments such as “东门南100米” which
+            # must never be mistaken for the 1000m analysis radius.
+            name=f"{address.strip()}附近 {float(radius_meters):g} 米",
             city=geo.city or city,
             formattedAddress=geo.formattedAddress,
             adcode=geo.adcode,

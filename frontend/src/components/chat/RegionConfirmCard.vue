@@ -17,6 +17,12 @@ const displayName = computed(() => {
   const raw = item.name || item.formattedAddress || '当前分析区域'
   return item.regionType === 'ADMINISTRATIVE' && item.city && !raw.startsWith(item.city) ? `${item.city}${raw}` : raw
 })
+const providerAddress = computed(() => {
+  const item = region.value
+  if (!item) return ''
+  const formatted = String(item.formattedAddress || '')
+  return formatted && formatted !== displayName.value ? formatted : ''
+})
 const sourceLabel = computed(() => {
   const item = region.value
   if (!item) return ''
@@ -83,6 +89,14 @@ const startTitle = computed(() => {
     </header>
     <div class="rc-name" :title="displayName">{{ displayName }}</div>
     <dl class="rc-meta">
+      <div v-if="region.radiusMeters">
+        <dt>分析范围半径</dt>
+        <dd>{{ Number(region.radiusMeters) }} 米（区域边界）</dd>
+      </div>
+      <div v-if="providerAddress">
+        <dt>高德解析地址</dt>
+        <dd>{{ providerAddress }}</dd>
+      </div>
       <div>
         <dt>来源</dt>
         <dd>{{ sourceLabel }}</dd>

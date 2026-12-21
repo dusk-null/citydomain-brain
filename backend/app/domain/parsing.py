@@ -104,4 +104,19 @@ def extract_implicit_location_range(prompt: str) -> float | None:
     return None
 
 
-__all__ = ["ParsedRequest", "RegionIntent", "parse_bare_count", "extract_implicit_location_range"]
+_SERVICE_RADIUS_KEYWORDS = ("服务半径", "覆盖半径", "服务阈值", "覆盖阈值", "服务距离", "服务范围", "半径", "阈值")
+
+
+def has_explicit_service_radius(prompt: str) -> bool:
+    """Whether the user explicitly referenced the pharmacy service radius/threshold."""
+    text = prompt or ""
+    return any(keyword in text for keyword in _SERVICE_RADIUS_KEYWORDS)
+
+
+__all__ = [
+    "ParsedRequest",
+    "RegionIntent",
+    "parse_bare_count",
+    "extract_implicit_location_range",
+    "has_explicit_service_radius",
+]

@@ -249,6 +249,53 @@ CandidateList（修复前）: “业务建议新增 2 家 · 实际候选点 4 �
 - 新增 `tests/interaction/test_map_location_typo_fallback.py` 5 个测试：单候选/多候选 fallback 都需用户确认、
   ordinal 选择才 fly、无“的”查询也可 fallback、原文成功不调用 fallback、无关 NOT_FOUND 不扩展搜索。
 
+#### P1 — 真实用户复现：“分析辉县锦绣花园1km的药店”标题显示“东门南100米”，被误认为半径100米（已修复）
+
+用户真实日志（19:15）：
+
+```text
+用户：分析辉县锦绣花园1km的药店
+修复前区域标题/卡片名称：
+  河南省新乡市辉县市花园锦绣公馆东门南100米锦绣公馆樊文花
+  地址 + 半径 1000 米（区域实际半径/providers 1000m，面积约3.14km²）
+参数：服务半径 1000 米（LLM 解析）
+```
+
+根因：
+
+1. `RegionService.create_address_buffer` 把高德 `formatted_address` 直接作为区域 `name`；
+   高德该地址串包含“东门南**100米**”的门址描述，于是确认卡标题出现100米，和1km半径并列造成误解；
+2. 输入“地址 + 1km + 的药店”属于地址缓冲区，但无上下文 LLM 把同一个1km同时填进了
+   `serviceThresholdMeters`，导致药店服务半径也从默认800被误升为1000；
+3. 规则解析没有覆盖无“附近/以内”的 `地址 + 1km + 的药店` 简写。
+
+修复：
+
+- `RegionService.create_address_buffer`：区域标题改为用户原地址 + 范围
+  `f"{address}附近 {radius:g} 米"`；高德 formatted_address 保留在独立字段
+  `formattedAddress`，不再覆盖用户可读标题；
+- `format_region_reply` 地址分支明确写“分析范围半径 1000 米”与单独的“高德解析地址：…”；
+- `RegionConfirmCard` 新增“分析范围半径 1000 米（区域边界）”和“高德解析地址”两行；
+  地址串里的“东门南100米”只在“高德解析地址”里出现，不再被当作半径；
+- `region_parser` 新增 `地址 + 1km + 的药店` 简写解析（无附近/以内）；
+- `domain/parsing.has_explicit_service_radius` + `parse_intent` 后校验：没有“服务半径/覆盖半径/
+  半径/阈值…”明确措辞时，丢弃 LLM 误填的 `serviceThresholdMeters`，保持行业默认800；
+- 真实后端 + AMap 验证（修复后）：
+
+```text
+用户：分析辉县锦绣花园1km的药店
+parseSource=LLM, taskCreated=null
+region.name = 辉县锦绣花园附近 1000 米
+region.radiusMeters = 1000.0
+region.areaSquareMeters = 3,140,331.16
+region.formattedAddress = 河南省新乡市辉县市花园锦绣公馆东门南100米锦绣公馆樊文花
+参数：服务半径 800 米（行业默认）；推荐新增 1 家（AUTO）
+回复明确：“分析范围半径 1000 米；高德解析地址：…东门南100米…”
+```
+
+- 新增 `tests/interaction/test_address_range_display_regressions.py` 4 个测试：标题使用用户地址、
+  高德地址独立保存、100米门址不改变数值半径、1km不被误写为服务阈值、显式“服务半径500米”仍保留。
+
 ---
 
 ## 二、新增的测试体系（可复用、多轮、真实生产链路）
@@ -263,6 +310,7 @@ backend/tests/interaction/
   test_state_security_and_full_chain.py # 9 用例：Token 快照、并发/冲突、过期、慢 claim、全链路
   test_implicit_range_regressions.py  # 7 用例：用户实测“1km以内/我说的不是1km吗”回归
   test_map_location_typo_fallback.py   # 5 用例：行政区前缀错字的安全 Provider 重试/显式选择
+  test_address_range_display_regressions.py # 4 用例：“地址+1km的药店”半径/门址展示与服务阈值分离
   intent_corpus.py                    # 75 条带上下文语义语料 + 生产确定性分支预测器
   test_intent_matrix.py               # 意图准确率/高风险混淆/矩阵门禁
 frontend/e2e/interaction-quality.mjs  # 32 checks 真实 UI+Pinia+后端全链路/并发/澄清卡/刷新
@@ -343,6 +391,7 @@ backend/tests/interaction/test_draft_update_scenarios.py
 backend/tests/interaction/test_state_security_and_full_chain.py
 backend/tests/interaction/test_implicit_range_regressions.py
 backend/tests/interaction/test_map_location_typo_fallback.py
+backend/tests/interaction/test_address_range_display_regressions.py
 backend/tests/interaction/intent_corpus.py
 backend/tests/interaction/test_intent_matrix.py
 frontend/src/utils/agentInteraction.ts
@@ -383,8 +432,8 @@ docs/agent-interaction-intent-matrix.json
 
 ```text
 后端原有完整套件基线：537 passed, 1 skipped
-本轮新增 interaction：40 tests（17 + 9 + 2 + 7 + 5）
-最终完整：577 passed, 1 skipped
+本轮新增 interaction：44 tests（17 + 9 + 2 + 7 + 5 + 4）
+最终完整：581 passed, 1 skipped
 
 前端 Node 单元：原有29 + 新增2 = 31 passed
 前端 E2E：
@@ -458,8 +507,8 @@ CI 不提供任何真实 DeepSeek/AMap Key，不执行在线 provider 测试；�
 
 ```text
 后端 Ruff (app/tests): All checks passed!
-后端 Pytest (完整): 577 passed, 1 skipped（包含 40 个 interaction tests）
-（修复前完整套件基线：537 passed, 1 skipped；新增 40 interaction tests）
+后端 Pytest (完整): 581 passed, 1 skipped（包含 44 个 interaction tests）
+（修复前完整套件基线：537 passed, 1 skipped；新增 44 interaction tests）
 
 前端 TypeScript: vue-tsc --noEmit -p tsconfig.app.json 通过
 前端 ESLint: eslint src --max-warnings=0 通过
@@ -476,7 +525,7 @@ Playwright：
   ─────────────────────────────────────────────────────────────
   合计 150/150 checks 通过
 
-> 用户“分析1km以内…”与地图错字 fallback 后的最终复跑：后端 577 passed, 1 skipped；
+> 用户“分析1km以内…”/地图错字 fallback/地址门址展示修复后的最终复跑：后端 581 passed, 1 skipped；
 > interaction E2E 32/32 再次通过，geo/focus/location/pending 均通过。
 > 真实上游 `test:e2e` acceptance 本次复跑时后端任务因 AMap 账号日配额
 > `USER_ABROAD_DAILY_QUERY_OVER_LIMIT (infocode=10045)` 在 DATA_PROVIDER_ERROR 失败，
@@ -538,4 +587,4 @@ Playwright：
 - 澄清卡必须回后端验证并拿新 Token，不能本地假装可确认；
 - 过期 pending 地图交互不能劫持新分析草稿；慢 Provider 的自身成功结果不能被自己过期 claim 清掉；
 - 业务建议、请求预算、候选池、MCLP 选中数和报告/前端文案必须同一套计数语义；
-- 无真实外部 API 的 40 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
+- 无真实外部 API 的 44 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。

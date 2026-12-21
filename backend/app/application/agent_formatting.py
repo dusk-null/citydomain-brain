@@ -64,8 +64,11 @@ def format_region_reply(region: dict[str, Any], *, reused: bool, user_location_p
                 f"（中心地点：{location_name}；中心位置来源：{source_label}；WGS84 → 内部 WGS84；"
                 f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {area_km2(region)} km²）。已在地图上定位该区域。"
             )
+        display = region.get("name") or region.get("formattedAddress") or "地址"
+        provider_address = str(region.get("formattedAddress") or "")
+        address_clause = f"高德解析地址：{provider_address}；" if provider_address and provider_address != display else ""
         return (
-            f"{prefix}：{region.get('name') or region.get('formattedAddress') or '地址'}（地址 + 半径 {radius} 米；"
+            f"{prefix}：{display}（分析范围半径 {radius} 米；{address_clause}"
             f"服务端米制缓冲区 {region.get('geometryType')}，面积约 {area_km2(region)} km²；高德 GCJ-02 → 内部 WGS84）。"
             "已在地图上定位该区域。"
         )

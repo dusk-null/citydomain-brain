@@ -259,6 +259,10 @@ _CITY_RE = re.compile(r"[\u4e00-\u9fa5]{2,6}市")
 _DISTRICT_RE = re.compile(r"[\u4e00-\u9fa5]{2,6}(?:自治区|区|县|旗)")
 _VICINITY_RE = re.compile(r"([\u4e00-\u9fa5A-Za-z0-9·\-]{2,30}?)(?:附近|周边|周围|旁边|一带)")
 _CENTER_RE = re.compile(r"([\u4e00-\u9fa5A-Za-z0-9·\-]{2,24}?)(?:为中心点|为中心|为圆心)")
+_ADDRESS_RANGE_SUFFIX_RE = re.compile(
+    r"(?P<address>[\u4e00-\u9fa5A-Za-z0-9·\-]{2,40}?)\s*(\d+(?:\.\d+)?)\s*"
+    r"(公里|千米|km|KM|Km|米|m|M)\s*(?:范围内|范围|以内|内)?\s*(?:的)?\s*(?:药店|药房|医院|诊所|学校|商超|超市|设施|选址|覆盖|分析)?"
+)
 
 _NEAR_RADIUS_PATTERNS = (
     re.compile(r"(?:附近|周边|周围|旁边|一带)[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
@@ -485,6 +489,30 @@ def rule_parse_region(prompt: str) -> RegionIntent:
     admin = _find_admin(normalized)
     if admin is not None:
         return admin
+    # “地址/地标 + 1km + 的药店”这种无“附近/以内”的简写，明确是地址缓冲区。
+    suffix_match = _ADDRESS_RANGE_SUFFIX_RE.search(normalized)
+    if suffix_match:
+        address = _strip_place_prefix(suffix_match.group("address"))
+        radius_value = _to_meters(suffix_match.group(2), suffix_match.group(3))
+        if (
+            address
+            and not _looks_like_admin(address)
+            and not any(word in address for word in ("半径", "阈值", "服务", "覆盖"))
+            and radius_value > 0
+        ):
+            city: str | None = None
+            for match in _CITY_RE.finditer(normalized):
+                token = _clean_city_token(match.group(0))
+                if token:
+                    city = token
+                    break
+            return RegionIntent(
+                type="ADDRESS_BUFFER",
+                address=address,
+                city=city,
+                radiusMeters=radius_value,
+                confidence=0.7,
+            )
     implicit_range = extract_implicit_location_range(text)
     if implicit_range is not None:
         return RegionIntent(type="USER_LOCATION", radiusMeters=implicit_range, confidence=0.78)
