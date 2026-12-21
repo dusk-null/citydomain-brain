@@ -1446,6 +1446,7 @@ class AgentChatService:
             )
         response = None
         if result.status == "AMBIGUOUS":
+            search_note = getattr(result, "search_note", None)
             if isinstance(pending_claim, dict) and claim_id:
                 updated = self.sessions.update_map_pending_from_search(
                     session_id,
@@ -1469,7 +1470,10 @@ class AgentChatService:
                         event_data={"interactionId": pending_claim.get("interactionId")},
                     )
                 pending_for_event = updated
-                lines = [f"结合上一轮地点上下文，补充“{fragment or command.query}”后仍有多个匹配地点，请选择更具体的地点："]
+                if search_note:
+                    lines = [str(search_note)]
+                else:
+                    lines = [f"结合上一轮地点上下文，补充“{fragment or command.query}”后仍有多个匹配地点，请选择更具体的地点："]
             else:
                 pending_for_event = self.sessions.create_map_pending(
                     session_id,
@@ -1478,7 +1482,12 @@ class AgentChatService:
                     candidates=list(result.candidates),
                     ttl_seconds=self._pending_ttl(),
                 )
-                lines = [f"“{command.query}”有多个匹配地点，请选择更具体的地点："]
+                if search_note:
+                    lines = [str(search_note)]
+                elif len(result.candidates) == 1:
+                    lines = [f"“{command.query}”找到以下候选地点，请确认："]
+                else:
+                    lines = [f"“{command.query}”有多个匹配地点，请选择更具体的地点："]
             for index, candidate in enumerate(result.candidates, start=1):
                 address = candidate.formatted_address if candidate.formatted_address and candidate.formatted_address != candidate.location_name else ""
                 lines.append(f"{index}. {candidate.location_name}" + (f"（{address}）" if address else ""))
@@ -1495,6 +1504,9 @@ class AgentChatService:
                     "data": {
                         "operation": "MAP_CHOOSE_LOCATION",
                         "query": command.query,
+                        "searchQuery": getattr(result, "search_query", None) or command.query,
+                        "fallback": bool(search_note),
+                        "searchNote": search_note,
                         "candidates": [candidate.ui_dump() for candidate in result.candidates],
                         "interactionId": pending_for_event.get("interactionId") if pending_for_event else None,
                         "targetLocation": pending_for_event.get("targetLocation") if pending_for_event else None,

@@ -140,6 +140,10 @@ class MapLocationResult:
     query: str
     selected: MapLocationCandidate | None = None
     candidates: tuple[MapLocationCandidate, ...] = ()
+    # Optional typo-fallback disclosure: candidates came from a corrected/narrowed
+    # provider query and always require explicit user confirmation.
+    search_note: str | None = None
+    search_query: str | None = None
 
 
 def _clean_location_query(query: str) -> str:
@@ -152,6 +156,47 @@ def _clean_location_query(query: str) -> str:
         value = re.sub(r"(?:的位置|在哪里|在哪儿|在哪)$", "", value).strip()
     value = re.sub(r"[吧啊呀呢。.!！?？]+$", "", value).strip()
     return value
+
+
+_ADMIN_SUFFIXES = ("省", "市", "县", "区", "旗")
+
+
+def _location_fallback_queries(query: str) -> list[str]:
+    """Generic typo fallback for “某县的某小区”-style queries.
+
+    Only generates real provider-search queries; no coordinates/names are invented.
+    Results from a fallback are forced through explicit candidate selection, never
+    auto-located. Variants are limited to: last admin token minus its leading char,
+    then the POI name alone.
+    """
+    text = (query or "").strip()
+    if not text:
+        return []
+    if "的" in text:
+        admin, poi = text.split("的", 1)
+        separator = "的"
+    else:
+        match = re.match(r"^(.+(?:省|市|县|区|旗))(.+)$", text)
+        if not match:
+            return []
+        admin, poi = match.group(1), match.group(2)
+        separator = "的"
+    admin, poi = admin.strip(), poi.strip()
+    if not admin or not poi or not admin.endswith(_ADMIN_SUFFIXES):
+        return []
+    tokens = re.findall(r"[^省市县区旗]+(?:省|市|县|区|旗)", admin)
+    last = tokens[-1] if tokens else admin
+    variants: list[str] = []
+    if len(last) >= 3 and len(last[1:]) >= 2:
+        trimmed = last[1:]
+        if trimmed.endswith(_ADMIN_SUFFIXES):
+            # Preserve any parent city token when present; otherwise use the trimmed
+            # county/city token as the fallback admin hint.
+            prefix = "".join(tokens[:-1]) if len(tokens) > 1 else ""
+            variants.append(f"{prefix}{trimmed}{separator}{poi}")
+    if poi not in variants:
+        variants.append(poi)
+    return [item for item in variants if item and item != text][:2]
 
 
 def build_map_location_command(query: str) -> MapLocationCommand | None:
@@ -241,44 +286,72 @@ class MapLocationService:
             region = self.region_store.get_region(region_id)
             if region is not None:
                 city = region.city or (region.name if region.name and region.name.endswith("市") else None)
-        raw: list[PlaceCandidate] = self.places.search_places(
-            command.query,
-            city=city if command.relative else None,
-            limit=8,
-        )
-        candidates: list[MapLocationCandidate] = []
-        seen: set[tuple[str, float, float]] = set()
-        for item in raw:
-            try:
-                wgs_lng, wgs_lat = gcj02_to_wgs84(float(item.longitude), float(item.latitude))
-            except (TypeError, ValueError):
-                continue
-            if not (math.isfinite(wgs_lng) and math.isfinite(wgs_lat)):
-                continue
-            if not (-180 <= wgs_lng <= 180 and -90 <= wgs_lat <= 90):
-                continue
-            key = (_norm(item.name), round(wgs_lng, 6), round(wgs_lat, 6))
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append(
-                MapLocationCandidate(
-                    location_name=item.name,
-                    formatted_address=item.formatted_address,
-                    longitude=round(wgs_lng, 8),
-                    latitude=round(wgs_lat, 8),
-                    provider=item.provider,
-                    data_source=item.data_source,
-                    city=item.city,
-                    district=item.district,
-                    place_id=item.place_id,
-                    province=item.province,
-                )
+        def search(query: str) -> list[MapLocationCandidate]:
+            raw: list[PlaceCandidate] = self.places.search_places(
+                query,
+                city=city if command.relative else None,
+                limit=8,
             )
-            if len(candidates) >= 5:
-                break
+            converted: list[MapLocationCandidate] = []
+            seen: set[tuple[str, float, float]] = set()
+            for item in raw:
+                try:
+                    wgs_lng, wgs_lat = gcj02_to_wgs84(float(item.longitude), float(item.latitude))
+                except (TypeError, ValueError):
+                    continue
+                if not (math.isfinite(wgs_lng) and math.isfinite(wgs_lat)):
+                    continue
+                if not (-180 <= wgs_lng <= 180 and -90 <= wgs_lat <= 90):
+                    continue
+                key = (_norm(item.name), round(wgs_lng, 6), round(wgs_lat, 6))
+                if key in seen:
+                    continue
+                seen.add(key)
+                converted.append(
+                    MapLocationCandidate(
+                        location_name=item.name,
+                        formatted_address=item.formatted_address,
+                        longitude=round(wgs_lng, 8),
+                        latitude=round(wgs_lat, 8),
+                        provider=item.provider,
+                        data_source=item.data_source,
+                        city=item.city,
+                        district=item.district,
+                        place_id=item.place_id,
+                        province=item.province,
+                    )
+                )
+                if len(converted) >= 5:
+                    break
+            return converted
+
+        candidates = search(command.query)
+        fallback_query: str | None = None
+        fallback_note: str | None = None
+        if not candidates:
+            # Original text may contain a likely admin-name typo (“某县” with a stray prefix).
+            # Never invent a correction: only ask the real Provider for narrow retries.
+            for fallback in _location_fallback_queries(command.query):
+                retry = search(fallback)
+                if retry:
+                    candidates = retry
+                    fallback_query = fallback
+                    fallback_note = (
+                        f"没有找到“{command.query}”。可能行政区名称有误，已尝试“{fallback}”并找到以下地点，请确认："
+                    )
+                    break
         if not candidates:
             return MapLocationResult(status="NOT_FOUND", query=command.query)
+        if fallback_query is not None:
+            # A corrected/narrowed search must never auto-fly: even one candidate is
+            # explicitly confirmed by the user (first click/ordinal choice).
+            return MapLocationResult(
+                status="AMBIGUOUS",
+                query=command.query,
+                candidates=tuple(candidates),
+                search_note=fallback_note,
+                search_query=fallback_query,
+            )
 
         query_norm = _norm(command.query)
         exact = [

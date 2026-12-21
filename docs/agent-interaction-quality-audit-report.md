@@ -226,6 +226,29 @@ CandidateList（修复前）: “业务建议新增 2 家 · 实际候选点 4 �
   - “我说的不是1km吗 / 不是1km吗 / 我是说1km / 我指的是1km” → 重建1000m Polygon，不是只改服务阈值；
   - “分析1km以内…服务半径500米” 同时正确得到区域1000m + 服务阈值500m。
 
+#### P1 — 真实用户复现：“定位到回辉县的锦绣公馆”直接 NOT_FOUND，没有容错尝试（已修复）
+
+用户把“辉县”打成了“回辉县”，AMap 按原串没有结果，系统直接返回
+“没有找到…请补充更完整省/市/区”，没有任何可操作的候选。这是真实输入错字下的可用性缺陷，
+不是简单要求用户重新输入。
+
+修复（通用、无地点硬编码）：
+
+- `map_location_service._location_fallback_queries`：仅当原始 Provider 搜索为空且查询是
+  “行政区 token + 的 + 地点名”（或无“的”但可切出行政区前缀）时，生成有限重试：
+  1) 最后一个行政区 token 去掉首字符（“回辉县”→“辉县”），保留父级 token；
+  2) 仅 POI 名（如“锦绣公馆”）；
+  最多 2 次重试，不生成任何地名/坐标，不无限猜测；
+- 重试仍由真实 AMap Place Search 返回结果；**任何 fallback 结果都强制进入显式候选选择**
+  （即使只有1个结果也不自动 fly），并在回复/事件里明确披露：
+  “没有找到原文…可能行政区名称有误，已尝试‘辉县的锦绣公馆’并找到以下地点，请确认：”；
+- `map_choice_required` 增加 `searchQuery / fallback / searchNote` 审计字段；
+- 原文能搜到时绝不触发 fallback；无行政区结构/仍无结果时仍返回原 NOT_FOUND；
+- 真实后端 + AMap 验证：原串 `回辉县的锦绣公馆` 返回5个辉县市真实候选（花园锦绣公馆、锦绣公馆2期等），
+  文案明确“已尝试‘辉县的锦绣公馆’”，不自动锁定任何候选，无任务。
+- 新增 `tests/interaction/test_map_location_typo_fallback.py` 5 个测试：单候选/多候选 fallback 都需用户确认、
+  ordinal 选择才 fly、无“的”查询也可 fallback、原文成功不调用 fallback、无关 NOT_FOUND 不扩展搜索。
+
 ---
 
 ## 二、新增的测试体系（可复用、多轮、真实生产链路）
@@ -239,6 +262,7 @@ backend/tests/interaction/
   test_draft_update_scenarios.py      # 17 用例：场景 D/E 参数、范围、GIS、Token、确认
   test_state_security_and_full_chain.py # 9 用例：Token 快照、并发/冲突、过期、慢 claim、全链路
   test_implicit_range_regressions.py  # 7 用例：用户实测“1km以内/我说的不是1km吗”回归
+  test_map_location_typo_fallback.py   # 5 用例：行政区前缀错字的安全 Provider 重试/显式选择
   intent_corpus.py                    # 75 条带上下文语义语料 + 生产确定性分支预测器
   test_intent_matrix.py               # 意图准确率/高风险混淆/矩阵门禁
 frontend/e2e/interaction-quality.mjs  # 32 checks 真实 UI+Pinia+后端全链路/并发/澄清卡/刷新
@@ -318,6 +342,7 @@ backend/tests/interaction/scenario_runner.py
 backend/tests/interaction/test_draft_update_scenarios.py
 backend/tests/interaction/test_state_security_and_full_chain.py
 backend/tests/interaction/test_implicit_range_regressions.py
+backend/tests/interaction/test_map_location_typo_fallback.py
 backend/tests/interaction/intent_corpus.py
 backend/tests/interaction/test_intent_matrix.py
 frontend/src/utils/agentInteraction.ts
@@ -358,8 +383,8 @@ docs/agent-interaction-intent-matrix.json
 
 ```text
 后端原有完整套件基线：537 passed, 1 skipped
-本轮新增 interaction：35 tests（17 + 9 + 2 + 7）
-最终完整：572 passed, 1 skipped
+本轮新增 interaction：40 tests（17 + 9 + 2 + 7 + 5）
+最终完整：577 passed, 1 skipped
 
 前端 Node 单元：原有29 + 新增2 = 31 passed
 前端 E2E：
@@ -433,8 +458,8 @@ CI 不提供任何真实 DeepSeek/AMap Key，不执行在线 provider 测试；�
 
 ```text
 后端 Ruff (app/tests): All checks passed!
-后端 Pytest (完整): 572 passed, 1 skipped（统一门禁完整执行，含 35 个 interaction tests）
-（修复前完整套件基线：537 passed, 1 skipped；新增 35 interaction tests）
+后端 Pytest (完整): 577 passed, 1 skipped（包含 40 个 interaction tests）
+（修复前完整套件基线：537 passed, 1 skipped；新增 40 interaction tests）
 
 前端 TypeScript: vue-tsc --noEmit -p tsconfig.app.json 通过
 前端 ESLint: eslint src --max-warnings=0 通过
@@ -451,7 +476,7 @@ Playwright：
   ─────────────────────────────────────────────────────────────
   合计 150/150 checks 通过
 
-> 用户“分析1km以内…”回归修复后的最终复跑：后端 572 passed, 1 skipped；
+> 用户“分析1km以内…”与地图错字 fallback 后的最终复跑：后端 577 passed, 1 skipped；
 > interaction E2E 32/32 再次通过，geo/focus/location/pending 均通过。
 > 真实上游 `test:e2e` acceptance 本次复跑时后端任务因 AMap 账号日配额
 > `USER_ABROAD_DAILY_QUERY_OVER_LIMIT (infocode=10045)` 在 DATA_PROVIDER_ERROR 失败，
@@ -513,4 +538,4 @@ Playwright：
 - 澄清卡必须回后端验证并拿新 Token，不能本地假装可确认；
 - 过期 pending 地图交互不能劫持新分析草稿；慢 Provider 的自身成功结果不能被自己过期 claim 清掉；
 - 业务建议、请求预算、候选池、MCLP 选中数和报告/前端文案必须同一套计数语义；
-- 无真实外部 API 的 35 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
+- 无真实外部 API 的 40 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
