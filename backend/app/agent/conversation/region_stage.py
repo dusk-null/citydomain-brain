@@ -84,6 +84,18 @@ class ConversationRegionResolver:
                 "warnings": _merge_warnings(warnings),
             }
 
+        draft_update = state.get("draft_update_intent") or {}
+        radius_update = draft_update.get("regionRadiusMeters") if isinstance(draft_update, dict) else None
+        if radius_update is not None:
+            target_region_id = base_region_id or state.get("context_region_id") or ""
+            result = call_skill(
+                "region.resize_buffer",
+                {"regionId": target_region_id, "radiusMeters": float(radius_update)},
+            )
+            output = finish(result)
+            output["region_intent"] = intent.model_dump(mode="json")
+            return output
+
         if intent.type == "USER_LOCATION":
             def location_error(code: str, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
                 return {

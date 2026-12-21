@@ -108,9 +108,10 @@ def build_report_bundle(evidence: dict[str, Any]) -> dict[str, Any]:
             )
         else:
             summary_parts.append(
-                f"现状面积与需求代理覆盖已充分，无尚未满足的新增覆盖需求（欧氏降级模式）；业务建议新增数量为 {suggested_count} 家，"
-                f"未生成候选点（候选点 {candidate_count} 个），MCLP 状态 {opt_status}，实际选中0个。"
-                "本次不提供新增选址推荐；面积配额初始估算不应被解读为已验证的建设需求。"
+                f"现状面积与需求代理覆盖已充分，无尚未满足的新增覆盖需求（欧氏降级模式）；请求新增预算 {k} 家，"
+                f"业务建议新增数量为 {suggested_count} 家，候选点池 {candidate_count} 个，MCLP 状态 {opt_status}，实际选中0个"
+                f"（selectionShortfall={max(0, int(k or 0) - selected_count)}）。"
+                "候选点池仅供诊断，不代表推荐选址；本次不提供新增选址推荐，请求预算不应被解读为已验证的建设需求。"
             )
     else:
         summary_parts.append(f"MCLP 组合优化未得到可行解（状态：{opt_status}）。候选点列表仅按单点评分排序，不代表组合最优，不应直接作为选址方案。")

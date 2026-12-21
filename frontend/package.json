@@ -17,7 +17,8 @@
     "test:e2e:geo": "node e2e/geolocation.mjs",
     "test:e2e:focus": "node e2e/map-focus.mjs",
     "test:e2e:location": "node e2e/selected-location.mjs",
-    "test:e2e:pending": "node e2e/pending-location.mjs"
+    "test:e2e:pending": "node e2e/pending-location.mjs",
+    "test:e2e:interaction": "node scripts/run-interaction-e2e.mjs"
   },
   "dependencies": {
     "axios": "^1.7.0",

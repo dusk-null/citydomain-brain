@@ -219,6 +219,19 @@ npm run dev
 
 ## 6. 测试与质量门禁
 
+### Agent 交互质量回归门禁（V3.1 新增）
+
+修改意图识别、AgentSession、草稿/参数、位置上下文、confirmationToken 或任务状态时，先运行：
+
+```powershell
+# 仓库根目录；后端相关回归 + Ruff + 前端 typecheck/lint/unit/build + 离线确定性全链路 E2E
+python scripts/agent_interaction_gate.py --with-e2e
+# 更严格：再加完整后端 pytest
+python scripts/agent_interaction_gate.py --with-e2e --full-backend
+```
+
+CI 使用同一入口（`.github/workflows/agent-interaction-quality.yml`，无真实外部 API/Key）；完整审计、根因、状态图、意图矩阵和未解决问题见 [Agent 交互质量审计报告](docs/agent-interaction-quality-audit-report.md) 与 [意图矩阵](docs/agent-interaction-intent-matrix.json)。多轮场景位于 `backend/tests/interaction/`，离线全链路浏览器测试为 `frontend/e2e/interaction-quality.mjs`（`npm run test:e2e:interaction`，由 `frontend/scripts/run-interaction-e2e.mjs` 自启动隔离后端/Vite，不影响已有 dev server）。
+
 ```powershell
 # 后端（backend 目录）
 .\.venv\Scripts\python.exe -m pytest tests -q

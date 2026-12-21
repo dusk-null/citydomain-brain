@@ -184,6 +184,69 @@ class RegionService:
         return region
 
     # ------------------------------------------------------- user location buffer
+    def resize_buffer_region(self, region_id: str, radius_meters: float) -> RegionRecord:
+        """Create a NEW immutable region by re-buffering the same stored WGS84 center.
+
+        The old RegionRecord is never mutated (confirmation tokens bind its regionId).
+        No geocoder/Provider call is made; centroid/name/source metadata are inherited.
+        """
+        old = self.get_region(region_id)
+        try:
+            radius = float(radius_meters)
+        except (TypeError, ValueError) as exc:
+            raise AppError("INVALID_REQUEST", "radiusMeters 必须是数值", status_code=400) from exc
+        if not (0 < radius <= 50_000):
+            raise AppError("INVALID_REQUEST", "radiusMeters 必须在 (0, 50000] 范围内", status_code=400)
+        if old.regionType != RegionType.ADDRESS_BUFFER or old.radiusMeters is None or len(old.centroid) < 2:
+            raise AppError(
+                "REGION_NOT_RESIZABLE",
+                "当前区域不是以地点为中心构造的缓冲区，不能通过分析范围半径直接更新；请指定新的地点和范围或绘制区域。",
+                {"regionId": region_id, "regionType": old.regionType.value},
+                422,
+            )
+        lon, lat = float(old.centroid[0]), float(old.centroid[1])
+        epsg = utm_epsg_for_lonlat(lon, lat)
+        tr = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
+        x, y = tr.transform(lon, lat)
+        buffer_metric = Point(x, y).buffer(radius, quad_segs=32)
+        geom_wgs = unproject_from_metric(buffer_metric, epsg)
+        normalized = self._normalize_or_raise(geojson_from_shape(geom_wgs))
+        radius_label = f"{radius:g} 米"
+        data = old.model_dump()
+        if old.locationSource:
+            display_name = old.locationName or old.name or "选定地点"
+            data["name"] = f"{display_name}附近 {radius_label}"
+            data["formattedAddress"] = f"{display_name}附近 {radius_label}"
+        data.update(
+            {
+                "regionId": f"region_{uuid.uuid4().hex[:12]}",
+                "geometryType": normalized.geometry_type,
+                "geometry": normalized.geometry,
+                "metricCrs": f"EPSG:{epsg}",
+                "areaSquareMeters": round(normalized.area_square_meters, 2),
+                "centroid": [round(lon, 8), round(lat, 8)],
+                "bbox": [round(v, 8) for v in normalized.bbox],
+                "vertexCount": normalized.vertex_count,
+                "radiusMeters": radius,
+                "repairOperations": normalized.repairs,
+                "warnings": [
+                    "由既有地点中心与新的范围半径重新构造欧氏圆缓冲区；原区域记录保持不变",
+                    *normalized.warnings,
+                ],
+                "createdAt": utc_now_iso(),
+                "transformationApplied": [
+                    "继承既有区域的 WGS84 中心/名称/来源元数据（不重新调用地理编码）",
+                    f"WGS84->EPSG:{epsg}（UTM 米制投影）",
+                    f"Point.buffer({radius:g} m, quad_segs=32) 在米制 CRS 中重新构造缓冲区",
+                    f"EPSG:{epsg}->WGS84 输出标准化 Polygon",
+                ],
+            }
+        )
+        new_region = RegionRecord.model_validate(data)
+        self.store.add_region(new_region)
+        return new_region
+
+    # ------------------------------------------------------- user location buffer
     def create_user_location_buffer(
         self,
         longitude: float,

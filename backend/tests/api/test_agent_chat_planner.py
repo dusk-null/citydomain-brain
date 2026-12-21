@@ -24,7 +24,7 @@ def test_confirm_capability_plan_lists_registry_tool_plan_for_full_analysis(clie
     plan = confirmed["capabilityPlan"]
     assert plan["selected"] == ["task.create_analysis"]
     assert confirmed["plannedSkills"] == ["task.create_analysis"]
-    assert plan["registryVersion"] == "1.0.0" and plan["registrySkillCount"] == 15
+    assert plan["registryVersion"] == "1.0.0" and plan["registrySkillCount"] == 16
     assert "task.create_analysis" in plan["registeredSkills"] and "optimization.solve_mclp" in plan["registeredSkills"]
     assert plan["allRegisteredPreconditionsSatisfied"] is True and plan["executionMode"] == "CONVERSATION_PLUS_TASK_EXECUTOR"
     steps = plan["toolPlan"]
@@ -64,20 +64,16 @@ def test_confirm_tool_plan_marks_candidate_and_mclp_skipped_for_coverage_only(cl
     _fake_district(container)
     sid = "planner_coverage_only"
     first = _chat(client, sessionId=sid, message="分析深圳市南山区药店覆盖，推荐 2 家，服务半径 800 米")
-    region_id = first["regionResolved"]["regionId"]
+    # Parameter changes must be their own draft-update turn (new preview + new token).
+    edited = _chat(client, sessionId=sid, message="只分析现状", dataMode="MOCK")
+    assert edited["canConfirm"] is True and edited["draft"]["parameters"]["newFacilityCount"]["value"] == 0
+    assert edited["confirmationToken"] != first["confirmationToken"]
     confirmed = _chat(
         client,
         sessionId=sid,
         confirm=True,
         dataMode="MOCK",
-        confirmationToken=first["confirmationToken"],
-        context={
-            "regionId": region_id,
-            "parameters": {
-                "newFacilityCount": {"value": 0, "source": "USER_EXPLICIT"},
-                "serviceThresholdMeters": {"value": 800, "source": "USER_EXPLICIT"},
-            },
-        },
+        confirmationToken=edited["confirmationToken"],
     )
     assert confirmed["taskCreated"] is not None
     plan = confirmed["capabilityPlan"]

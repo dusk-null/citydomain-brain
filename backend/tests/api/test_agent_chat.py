@@ -153,6 +153,7 @@ def test_skill_registry_is_whitelist_with_schema_preconditions_and_audit(client)
     registry = container.skills
     assert registry.names() == [
         "region.resolve_administrative",
+        "region.resize_buffer",
         "region.resolve_address_buffer",
         "region.use_current_drawing",
         "region.resolve_user_location",
@@ -418,7 +419,7 @@ def test_chat_confirm_creates_task_and_runs_existing_deterministic_pipeline(clie
     assert result.json()["data"]["metrics"]["coverage"]["areaCoverageRatio"] >= 0
 
 
-def test_chat_confirm_button_flag_without_message_carries_explicit_context_override(client):
+def test_chat_confirm_button_flag_without_message_accepts_matching_draft_context(client):
     container = client.app.state.container
     _fake_district(container)
     first = _chat(client, sessionId="chat_confirm_flag", message="分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米")
@@ -433,7 +434,7 @@ def test_chat_confirm_button_flag_without_message_carries_explicit_context_overr
             "regionId": first["regionResolved"]["regionId"],
             "parameters": {
                 "newFacilityCount": {"value": 3, "source": "LLM_PARSED"},
-                "serviceThresholdMeters": {"value": 1000.0, "source": "USER_EXPLICIT"},
+                "serviceThresholdMeters": {"value": 800.0, "source": "LLM_PARSED"},
             },
         },
     )
@@ -443,8 +444,8 @@ def test_chat_confirm_button_flag_without_message_carries_explicit_context_overr
     final = wait_task(client, task["taskId"], timeout=30)
     assert final["status"] == "COMPLETED", final.get("error")
     assert final["parameters"]["newFacilityCount"]["source"] == "LLM_PARSED"
-    assert final["parameters"]["serviceThresholdMeters"]["effectiveValue"] == 1000.0
-    assert final["parameters"]["serviceThresholdMeters"]["source"] == "USER_EXPLICIT"
+    assert final["parameters"]["serviceThresholdMeters"]["effectiveValue"] == 800.0
+    assert final["parameters"]["serviceThresholdMeters"]["source"] == "LLM_PARSED"
     assert final["userPrompt"] == "分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米"
 
 

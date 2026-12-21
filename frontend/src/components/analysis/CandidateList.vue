@@ -59,8 +59,8 @@ function select(candidateId: string) {
       <template v-else-if="isNoUnmetDemand">
         <b>现状覆盖充分，暂不建议新增（{{ payload.optimizationStatus }}）</b>
         <div>
-          业务建议新增 {{ payload.suggestedFacilityCount ?? 0 }} 家 · 实际候选点 {{ candidateCount }} 个 · MCLP 实际选中
-          {{ payload.selectedCount }} 个。{{ payload.optimizationMessage }}。候选点只在未覆盖区生成，未伪造候选坐标。
+          业务建议新增 {{ payload.suggestedFacilityCount ?? 0 }} 家 · 请求预算 {{ payload.requestedFacilityCount ?? '—' }} 家 · 候选点池
+          {{ candidateCount }} 个 · MCLP 实际选中 {{ payload.selectedCount }} 个。{{ payload.optimizationMessage }}。候选点池仅供诊断，不代表推荐选址；未伪造候选坐标。
         </div>
       </template>
       <template v-else-if="isOptimized">

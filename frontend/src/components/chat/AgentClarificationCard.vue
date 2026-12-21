@@ -34,7 +34,7 @@ function placeholderFor(name: string): string {
   return ''
 }
 
-function submit(): void {
+async function submit(): Promise<void> {
   const values: Record<string, unknown> = {}
   for (const field of agent.clarifications) {
     const raw = answers[field.parameterName]
@@ -42,11 +42,11 @@ function submit(): void {
     values[field.parameterName] = Number(raw)
   }
   if (Object.keys(values).length === 0) return
-  agent.answerClarifications(values)
+  await agent.answerClarifications(values)
 }
 
-function onlyCoverage(): void {
-  agent.answerClarifications({ newFacilityCount: 0 })
+async function onlyCoverage(): Promise<void> {
+  await agent.answerClarifications({ newFacilityCount: 0 })
 }
 </script>
 

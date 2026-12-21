@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from app.application.agent_draft_fingerprint import draft_fingerprint
 from app.application.pending_location import (
     CANCELLED,
     EXPIRED,
@@ -124,6 +125,9 @@ class AgentSessionService:
         def mutate(session: dict[str, Any]) -> None:
             session["draft"] = copy.deepcopy(draft)
             session["updatedAt"] = draft.get("updatedAt") or utc_now_iso()
+            # Legacy /agent/parse is another draft writer: an old confirmation token
+            # must never remain valid for a changed draft preview.
+            session["pendingConfirmation"] = None
 
         self.session_store.mutate_agent_session(session_id, mutate)
 
@@ -136,6 +140,7 @@ class AgentSessionService:
         *,
         token: str | None,
         region_id: str | None,
+        request_fingerprint: str | None = None,
     ) -> ConfirmationConsumption:
         """原子校验并消费一次性 confirmationToken。
 
@@ -191,6 +196,26 @@ class AgentSessionService:
                     message="待确认草稿的区域已变化，请重新生成确认卡后再确认。",
                 )
                 return
+            bound_fingerprint = pending.get("draftFingerprint")
+            if bound_fingerprint:
+                if not request_fingerprint or str(bound_fingerprint) != str(request_fingerprint):
+                    result = ConfirmationConsumption(
+                        ok=False,
+                        code="CONFIRMATION_STALE",
+                        message="待确认草稿的参数或区域已变化，请重新生成确认卡后再确认。",
+                    )
+                    return
+            elif request_fingerprint is not None:
+                # Legacy pending records issued before draft binding existed: compare
+                # against the actual persisted draft snapshot.
+                actual = draft_fingerprint(draft.get("parameters") or {}, draft.get("regionId"))
+                if actual != request_fingerprint:
+                    result = ConfirmationConsumption(
+                        ok=False,
+                        code="CONFIRMATION_STALE",
+                        message="待确认草稿的参数或区域已变化，请重新生成确认卡后再确认。",
+                    )
+                    return
             # 一次性消费：在事务锁内立即移除 pending，随后才把 grant 交给会话工作流。
             session["pendingConfirmation"] = None
             result = ConfirmationConsumption(
@@ -205,6 +230,18 @@ class AgentSessionService:
         self.session_store.mutate_agent_session(session_id, mutate)
         return result
 
+    def cancel_draft(self, session_id: str) -> None:
+        """Atomically clear the unconfirmed draft and revoke its confirmation token."""
+
+        def mutate(session: dict[str, Any]) -> None:
+            session["draft"] = {}
+            session["clarificationFields"] = []
+            session["pendingConfirmation"] = None
+            session["clarificationRounds"] = 0
+            session["updatedAt"] = utc_now_iso()
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+
     # ------------------------------------------------- pending interactions
     @staticmethod
     def _now(now: datetime | None = None) -> datetime:
@@ -215,7 +252,7 @@ class AgentSessionService:
         return now.isoformat().replace("+00:00", "Z")
 
     @staticmethod
-    def _expire_stale_in_session(session: dict[str, Any], now: datetime) -> None:
+    def _expire_stale_in_session(session: dict[str, Any], now: datetime, preserve_claim_id: str | None = None) -> None:
         interactions = session.get("pendingInteractions")
         if not isinstance(interactions, dict):
             return
@@ -239,7 +276,11 @@ class AgentSessionService:
                     continue
                 try:
                     claim_expires = rec.get("claimExpiresAtEpoch")
-                    if claim_expires is not None and float(claim_expires) <= now_epoch:
+                    if (
+                        claim_expires is not None
+                        and float(claim_expires) <= now_epoch
+                        and (not preserve_claim_id or rec.get("claimId") != preserve_claim_id)
+                    ):
                         rec["claimId"] = None
                         rec["claimExpiresAtEpoch"] = None
                         changed = True
@@ -421,7 +462,7 @@ class AgentSessionService:
 
         def mutate(session: dict[str, Any]) -> None:
             nonlocal updated
-            self._expire_stale_in_session(session, current_now)
+            self._expire_stale_in_session(session, current_now, preserve_claim_id=claim_id)
             rec = (session.get("pendingInteractions") or {}).get(interaction_id)
             if not isinstance(rec, dict) or rec.get("sessionId") != session_id or rec.get("status") != PENDING:
                 return
@@ -462,7 +503,7 @@ class AgentSessionService:
 
         def mutate(session: dict[str, Any]) -> None:
             nonlocal resolved
-            self._expire_stale_in_session(session, current_now)
+            self._expire_stale_in_session(session, current_now, preserve_claim_id=claim_id)
             rec = (session.get("pendingInteractions") or {}).get(interaction_id)
             if not isinstance(rec, dict) or rec.get("sessionId") != session_id:
                 return
@@ -500,7 +541,7 @@ class AgentSessionService:
 
         def mutate(session: dict[str, Any]) -> None:
             nonlocal released
-            self._expire_stale_in_session(session, current_now)
+            self._expire_stale_in_session(session, current_now, preserve_claim_id=claim_id)
             rec = (session.get("pendingInteractions") or {}).get(interaction_id)
             if not isinstance(rec, dict) or rec.get("sessionId") != session_id:
                 return

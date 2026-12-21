@@ -47,6 +47,9 @@ class AgentConversationState(TypedDict, total=False):
     # ---- 输入上下文（dict[str, dict] / list[str]）
     context_parameters: dict[str, dict[str, Any]]
     context_clarification_fields: list[str]
+    # 当前轮是“既有草稿的上下文修改”时，由服务端确定性识别得到；随 LangGraph State 传递
+    draft_update_intent: dict[str, Any] | None
+    context_region_intent: dict[str, Any]
 
     # ---- parse_intent 输出
     application_type: str

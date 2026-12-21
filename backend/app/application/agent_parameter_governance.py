@@ -70,7 +70,10 @@ class ParameterGovernanceService:
             base_value = base_entry.get("value") if isinstance(base_entry, dict) else None
             base_source = base_entry.get("source") if isinstance(base_entry, dict) else None
             base_valid = bool(base_value is not None and count_spec is not None and count_spec.validate(base_value)[0])
-            if count_spec is not None and (not base_valid or base_source == "AUTO_ESTIMATED"):
+            # A standalone number / “三家” in a draft follow-up is an explicit correction,
+            # even when the previous count was already USER_EXPLICIT or LLM_PARSED.
+            # Full initial prompts do not match the anchored parse_bare_count grammar.
+            if count_spec is not None and (not base_valid or base_source == "AUTO_ESTIMATED" or parse_bare_count(prompt or "") is not None):
                 value = parse_bare_count(prompt or "")
                 if value is not None:
                     extracted["newFacilityCount"] = value

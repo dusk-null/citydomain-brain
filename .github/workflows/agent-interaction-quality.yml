@@ -1,0 +1,44 @@
+name: Agent Interaction Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  regression-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      AGENT_LLM_ENABLED: "false"
+      AGENT_LOOP_ENABLED: "false"
+      AGENT_EXPLANATION_ENABLED: "false"
+      DEEPSEEK_API_KEY: ""
+      AMAP_WEB_SERVICE_KEY: ""
+      OSM_ENABLED: "false"
+      OSM_ONLINE_FALLBACK_ENABLED: "false"
+      NETWORK_DIAGNOSTICS_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install backend dependencies
+        run: python -m pip install -r backend/requirements.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium for deterministic Playwright E2E
+        working-directory: frontend
+        run: node node_modules/playwright-core/cli.js install chromium
+      - name: Run Agent interaction quality gate (focused + full backend + E2E)
+        run: python scripts/agent_interaction_gate.py --with-e2e --full-backend

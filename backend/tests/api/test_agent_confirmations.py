@@ -99,8 +99,8 @@ def test_llm_tool_loop_cannot_auto_create_task_or_claim_user_confirmed(client):
     assert len(container.store.list_tasks()) == 0
 
 
-def test_force_confirm_context_cannot_use_unvalidated_task_payload(client):
-    """确认请求只能通过 conversation graph 的 task.create_analysis 白名单 Skill 创建任务。"""
+def test_force_confirm_context_cannot_change_the_confirmed_draft_snapshot(client):
+    """旧确认凭据只绑定签发时的区域/参数快照；确认请求不能借 context 改成另一份草稿。"""
     container = client.app.state.container
     first = _prepare_draft(client, "confirm_context")
     response = _chat(
@@ -111,8 +111,11 @@ def test_force_confirm_context_cannot_use_unvalidated_task_payload(client):
         confirmationToken=first["confirmationToken"],
         context={"regionId": first["regionResolved"]["regionId"], "parameters": {"newFacilityCount": {"value": 999, "source": "USER_EXPLICIT"}}},
     )
-    # 超限参数必须被既有参数治理拦截为澄清，不能绕过校验或直接创建任务。
+    # 客户端上下文与凭据绑定的服务端草稿不一致：确认前即拒绝，不能创建任务或轮换凭据。
     assert response["taskCreated"] is None
-    assert response["needsClarification"] is True and response["canConfirm"] is False
-    assert any(field["parameterName"] == "newFacilityCount" for field in response["clarifications"])
+    assert response["supported"] is False
+    assert "CONFIRMATION_STALE" in _error_codes(response)
     assert len(container.store.list_tasks()) == 0
+    # 未修改的正确确认仍可使用原凭据完成一次任务。
+    confirmed = _chat(client, sessionId="confirm_context", confirm=True, dataMode="MOCK", confirmationToken=first["confirmationToken"])
+    assert confirmed["taskCreated"] is not None

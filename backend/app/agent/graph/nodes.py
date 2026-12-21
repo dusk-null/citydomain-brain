@@ -1693,6 +1693,23 @@ class WorkflowNodes(FinalizationNodesMixin):
                 area_coverage_ratio=float(coverage.area_coverage_ratio or 0.0),
                 demand_coverage_ratio=float(candidate_result.baselineCoverageRatio or 0.0),
             )
+        # Reconcile the business recommendation with the actual optimizer outcome. The
+        # user's requested budget stays in parameters/requestedFacilityCount; when MCLP
+        # yields no selected point, “business suggested count” must be 0, not the budget.
+        if (
+            solution is not None
+            and not solution.has_solution
+            and not selected_ids
+            and solution.status in ("NO_UNMET_DEMAND", "NO_COVERAGE_GAIN", "NO_CANDIDATES")
+        ):
+            suggested_count = 0
+            suggested_basis = "RECONCILED_NO_SELECTED_FACILITY"
+            suggested_rationale = (
+                f"请求新增预算为 {requested_count} 家；MCLP/组合优化状态 {solution.status}，"
+                "候选池中实际选中 0 个（selectionShortfall="
+                f"{max(0, requested_count - len(selected_ids))}）。业务建议新增数量校正为 0 家；"
+                "请求预算仅保留为分析预算，不代表已验证的新增需求或推荐点。"
+            )
         candidate_audit = dict(candidate_result.audit or {})
         audit_counts = dict(candidate_audit.get("counts") or {})
         audit_counts["mclpInputCandidateCount"] = len(cands_by_index)

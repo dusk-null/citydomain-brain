@@ -43,7 +43,7 @@ _LOCATION_TARGET = (
     r"(?:位置|地点|分析位置|分析中心|地图中心|地图位置|地图焦点|中心|定位)"
 )
 _REASSIGN_VERBS = (
-    r"(?:改成|改为|改到|换成|换到|换为|设置为|设为|设置成|切换到|切到|切换为|"
+    r"(?:改成|改为|改到|换成|换到|换为|设置为|设为|设置成|设置到|设到|设置至|设至|切换到|切到|切换为|"
     r"调整为|调整到|调到|移动到|移到|更新为|更新成|定为|变成)"
 )
 _LOCATION_REASSIGN_PATTERNS = (
@@ -144,6 +144,9 @@ class MapLocationResult:
 
 def _clean_location_query(query: str) -> str:
     value = (query or "").strip().strip("“”\"'‘’")
+    # “以后以某地点作为分析中心”类表达只保留目的地；不把意图引导词带进 Provider 搜索词。
+    value = re.sub(r"^(?:(?:以后|今后|之后|从现在起|后续|默认|以后都)\s*(?:以|把|将)?\s*)", "", value).strip()
+    value = re.sub(r"^(?:查看一下|查看|看看|看一下|查一下|查找|寻找|搜索)\s*", "", value).strip()
     value = re.sub(r"[吧啊呀呢。.!！?？]+$", "", value).strip()
     if value not in _USER_CURRENT_QUERIES:
         value = re.sub(r"(?:的位置|在哪里|在哪儿|在哪)$", "", value).strip()

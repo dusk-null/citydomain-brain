@@ -94,6 +94,65 @@ class ConversationNodes:
                 "needs_region": False,
                 "can_confirm": False,
             }
+        draft_update = state.get("draft_update_intent")
+        if isinstance(draft_update, dict) and any(
+            draft_update.get(name) is not None
+            for name in ("regionRadiusMeters", "serviceThresholdMeters", "newFacilityCount")
+        ):
+            # Context-aware deterministic draft edit: do not call a stateless LLM/rule
+            # parser with only the short follow-up; the previous draft is the context.
+            previous_intent = state.get("context_region_intent") or {}
+            region_intent = dict(previous_intent) if isinstance(previous_intent, dict) else {"type": "NONE"}
+            if draft_update.get("regionRadiusMeters") is not None:
+                region_intent["radiusMeters"] = float(draft_update["regionRadiusMeters"])
+            elif state.get("base_region_id"):
+                # Same immutable region; resolver's NONE branch reuses the server region.
+                region_intent = {"type": "NONE"}
+            parsed_model = ParsedRequest.model_validate(
+                {
+                    "applicationType": "PHARMACY",
+                    "goal": "UNKNOWN",
+                    "newFacilityCount": draft_update.get("newFacilityCount"),
+                    "serviceThresholdMeters": draft_update.get("serviceThresholdMeters"),
+                    "regionIntent": region_intent,
+                    "unsupportedReason": None,
+                    "confidence": 1.0,
+                }
+            )
+            parsed_dump = parsed_model.model_dump(mode="json")
+            warning = (
+                "修改已应用到草稿；确认请求中的附带修改不会直接执行，请核对新确认卡并再次确认。"
+                if draft_update.get("ignoredConfirmSuffix")
+                else None
+            )
+            return {
+                "token_usage": {},
+                "llm_audit": {
+                    "source": "DRAFT_UPDATE",
+                    "skipped": True,
+                    "model": None,
+                    "temperature": None,
+                    "seed": None,
+                    "promptVersion": None,
+                    "rawOutput": None,
+                    "tokenUsage": {},
+                    "attempts": 0,
+                    "fallbackReason": None,
+                    "fallbackUsed": False,
+                    "validation": {"status": "PASSED", "errors": []},
+                    "parsedOutput": parsed_dump,
+                },
+                "parse_source": "DRAFT_UPDATE",
+                "parse_warning": warning,
+                "parsed_intent": parsed_dump,
+                "region_intent": parsed_dump["regionIntent"],
+                "warnings": [warning] if warning else [],
+                "skill_calls": [],
+                "region_reused": False,
+                "region_skill": None,
+                "supported": True,
+                "application_type": "PHARMACY",
+            }
         parse_result = self.request_parsing.parse(prompt, "PHARMACY")
         # Token 预算：LLM 返回后立即校验；超限则不采用该结果（不进入区域/参数/任务创建）
         usage = parse_result.token_usage
@@ -285,6 +344,9 @@ class ConversationNodes:
         draft = {
             "regionId": region.get("regionId") if region is not None else None,
             "regionIntent": region_intent,
+            # Server-authoritative region snapshot for later draft edits/LLM context;
+            # regionId alone cannot tell whether this is a resizable buffer.
+            "regionResolved": dict(region) if isinstance(region, dict) else None,
             "parameters": saved_parameters,
             "updatedAt": state.get("updated_at"),
         }

@@ -27,6 +27,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from app.application.agent_budget import AgentBudgetExceeded, AgentLoopStopped
+from app.application.agent_draft_fingerprint import draft_fingerprint
+from app.application.agent_draft_updates import detect_draft_update
 from app.application.agent_dto import AgentChatRequest, AgentChatResponse
 from app.application.agent_session_service import AgentSessionService
 from app.application.location_context_service import browser_gps_from_state, requires_real_browser_gps
@@ -254,12 +256,18 @@ class AgentChatService:
         ctx = req.context
         # 确认回合：HTTP 客户端 confirm=true/确认文本只是入口；最终是否接受由服务端待确认状态决定。
         requested_confirmation = bool(req.confirm) or _is_confirm_text(prompt)
+        draft_update = detect_draft_update(prompt, previous_draft)
+        draft_update_dict = draft_update.to_dict() if draft_update is not None else None
         map_location_command = None if (req.confirm or requested_confirmation) else parse_map_location_command(prompt)
         pending_map_interaction = self.sessions.get_active_map_pending(session_id)
         expired_map_interaction = None
         if pending_map_interaction is None:
             latest_map_pending = self.sessions.get_latest_map_pending(session_id)
-            if isinstance(latest_map_pending, dict) and latest_map_pending.get("status") == "EXPIRED":
+            if (
+                isinstance(latest_map_pending, dict)
+                and latest_map_pending.get("status") == "EXPIRED"
+                and not (previous_draft.get("regionId") or previous_draft.get("parameters"))
+            ):
                 expired_map_interaction = latest_map_pending
         manual_context_overrides = bool(ctx is not None and ctx.parameters)
         if ctx is not None:
@@ -294,20 +302,27 @@ class AgentChatService:
         confirmation_requested = False
         confirmation_grant: dict[str, Any] | None = None
         confirmation_error: tuple[str, str] | None = None
-        if requested_confirmation:
-            consumed = self.sessions.consume_pending_confirmation(
-                session_id,
-                token=req.confirmation_token,
-                region_id=base_region_id,
+        if requested_confirmation and draft_update is not None and draft_update.has_update:
+            confirmation_error = (
+                "CONFIRMATION_STALE",
+                "确认请求不能同时修改草稿；请先单独发送参数/范围修改，核对新确认卡和新凭据后再确认。",
             )
-            if consumed.ok and consumed.grant is not None:
-                confirmation_requested = True
-                confirmation_grant = consumed.grant
-            else:
-                confirmation_error = (
-                    consumed.code or "CONFIRMATION_REQUIRED",
-                    consumed.message or "确认失败，请重新提交需求生成新的确认卡后再确认。",
+        if requested_confirmation:
+            if confirmation_error is None:
+                consumed = self.sessions.consume_pending_confirmation(
+                    session_id,
+                    token=req.confirmation_token,
+                    region_id=base_region_id,
+                    request_fingerprint=draft_fingerprint(context_parameters, base_region_id),
                 )
+                if consumed.ok and consumed.grant is not None:
+                    confirmation_requested = True
+                    confirmation_grant = consumed.grant
+                else:
+                    confirmation_error = (
+                        consumed.code or "CONFIRMATION_REQUIRED",
+                        consumed.message or "确认失败，请重新提交需求生成新的确认卡后再确认。",
+                    )
         if confirmation_error is not None:
             code, message = confirmation_error
             return {
@@ -334,6 +349,8 @@ class AgentChatService:
             "user_location": req.user_location.model_dump() if req.user_location else None,
             "location_context": req.location_context.model_dump() if req.location_context else None,
             "require_browser_gps": bool(req.require_browser_gps or requires_real_browser_gps(prompt)),
+            "draft_update_intent": draft_update_dict,
+            "context_region_intent": copy.deepcopy(previous_draft.get("regionIntent") or {}),
             "context_parameters": context_parameters,
             "context_clarification_fields": clarification_fields,
             "updated_at": updated_at,
@@ -368,6 +385,8 @@ class AgentChatService:
             "map_location_command": map_location_command,
             "pending_map_interaction": pending_map_interaction,
             "expired_map_interaction": expired_map_interaction,
+            "has_analysis_draft": bool(previous_draft.get("regionId") or previous_draft.get("parameters")),
+            "draft_update": draft_update_dict,
             "current_region_id": req.current_region_id,
             "started_monotonic": started_monotonic,
             "deadline_monotonic": deadline_monotonic,
@@ -418,6 +437,10 @@ class AgentChatService:
                 pending_confirmation = {
                     "token": confirmation_token,
                     "regionId": str(draft.get("regionId")),
+                    "draftFingerprint": draft_fingerprint(
+                        draft.get("parameters") if isinstance(draft.get("parameters"), dict) else {},
+                        str(draft.get("regionId") or ""),
+                    ),
                     "createdAt": updated_at,
                     "expiresAt": time.time() + max(30.0, float(getattr(settings, "agent_confirmation_ttl_seconds", 600.0))),
                 }
@@ -725,6 +748,13 @@ class AgentChatService:
         if region:
             parts.append(f"draftRegionId={region.get('regionId')}")
             parts.append(f"draftRegionName={region.get('name') or region.get('formattedAddress')}")
+            parts.append(f"draftRegionType={region.get('regionType')}")
+            if region.get("radiusMeters") is not None:
+                parts.append(f"draftRegionRadiusMeters={region.get('radiusMeters')}")
+            if region.get("areaSquareMeters") is not None:
+                parts.append(f"draftRegionAreaSquareMeters={region.get('areaSquareMeters')}")
+            if isinstance(region.get("centroid"), list) and len(region["centroid"]) >= 2:
+                parts.append(f"draftRegionCentroidWGS84={region['centroid'][0]},{region['centroid'][1]}")
         if isinstance(draft.get("parameters"), dict):
             params = {
                 k: v.get("value")
@@ -863,7 +893,11 @@ class AgentChatService:
         fallback = self._try_map_location_fallback(prepared)
         if fallback is not None:
             return fallback
-        if self._should_use_agent_loop(prepared):
+        draft_update = prepared.get("draft_update")
+        draft_preflight = self._preflight_draft_update(prepared)
+        if draft_preflight is not None:
+            return draft_preflight
+        if draft_update is None and self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
             except AgentLoopStopped as exc:
@@ -876,7 +910,7 @@ class AgentChatService:
                 )
             if loop_response is not None:
                 return loop_response
-        conversational = self._try_conversational_reply(prepared)
+        conversational = None if draft_update is not None else self._try_conversational_reply(prepared)
         if conversational is not None:
             return conversational
         return self._run_deterministic_chat(prepared)
@@ -920,6 +954,49 @@ class AgentChatService:
     def _pending_claim_ttl(self) -> float:
         return max(1.0, float(getattr(self.settings, "agent_map_pending_claim_ttl_seconds", 30.0)))
 
+    def _preflight_draft_update(self, prepared: dict[str, Any]) -> dict[str, Any] | None:
+        """Handle cancel/value-required/guidance without saving or overwriting a draft."""
+        update = prepared.get("draft_update")
+        if not isinstance(update, dict):
+            return None
+        if update.get("cancel_draft"):
+            self.sessions.cancel_draft(str(prepared["session_id"]))
+            reply = "已取消当前未确认的分析草稿（包含此前尚未确认的修改），不会创建任务；已失效的确认凭据不能再次使用。"
+            data = self._error_response(prepared, "DRAFT_CANCELLED", reply)
+            data.update(
+                {
+                    "supported": True,
+                    "parseSource": "DRAFT_CANCELLED",
+                    "warning": None,
+                    "warnings": [],
+                    "uiEvents": [
+                        {"type": "draft_cancelled", "data": {"sessionId": prepared["session_id"]}},
+                        {"type": "agent_text", "data": {"text": reply}},
+                    ],
+                }
+            )
+            data["workflow"] = {
+                **dict(data.get("workflow") or {}),
+                "parseSource": "DRAFT_CANCELLED",
+                "warnings": [],
+            }
+            if isinstance(data.get("budget"), dict):
+                data["budget"]["errorCode"] = None
+            return AgentChatResponse.model_validate(data).model_dump(mode="json")
+        if update.get("missingValue"):
+            return self._error_response(
+                prepared,
+                "DRAFT_UPDATE_VALUE_REQUIRED",
+                "请补充要修改的具体数值，例如“分析范围改成 1km”/“服务半径改成 800 米”/“新增数量改成 2 家”。原草稿和确认凭据仍保留，本回合不会修改草稿或创建任务。",
+            )
+        if update.get("invalidRegionBuffer"):
+            return self._error_response(
+                prepared,
+                "REGION_NOT_RESIZABLE",
+                "当前区域不是以地点为中心构造的缓冲区，不能直接修改分析范围半径。请指定新的地点和范围，或使用已绘制区域；原草稿和确认凭据仍保留。",
+            )
+        return None
+
     def _pending_control_response(
         self,
         prepared: dict[str, Any],
@@ -959,11 +1036,11 @@ class AgentChatService:
         text = (prompt or "").strip()
         if _PENDING_CANCEL_RE.match(text):
             return "CANCEL", ""
-        if requires_real_browser_gps(text):
-            return "BROWSER_GPS", ""
         command = parse_map_location_command(text)
         if command is not None:
             return ("BROWSER_GPS" if command.user_current else "NEW_MAP_LOCATION"), ""
+        if requires_real_browser_gps(text):
+            return "BROWSER_GPS", ""
         if _looks_like_new_analysis(text):
             return "NEW_ANALYSIS", ""
         correction = _extract_pending_correction(text)
@@ -1541,7 +1618,13 @@ class AgentChatService:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "map_location", "status": "started"})
             yield self._sse("agent_result", fallback)
             return
-        if self._should_use_agent_loop(prepared):
+        draft_update = prepared.get("draft_update")
+        draft_preflight = self._preflight_draft_update(prepared)
+        if draft_preflight is not None:
+            yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "draft_update", "status": "started"})
+            yield self._sse("agent_result", draft_preflight)
+            return
+        if draft_update is None and self._should_use_agent_loop(prepared):
             try:
                 loop_response = self._try_agent_loop(prepared)
             except AgentLoopStopped as exc:
@@ -1552,7 +1635,7 @@ class AgentChatService:
                 yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
                 yield self._sse("agent_result", loop_response)
                 return
-        conversational = self._try_conversational_reply(prepared)
+        conversational = None if draft_update is not None else self._try_conversational_reply(prepared)
         if conversational is not None:
             yield self._sse("agent_progress", {"sessionId": session_id, "turnId": turn_id, "node": "start", "status": "started"})
             yield self._sse("agent_result", conversational)

@@ -15,6 +15,7 @@ import { apiErrorMessage } from '@/api/http'
 import type { ClarificationField, DataMode, ParameterValue, RegionRecord } from '@/api/types'
 import { isUserLocationPrompt } from '@/utils/geolocation'
 import type { BrowserLocation } from '@/utils/geolocation'
+import { buildParameterUpdateMessage, isConfirmationFailureCode } from '@/utils/agentInteraction'
 import { isLocationReassignmentPrompt, requiresRealBrowserGps } from '@/utils/locationContext'
 import type { SelectedLocationContext } from '@/utils/locationContext'
 
@@ -162,6 +163,8 @@ export const useAgentStore = defineStore('agent', () => {
   const needsClarification = computed(() => clarifications.value.length > 0)
   const needsRegion = computed(() => Boolean(draft.value) && !draft.value?.regionResolved)
   const canConfirm = computed(() => {
+    // 新的一轮仍在解析草稿时，旧确认卡必须冻结，不能用旧快照确认。
+    if (parsing.value) return false
     if (!confirmationToken.value) return false
     const current = draft.value
     if (!current || !current.regionResolved) return false
@@ -240,7 +243,7 @@ export const useAgentStore = defineStore('agent', () => {
     options: { silentUser?: boolean; keepLastPrompt?: boolean; currentRegionId?: string | null } = {},
   ): Promise<boolean> {
     const trimmed = text.trim()
-    if (!trimmed || parsing.value) return false
+    if (!trimmed || parsing.value || starting.value) return false
     const requestSequence = ++promptRequestSequence
     const locationRequestId = nextLocationRequestId()
     if (!options.silentUser) chat.addUser(trimmed)
@@ -306,12 +309,26 @@ export const useAgentStore = defineStore('agent', () => {
       const resp = await chatWithAgentStream(payload, (evt) => {
         if (evt.event === 'agent_progress' && evt.data?.node) streamNode.value = String(evt.data.node)
       })
+      // Only the latest user operation may commit draft/region/token/map state.
+      // This guard also covers normal analysis turns (previous code guarded MAP_LOCATION only).
+      if (requestSequence !== promptRequestSequence) return true
       lastUiEvents.value = resp.uiEvents ?? []
       lastTurnAudit.value = resp.turnAudit ?? null
+      if (resp.parseSource === 'DRAFT_CANCELLED') {
+        draft.value = null
+        confirmationToken.value = null
+        latestTask.value = null
+        error.value = null
+        actionError.value = null
+        draftVersion.value += 1
+        regionStore.clear()
+        mapStore.requestFit()
+        if (resp.reply) chat.addAssistant(resp.reply, 'info')
+        return true
+      }
       if (resp.parseSource === 'MAP_LOCATION') {
         // Pure map operation: keep the analysis draft/region/confirmation state untouched.
         // A slower older response must never overwrite a newer prompt's map focus.
-        if (requestSequence !== promptRequestSequence) return true
         const mapEvent = resp.uiEvents?.find((event) => event.type === 'map_fly_to' || event.data?.operation === 'MAP_FLY_TO')
         if (mapEvent?.data) {
           const longitude = Number(mapEvent.data.longitude)
@@ -385,7 +402,7 @@ export const useAgentStore = defineStore('agent', () => {
 
   /** 地图绘制更新了 regionStore.current 后，把新区域同步进对话草稿 */
   async function syncCurrentRegion(region: RegionRecord): Promise<void> {
-    if (parsing.value) return
+    if (parsing.value || starting.value) return
     if (draft.value?.regionId === region.regionId && draft.value.regionResolved?.regionId === region.regionId) return
     await parsePrompt('使用当前选中的区域', { silentUser: true, keepLastPrompt: true, currentRegionId: region.regionId })
   }
@@ -457,6 +474,9 @@ export const useAgentStore = defineStore('agent', () => {
       },
       clarifications: current.clarifications.filter((field) => field.parameterName !== name),
     }
+    // Any local-only parameter edit invalidates the server-issued token. It must be
+    // re-previewed through the backend before a new token can authorize a task.
+    confirmationToken.value = null
     draftVersion.value += 1
     latestTask.value = null
     if (!options.silent) {
@@ -468,27 +488,13 @@ export const useAgentStore = defineStore('agent', () => {
     return true
   }
 
-  function answerClarifications(answers: Record<string, unknown>): boolean {
-    let allOk = true
-    for (const [name, value] of Object.entries(answers)) {
-      if (!setParameter(name, value, { silent: true })) allOk = false
-    }
-    if (!allOk) return false
-    const current = draft.value
-    if (!current) return false
-    if (current.clarifications.length === 0 && canConfirm.value) {
-      const bits: string[] = []
-      for (const spec of current.parameterCatalog) {
-        const param = current.parameters[spec.name]
-        if (param?.effectiveValue !== null && param?.effectiveValue !== undefined) {
-          bits.push(`${PARAM_LABELS[spec.name] ?? spec.name} ${fmtParam(spec, param.effectiveValue)}`)
-        }
-      }
-      chat.addAssistant(`参数已补充完整：${bits.join('、')}。点击「开始分析」或回复“开始分析”即可执行。`, 'info')
-    } else if (current.clarifications.length > 0) {
-      chat.addAssistant(`还有参数需要补充：${current.clarifications.map((field) => field.question).join('；')}`, 'clarification')
-    }
-    return true
+  async function answerClarifications(answers: Record<string, unknown>): Promise<boolean> {
+    if (!draft.value || parsing.value) return false
+    const clauses = buildParameterUpdateMessage(answers, PARAM_LABELS)
+    if (clauses.length === 0) return false
+    // Local state is not authoritative: round-trip through the existing Agent chat/Graph
+    // so the server validates values, consumes the updated draft and issues a fresh token.
+    return parsePrompt(clauses.join('，'), { silentUser: true, keepLastPrompt: true })
   }
 
   /**
@@ -502,6 +508,7 @@ export const useAgentStore = defineStore('agent', () => {
     const region = current?.regionResolved
     if (!current || !region || !canConfirm.value) return null
     if (starting.value) return null
+    if (parsing.value) return null
     if (taskStore.isActive) {
       error.value = '当前任务仍在执行，请等待完成或取消后再开始新的分析'
       return null
@@ -511,6 +518,7 @@ export const useAgentStore = defineStore('agent', () => {
     actionError.value = null
     streamNode.value = null
     const previousLastPrompt = current.lastPrompt || '分析当前区域药店覆盖情况'
+    const requestSequence = ++promptRequestSequence
     try {
       const context = buildContext()
       const resp = await chatWithAgentStream(
@@ -526,6 +534,7 @@ export const useAgentStore = defineStore('agent', () => {
           if (evt.event === 'agent_progress' && evt.data?.node) streamNode.value = String(evt.data.node)
         },
       )
+      if (requestSequence !== promptRequestSequence) return null
       lastUiEvents.value = resp.uiEvents ?? []
       if (resp.supported && resp.taskCreated) {
         applyResponse(resp, previousLastPrompt, { preserveStarted: true })
@@ -545,6 +554,11 @@ export const useAgentStore = defineStore('agent', () => {
       return null
     } catch (err) {
       error.value = apiErrorMessage(err)
+      if (isConfirmationFailureCode((err as any)?.code)) {
+        // Rejected/expired/stale preview is not confirmable anymore; force a fresh backend conversation.
+        confirmationToken.value = null
+        draftVersion.value += 1
+      }
       chat.addError(`创建分析任务失败：${error.value}`)
       return null
     } finally {

@@ -34,6 +34,11 @@ class UseCurrentDrawingInput(SkillInput):
     regionId: str = Field(..., min_length=1, max_length=100, description="当前 regionStore / 会话草稿里的区域 ID")
 
 
+class ResizeBufferRegionInput(SkillInput):
+    regionId: str = Field(..., min_length=1, max_length=100, description="既有缓冲区区域 ID")
+    radiusMeters: float = Field(..., gt=0, le=50_000, description="新的分析范围半径（米），不是药店服务半径")
+
+
 class ResolveUserLocationInput(SkillInput):
     longitude: float = Field(..., ge=-180.0, le=180.0, description="当前位置经度（WGS84）")
     latitude: float = Field(..., ge=-90.0, le=90.0, description="当前位置纬度（WGS84）")
@@ -73,6 +78,11 @@ def _resolve_user_location(payload: ResolveUserLocationInput, services: Any) -> 
     return RegionSkillOutput(region=region, reused=False)
 
 
+def _resize_buffer_region(payload: ResizeBufferRegionInput, services: Any) -> RegionSkillOutput:
+    region = services.region_service.resize_buffer_region(payload.regionId, payload.radiusMeters)
+    return RegionSkillOutput(region=region, reused=False)
+
+
 def build_default_skill_registry() -> SkillRegistry:
     registry = SkillRegistry(registry_version="1.0.0")
     registry.register(
@@ -92,6 +102,25 @@ def build_default_skill_registry() -> SkillRegistry:
             effect="prepare",
             risk_level="MEDIUM",
             permissions=("read:amap_regions", "write:region_store"),
+        )
+    )
+    registry.register(
+        SkillDefinition(
+            name="region.resize_buffer",
+            version="1.0.0",
+            title="调整地点缓冲区分析半径",
+            description="按既有区域的 WGS84 中心和新的半径重新构造欧氏圆缓冲区；创建新区域记录，不改旧记录、不调用地理编码",
+            input_model=ResizeBufferRegionInput,
+            output_model=RegionSkillOutput,
+            handler=_resize_buffer_region,
+            preconditions=("application_supported",),
+            data_dependencies=("RegionService existing buffer region",),
+            timeout_seconds=10.0,
+            max_retries=0,
+            retry_policy="NONE",
+            effect="prepare",
+            risk_level="LOW",
+            permissions=("read:region_store", "write:region_store"),
         )
     )
     registry.register(
@@ -167,6 +196,7 @@ __all__ = [
     "ResolveAdministrativeInput",
     "ResolveAddressBufferInput",
     "UseCurrentDrawingInput",
+    "ResizeBufferRegionInput",
     "ResolveUserLocationInput",
     "build_default_skill_registry",
 ]

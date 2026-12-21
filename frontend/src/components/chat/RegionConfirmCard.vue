@@ -34,6 +34,22 @@ const centerSourceLabel = computed(() => {
   if (source === 'BROWSER_GPS') return '浏览器定位'
   return ''
 })
+const PARAM_LABELS: Record<string, string> = { newFacilityCount: '推荐新增', serviceThresholdMeters: '服务半径' }
+const paramRows = computed(() => {
+  const params = agent.draft?.parameters ?? {}
+  return Object.entries(params)
+    .filter(([, item]) => item && item.source !== 'APPLICATION_DEFAULT')
+    .map(([name, item]) => {
+      const value = item.validationStatus === 'VALID' ? item.effectiveValue : item.value
+      const suffix = name === 'newFacilityCount' ? ' 家' : name === 'serviceThresholdMeters' ? ' 米' : ''
+      return {
+        name,
+        label: PARAM_LABELS[name] ?? name,
+        text: value === null || value === undefined ? '待补充' : `${value}${suffix}`,
+        source: item.source ?? '',
+      }
+    })
+})
 const startedHere = computed(() => Boolean(agent.draft?.startedTaskId) && agent.draft?.startedTaskId === taskStore.taskId)
 const startDisabled = computed(() => !agent.canConfirm || agent.starting || taskStore.isActive || startedHere.value)
 const startTitle = computed(() => {
@@ -46,7 +62,16 @@ const startTitle = computed(() => {
 </script>
 
 <template>
-  <article v-if="region" class="region-confirm-card" aria-label="区域解析确认卡" data-testid="region-confirm-card">
+  <article
+    v-if="region"
+    class="region-confirm-card"
+    aria-label="区域解析确认卡"
+    data-testid="region-confirm-card"
+    :data-region-id="region.regionId"
+    :data-draft-version="agent.draftVersion"
+    :data-confirm-ready="String(agent.canConfirm)"
+    :data-token-present="String(Boolean(agent.confirmationToken))"
+  >
     <header class="rc-head">
       <div class="rc-title">
         <span class="rc-icon" aria-hidden="true">
@@ -84,6 +109,12 @@ const startTitle = computed(() => {
         <dd>{{ region.geometryType }} · 约 {{ formatAreaSquareMeters(region.areaSquareMeters) }} · {{ region.vertexCount }} 顶点</dd>
       </div>
     </dl>
+    <div class="rc-params" data-testid="confirm-params" :data-draft-version="agent.draftVersion">
+      <span v-for="row in paramRows" :key="row.name" class="rc-param" :data-testid="`confirm-param-${row.name}`">
+        {{ row.label }}：<strong>{{ row.text }}</strong>
+        <em v-if="row.source">{{ row.source === 'AUTO_ESTIMATED' ? '按区域面积自动评估' : row.source === 'USER_EXPLICIT' ? '用户明确' : '需求解析' }}</em>
+      </span>
+    </div>
     <p v-if="startedHere" class="rc-note ok">
       已提交分析任务 <span class="mono">{{ agent.draft?.startedTaskId }}</span>。如需调整，继续对话后再开始。
     </p>
@@ -99,6 +130,19 @@ const startTitle = computed(() => {
 </template>
 
 <style scoped>
+.rc-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: #334155;
+}
+.rc-params em {
+  font-style: normal;
+  color: #64748b;
+  margin-left: 2px;
+}
 .region-confirm-card {
   margin-left: 33px;
   border: 1px solid #bfdbfe;

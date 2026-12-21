@@ -15,7 +15,7 @@ def test_skill_registry_http_description_exposes_stage8_tools(client):
     data = resp.json()["data"]
     assert data["registryVersion"] == "1.0.0"
     by_name = {item["name"]: item for item in data["skills"]}
-    assert len(by_name) == 15 and "region.resolve_user_location" in by_name
+    assert len(by_name) == 16 and "region.resolve_user_location" in by_name and "region.resize_buffer" in by_name
     for name in (
         "map.locate_region",
         "data.fetch_pharmacy_poi",
