@@ -145,6 +145,10 @@ class AgentChatResponse(BaseModel):
     confirmationToken: str | None = Field(default=None, description="服务端签发的确认凭据；仅当 canConfirm=true 时下发，用户确认时回传")
     draft: dict[str, Any] | None = None
     uiEvents: list[AgentUiEvent] = Field(default_factory=list)
+    pendingInteraction: dict[str, Any] | None = Field(
+        default=None,
+        description="服务端会话绑定的待补充交互摘要（如 MAP_LOCATION_DISAMBIGUATION）；前端只展示，不作为可信状态回传",
+    )
     skillCalls: list[dict[str, Any]] = Field(default_factory=list)
     workflow: AgentChatWorkflowInfo = Field(default_factory=AgentChatWorkflowInfo)
     # 阶段 2：只有用户确认且 task.create_analysis Skill 成功后才出现

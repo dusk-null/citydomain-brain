@@ -18,6 +18,7 @@ class PlaceCandidate:
     district: str | None = None
     adcode: str | None = None
     place_id: str | None = None
+    province: str | None = None
 
 
 @dataclass(frozen=True)
@@ -28,4 +29,10 @@ class MapLocationIntentDecision:
     query: str = ""
 
 
-__all__ = ["MapLocationIntentDecision", "PlaceCandidate"]
+@dataclass(frozen=True)
+class MapLocationFollowupDecision:
+    relation: str
+    query: str = ""
+
+
+__all__ = ["MapLocationFollowupDecision", "MapLocationIntentDecision", "PlaceCandidate"]

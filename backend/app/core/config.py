@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     agent_max_clarification_rounds: int = 6
     # 服务端待确认草稿的有效期；过期必须重新提交需求生成新的确认卡/凭据
     agent_confirmation_ttl_seconds: float = 600.0
+    # 多轮地点消歧待处理交互的有效期与查询占位租约（复用 SQLite agent_sessions）
+    agent_map_pending_ttl_seconds: float = 600.0
+    agent_map_pending_claim_ttl_seconds: float = 30.0
     # 是否允许 Agent 使用 LLM 解析需求；无 Key 时自动使用确定性规则解析
     agent_llm_enabled: bool = True
     # 是否允许 LLM 对结构化证据做语言润色（结果中的数字与结论始终来自确定性计算）

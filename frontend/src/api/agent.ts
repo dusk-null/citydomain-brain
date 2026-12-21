@@ -157,6 +157,8 @@ export interface AgentChatResponse {
   confirmationToken?: string | null
   draft?: AgentDraftPayload | null
   uiEvents?: AgentUiEvent[]
+  /** 服务端会话绑定的待补充交互摘要；前端只展示/提示，不回传为可信状态 */
+  pendingInteraction?: Record<string, any> | null
   skillCalls?: AgentSkillCall[]
   workflow?: AgentChatWorkflow
   taskCreated?: AgentTaskCreated | null

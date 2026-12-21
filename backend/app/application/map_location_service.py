@@ -14,7 +14,8 @@ from app.application.ports import PlaceSearchPort, RegionStorePort
 from app.domain.map_location import PlaceCandidate
 from app.spatial.coordinate.gcj02 import gcj02_to_wgs84
 
-_POLITE = r"^\s*(?:(?:请|麻烦|帮我|给我|我想|我要|可以|能不能|能否|请帮我|麻烦你|帮忙)\s*)*"
+_POLITE_INLINE = r"(?:(?:请|麻烦|帮我|给我|我想|我要|可以|能不能|能否|请帮我|麻烦你|帮忙)\s*)*"
+_POLITE = r"^\s*" + _POLITE_INLINE
 _MAP_ACTIONS = (
     r"(?:定位到|定位|导航到|导航|跳转到|跳转|移动到|移动|显示到|显示|找到|找|查看|看看|看一下|前往|切到|调到|带到|移到|搜索|查找)"
 )
@@ -24,11 +25,11 @@ _LOCATION_ACTIONS = (
 _MAP_LOCATION_PATTERNS = (
     # 地图定位到某地点 / 地图上定位某地点 / 帮我在地图上找到某地点 / 地图显示某地点
     re.compile(
-        rf"{_POLITE}(?:在)?(?:地图中心|地图视图|地图画面|地图)(?:上)?\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
+        rf"{_POLITE}(?:在)?(?:地图中心|地图视图|地图画面|地图)(?:上)?[\s，,：:]*{_POLITE_INLINE}{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
     ),
     # 把地图移动到某地点 / 将地图中心移动到某地点
     re.compile(
-        rf"{_POLITE}(?:把|将)\s*(?:地图中心|地图视图|地图画面|地图)\s*{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
+        rf"{_POLITE}(?:把|将)\s*(?:地图中心|地图视图|地图画面|地图)[\s，,：:]*{_POLITE_INLINE}{_MAP_ACTIONS}\s*(?:到|至)?\s*(?P<query>.+?)\s*$"
     ),
     # 带我看看某地点的位置
     re.compile(rf"{_POLITE}带我(?:去)?\s*(?:看看|看一下|看|逛逛)\s*(?P<query>.+?)\s*$"),
@@ -113,6 +114,7 @@ class MapLocationCandidate:
     district: str | None = None
     place_id: str | None = None
     accuracy: float | None = None
+    province: str | None = None
 
     def ui_dump(self) -> dict:
         return {
@@ -128,6 +130,7 @@ class MapLocationCandidate:
             "district": self.district,
             "placeId": self.place_id,
             "accuracy": self.accuracy,
+            "province": self.province,
         }
 
 
@@ -266,6 +269,7 @@ class MapLocationService:
                     city=item.city,
                     district=item.district,
                     place_id=item.place_id,
+                    province=item.province,
                 )
             )
             if len(candidates) >= 5:

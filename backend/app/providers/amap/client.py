@@ -312,6 +312,7 @@ class AmapProvider:
                     district=district_name,
                     adcode=_clean_text(poi.get("adcode")) or None,
                     place_id=_clean_text(poi.get("id")) or None,
+                    province=_clean_text(poi.get("pname")) or None,
                 )
             )
             if len(candidates) >= size:

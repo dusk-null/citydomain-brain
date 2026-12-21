@@ -4,9 +4,23 @@ from __future__ import annotations
 
 import copy
 import time
+import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from app.application.pending_location import (
+    CANCELLED,
+    EXPIRED,
+    PENDING,
+    PENDING_MAP_LOCATION,
+    RESOLVED,
+    candidate_record,
+    clean_fragment,
+    make_pending_map_interaction,
+    pending_summary,
+    update_pending_map_with_results,
+)
 from app.application.ports import AgentSessionStorePort
 from app.domain.events import utc_now_iso
 
@@ -17,6 +31,14 @@ class ConfirmationConsumption:
     code: str | None = None
     message: str | None = None
     grant: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class PendingMapClaim:
+    ok: bool
+    code: str | None = None
+    message: str | None = None
+    pending: dict[str, Any] | None = None
 
 
 class AgentSessionService:
@@ -59,6 +81,9 @@ class AgentSessionService:
                     "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
                     # 服务端签发的待确认状态：LLM 工具/历史上下文不可见，也不能写入此字段
                     "pendingConfirmation": copy.deepcopy(pending_confirmation) if pending_confirmation else None,
+                    # 通用待用户补充的交互（目前为 MAP_LOCATION_DISAMBIGUATION）。
+                    # 只由服务端地图定位流程写入，LLM/前端候选不能成为可信状态。
+                    "pendingInteractions": copy.deepcopy(previous.get("pendingInteractions") or {}),
                 }
             )
 
@@ -179,6 +204,372 @@ class AgentSessionService:
 
         self.session_store.mutate_agent_session(session_id, mutate)
         return result
+
+    # ------------------------------------------------- pending interactions
+    @staticmethod
+    def _now(now: datetime | None = None) -> datetime:
+        return now or datetime.now(UTC)
+
+    @staticmethod
+    def _iso(now: datetime) -> str:
+        return now.isoformat().replace("+00:00", "Z")
+
+    @staticmethod
+    def _expire_stale_in_session(session: dict[str, Any], now: datetime) -> None:
+        interactions = session.get("pendingInteractions")
+        if not isinstance(interactions, dict):
+            return
+        changed = False
+        now_epoch = now.timestamp()
+        for rec in interactions.values():
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("status") == PENDING:
+                try:
+                    expires = float(rec.get("expiresAtEpoch") or 0.0)
+                except (TypeError, ValueError):
+                    expires = 0.0
+                if expires <= now_epoch:
+                    rec["status"] = EXPIRED
+                    rec["expiredAt"] = AgentSessionService._iso(now)
+                    rec["updatedAt"] = AgentSessionService._iso(now)
+                    rec["claimId"] = None
+                    rec["claimExpiresAtEpoch"] = None
+                    changed = True
+                    continue
+                try:
+                    claim_expires = rec.get("claimExpiresAtEpoch")
+                    if claim_expires is not None and float(claim_expires) <= now_epoch:
+                        rec["claimId"] = None
+                        rec["claimExpiresAtEpoch"] = None
+                        changed = True
+                except (TypeError, ValueError):
+                    rec["claimId"] = None
+                    rec["claimExpiresAtEpoch"] = None
+                    changed = True
+        if changed:
+            session["pendingInteractions"] = interactions
+
+    @staticmethod
+    def _prune_interactions(interactions: dict[str, Any]) -> dict[str, Any]:
+        # 保留最近 20 条已结束记录用于审计/幂等判断；活动记录不裁剪。
+        finished = sorted(
+            ((k, v) for k, v in interactions.items() if isinstance(v, dict) and v.get("status") != PENDING),
+            key=lambda pair: float(pair[1].get("updatedAtEpoch") or pair[1].get("createdAtEpoch") or 0.0),
+        )
+        for key, _ in finished[:-20]:
+            interactions.pop(key, None)
+        return interactions
+
+    def get_active_map_pending(
+        self,
+        session_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """读取会话当前 PENDING 地图消歧；过期在事务内标记 EXPIRED，不跨会话共享。"""
+        current = self.get_session(session_id)
+        interactions = current.get("pendingInteractions")
+        if not isinstance(interactions, dict) or not interactions:
+            return None
+        active: dict[str, Any] | None = None
+        current_now = self._now(now)
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal active
+            self._expire_stale_in_session(session, current_now)
+            values = [
+                rec for rec in (session.get("pendingInteractions") or {}).values()
+                if isinstance(rec, dict)
+                and rec.get("interactionType") == PENDING_MAP_LOCATION
+                and rec.get("sessionId") == session_id
+                and rec.get("status") == PENDING
+            ]
+            if values:
+                values.sort(key=lambda rec: float(rec.get("createdAtEpoch") or 0.0), reverse=True)
+                active = copy.deepcopy(values[0])
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return active
+
+    def get_latest_map_pending(self, session_id: str) -> dict[str, Any] | None:
+        current = self.get_session(session_id)
+        interactions = current.get("pendingInteractions")
+        if not isinstance(interactions, dict):
+            return None
+        values = [
+            rec for rec in interactions.values()
+            if isinstance(rec, dict) and rec.get("interactionType") == PENDING_MAP_LOCATION
+        ]
+        if not values:
+            return None
+        values.sort(key=lambda rec: float(rec.get("createdAtEpoch") or 0.0), reverse=True)
+        return copy.deepcopy(values[0])
+
+    def create_map_pending(
+        self,
+        session_id: str,
+        *,
+        original_query: str,
+        command_query: str,
+        candidates: list[Any],
+        ttl_seconds: float = 600.0,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        current_now = self._now(now)
+        created: dict[str, Any] = {}
+        interaction_id = f"pi_{uuid.uuid4().hex[:16]}"
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal created
+            self._expire_stale_in_session(session, current_now)
+            interactions = dict(session.get("pendingInteractions") or {})
+            for rec in interactions.values():
+                if (
+                    isinstance(rec, dict)
+                    and rec.get("interactionType") == PENDING_MAP_LOCATION
+                    and rec.get("status") == PENDING
+                ):
+                    rec["status"] = CANCELLED
+                    rec["cancelledReason"] = "SUPERSEDED_BY_NEW_MAP_LOCATION"
+                    rec["cancelledAt"] = self._iso(current_now)
+                    rec["updatedAt"] = self._iso(current_now)
+                    rec["updatedAtEpoch"] = current_now.timestamp()
+                    rec["claimId"] = None
+                    rec["claimExpiresAtEpoch"] = None
+            created = make_pending_map_interaction(
+                interaction_id=interaction_id,
+                session_id=session_id,
+                original_query=original_query,
+                command_query=command_query,
+                candidates=candidates,
+                now=current_now,
+                ttl_seconds=ttl_seconds,
+            )
+            interactions[interaction_id] = created
+            session["pendingInteractions"] = self._prune_interactions(interactions)
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return copy.deepcopy(created)
+
+    def claim_map_pending(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str,
+        claim_id: str | None = None,
+        claim_ttl_seconds: float = 30.0,
+        now: datetime | None = None,
+    ) -> PendingMapClaim:
+        """在会话存储锁/事务内原子 claim；同一 PENDING 最多一个活动查询者。"""
+        current_now = self._now(now)
+        claim = claim_id or f"claim_{uuid.uuid4().hex[:16]}"
+        result = PendingMapClaim(ok=False, code="PENDING_NOT_FOUND", message="没有待处理的地点消歧请求。")
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal result
+            self._expire_stale_in_session(session, current_now)
+            interactions = session.get("pendingInteractions") or {}
+            rec = interactions.get(interaction_id) if isinstance(interactions, dict) else None
+            if not isinstance(rec, dict):
+                result = PendingMapClaim(ok=False, code="PENDING_NOT_FOUND", message="待处理地点消歧不存在或已清理。")
+                return
+            if rec.get("sessionId") != session_id:
+                result = PendingMapClaim(ok=False, code="PENDING_SESSION_MISMATCH", message="待处理地点不属于当前会话。")
+                return
+            if rec.get("interactionType") != PENDING_MAP_LOCATION:
+                result = PendingMapClaim(ok=False, code="PENDING_TYPE_MISMATCH", message="待处理交互类型不匹配。")
+                return
+            if rec.get("status") == EXPIRED:
+                result = PendingMapClaim(ok=False, code="PENDING_EXPIRED", message="地点补充请求已过期，请重新发起定位。")
+                return
+            if rec.get("status") != PENDING:
+                result = PendingMapClaim(ok=False, code="PENDING_NOT_ACTIVE", message="待处理地点已结束，请发起新的定位请求。")
+                return
+            existing_claim = rec.get("claimId")
+            claim_expires = rec.get("claimExpiresAtEpoch")
+            if existing_claim and claim_expires is not None and float(claim_expires) > current_now.timestamp():
+                result = PendingMapClaim(ok=False, code="PENDING_BUSY", message="上一条地点补充正在处理中，请稍后重试。")
+                return
+            rec["claimId"] = claim
+            rec["claimExpiresAtEpoch"] = current_now.timestamp() + max(1.0, float(claim_ttl_seconds))
+            rec["updatedAt"] = self._iso(current_now)
+            rec["updatedAtEpoch"] = current_now.timestamp()
+            result = PendingMapClaim(ok=True, pending=copy.deepcopy(rec), code=None, message=None)
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        # caller needs the generated claim id even on success; expose via pending.claimId
+        return result if result.ok else PendingMapClaim(ok=False, code=result.code, message=result.message, pending=None)
+
+    def update_map_pending_from_search(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str,
+        claim_id: str,
+        fragment: str,
+        candidates: list[Any],
+        correction: bool,
+        correction_message: str | None = None,
+        command_query: str,
+        relation: str,
+        ttl_seconds: float = 600.0,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        current_now = self._now(now)
+        updated: dict[str, Any] | None = None
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal updated
+            self._expire_stale_in_session(session, current_now)
+            rec = (session.get("pendingInteractions") or {}).get(interaction_id)
+            if not isinstance(rec, dict) or rec.get("sessionId") != session_id or rec.get("status") != PENDING:
+                return
+            if rec.get("claimId") != claim_id:
+                return
+            new_record = update_pending_map_with_results(
+                rec,
+                fragment=fragment,
+                candidates=candidates,
+                correction=correction,
+                command_query=command_query,
+                now=current_now,
+                ttl_seconds=ttl_seconds,
+                relation=relation,
+                correction_message=correction_message,
+            )
+            new_record["updatedAtEpoch"] = current_now.timestamp()
+            session["pendingInteractions"][interaction_id] = new_record
+            updated = copy.deepcopy(new_record)
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return updated
+
+    def resolve_map_pending(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str,
+        claim_id: str,
+        selected_candidate: Any,
+        fragment: str | None = None,
+        relation: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        current_now = self._now(now)
+        resolved: dict[str, Any] | None = None
+        selected = candidate_record(selected_candidate)
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal resolved
+            self._expire_stale_in_session(session, current_now)
+            rec = (session.get("pendingInteractions") or {}).get(interaction_id)
+            if not isinstance(rec, dict) or rec.get("sessionId") != session_id:
+                return
+            if rec.get("status") != PENDING or rec.get("claimId") != claim_id:
+                return
+            rec["status"] = RESOLVED
+            rec["resolvedCandidate"] = selected
+            if clean_fragment(fragment):
+                supplements = list(rec.get("supplements") or [])
+                supplements.append(clean_fragment(fragment))
+                rec["supplements"] = supplements[-20:]
+            if relation:
+                rec["lastRelation"] = relation
+            rec["resolvedAt"] = self._iso(current_now)
+            rec["updatedAt"] = self._iso(current_now)
+            rec["updatedAtEpoch"] = current_now.timestamp()
+            rec["claimId"] = None
+            rec["claimExpiresAtEpoch"] = None
+            resolved = copy.deepcopy(rec)
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return resolved
+
+    def release_map_pending_claim(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str,
+        claim_id: str,
+        error: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        current_now = self._now(now)
+        released: dict[str, Any] | None = None
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal released
+            self._expire_stale_in_session(session, current_now)
+            rec = (session.get("pendingInteractions") or {}).get(interaction_id)
+            if not isinstance(rec, dict) or rec.get("sessionId") != session_id:
+                return
+            if rec.get("claimId") != claim_id:
+                return
+            rec["claimId"] = None
+            rec["claimExpiresAtEpoch"] = None
+            rec["lastError"] = error
+            rec["updatedAt"] = self._iso(current_now)
+            rec["updatedAtEpoch"] = current_now.timestamp()
+            released = copy.deepcopy(rec)
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return released
+
+    def cancel_map_pending(
+        self,
+        session_id: str,
+        *,
+        interaction_id: str | None = None,
+        reason: str = "USER_CANCELLED",
+        allow_claimed: bool = False,
+        now: datetime | None = None,
+    ) -> PendingMapClaim:
+        current_now = self._now(now)
+        result = PendingMapClaim(ok=False, code="PENDING_NOT_FOUND", message="没有待处理的地点消歧请求。")
+
+        def mutate(session: dict[str, Any]) -> None:
+            nonlocal result
+            self._expire_stale_in_session(session, current_now)
+            interactions = session.get("pendingInteractions") or {}
+            rec = interactions.get(interaction_id) if interaction_id and isinstance(interactions, dict) else None
+            if rec is None and isinstance(interactions, dict):
+                candidates = [
+                    value for value in interactions.values()
+                    if isinstance(value, dict)
+                    and value.get("interactionType") == PENDING_MAP_LOCATION
+                    and value.get("status") == PENDING
+                ]
+                candidates.sort(key=lambda value: float(value.get("createdAtEpoch") or 0.0), reverse=True)
+                rec = candidates[0] if candidates else None
+            if not isinstance(rec, dict):
+                return
+            if rec.get("sessionId") != session_id:
+                result = PendingMapClaim(ok=False, code="PENDING_SESSION_MISMATCH", message="待处理地点不属于当前会话。")
+                return
+            if rec.get("status") == EXPIRED:
+                result = PendingMapClaim(ok=False, code="PENDING_EXPIRED", message="地点补充请求已过期，请重新发起定位。")
+                return
+            if rec.get("status") != PENDING:
+                result = PendingMapClaim(ok=False, code="PENDING_NOT_ACTIVE", message="待处理地点已结束，无需取消。")
+                return
+            if rec.get("claimId") and not allow_claimed:
+                result = PendingMapClaim(ok=False, code="PENDING_BUSY", message="上一条地点补充正在处理中，请稍后重试。")
+                return
+            rec["status"] = CANCELLED
+            rec["cancelledReason"] = reason
+            rec["cancelledAt"] = self._iso(current_now)
+            rec["updatedAt"] = self._iso(current_now)
+            rec["updatedAtEpoch"] = current_now.timestamp()
+            rec["claimId"] = None
+            rec["claimExpiresAtEpoch"] = None
+            result = PendingMapClaim(ok=True, pending=copy.deepcopy(rec))
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+        return result
+
+    def get_pending_map_summary(self, pending: dict[str, Any] | None) -> dict[str, Any] | None:
+        return pending_summary(pending)
 
 
 __all__ = ["AgentSessionService", "ConfirmationConsumption"]
