@@ -85,12 +85,12 @@ def format_params_sentence(parameters: dict[str, dict[str, Any]]) -> str:
         if name == "serviceThresholdMeters":
             parts.append(f"服务半径 {fmt_value(item.get('effectiveValue'))} 米（{source_label}）")
         elif name == "newFacilityCount":
+            if source == "AUTO_ESTIMATED":
+                # Internal deterministic budget input for GIS/MCLP; not a user-facing
+                # recommendation and intentionally not shown in pre-analysis chat/card.
+                continue
             if int(item["effectiveValue"]) == 0:
                 parts.append(f"仅分析现状，不推荐新增药店（{source_label}）")
-            elif source in ("AUTO_ESTIMATED", "APPLICATION_DEFAULT"):
-                parts.append(
-                    f"初始优化预算 {int(item['effectiveValue'])} 家（{source_label}；仅作为 GIS/MCLP 的 k 输入，不是最终推荐）"
-                )
             else:
                 parts.append(f"优化预算上限 {int(item['effectiveValue'])} 家（{source_label}；最终以 GIS/MCLP 结果为准）")
         else:

@@ -44,7 +44,11 @@ const PARAM_LABELS: Record<string, string> = { newFacilityCount: '优化预算 k
 const paramRows = computed(() => {
   const params = agent.draft?.parameters ?? {}
   return Object.entries(params)
-    .filter(([, item]) => item && item.source !== 'APPLICATION_DEFAULT')
+    .filter(([name, item]) => item
+      && item.source !== 'APPLICATION_DEFAULT'
+      // AUTO_ESTIMATED count is an internal optimizer budget, not a recommendation.
+      // Do not show it in the pre-analysis UI; the final selected count comes from GIS/MCLP result.
+      && !(name === 'newFacilityCount' && item.source === 'AUTO_ESTIMATED'))
     .map(([name, item]) => {
       const value = item.validationStatus === 'VALID' ? item.effectiveValue : item.value
       const suffix = name === 'newFacilityCount' ? ' 家' : name === 'serviceThresholdMeters' ? ' 米' : ''
@@ -125,7 +129,7 @@ const startTitle = computed(() => {
         <dd>{{ region.geometryType }} · 约 {{ formatAreaSquareMeters(region.areaSquareMeters) }} · {{ region.vertexCount }} 顶点</dd>
       </div>
     </dl>
-    <div class="rc-params" data-testid="confirm-params" :data-draft-version="agent.draftVersion">
+    <div v-if="paramRows.length" class="rc-params" data-testid="confirm-params" :data-draft-version="agent.draftVersion">
       <span v-for="row in paramRows" :key="row.name" class="rc-param" :data-testid="`confirm-param-${row.name}`">
         {{ row.label }}：<strong>{{ row.text }}</strong>
         <em v-if="row.source">{{ row.source === 'AUTO_ESTIMATED' ? '面积配额自动估算，仅作算法输入，非最终推荐' : row.source === 'USER_EXPLICIT' ? '用户指定' : '需求解析' }}</em>

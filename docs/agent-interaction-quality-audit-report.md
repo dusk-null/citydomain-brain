@@ -363,12 +363,15 @@ suggestedFacilityCountSource = WALKING_NETWORK_MARGINAL_BENEFIT
 
 修复：
 
-- 确认前参数文案：`初始优化预算 k 1 家（自动评估·面积配额法；仅作为 GIS/MCLP 的 k 输入，不是最终推荐）`；
-- 确认卡标签：AUTO 时“初始优化预算 k”，说明“面积配额自动估算，仅作算法输入，非最终推荐”；
-- 用户/LLM 明示数量时改为“优化预算上限 N 家（最终以 GIS/MCLP 结果为准）”；
+- 用户进一步要求前端不要展示 AUTO 预算这句，最终实现为：**AUTO_ESTIMATED 的 newFacilityCount 及其面积配额依据完全不进入确认前回复和确认卡**；
+  API 仍保留该参数作为 GIS/MCLP 的 k 输入，任务结果接口仍按算法输出建议/实际选中数量；
+- 用户/LLM 明示数量时显示为“优化预算上限 N 家（最终以 GIS/MCLP 结果为准）”；
 - 任务结果区域保留“建议新增/实际选中”的算法后终值（`WALKING_NETWORK_MARGINAL_BENEFIT`）；
 - 澄清卡/澄清句把 newFacilityCount 描述为“优化预算/新增药店数量 k”，不再暗示预先推荐；
-- 更新前端 E2E 断言：确认卡必须显示“初始优化预算”和“非最终推荐”。
+- 更新前端 E2E 断言：首轮确认卡不显示“初始优化预算/推荐新增/AUTO/非最终推荐”，
+  也不渲染 confirm-param-newFacilityCount；用户显式改数量为2后才显示该行；
+- 真实后端复验：回复不含“自动评估依据/初始优化预算/推荐新增药店”，但 API parameters 中仍有
+  `newFacilityCount=1,AUTO_ESTIMATED`，确认后任务/算法选点照常工作。
 
 ---
 

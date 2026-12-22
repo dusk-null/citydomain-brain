@@ -292,8 +292,11 @@ class ConversationNodes:
             parts.append(params_sentence)
         auto_messages = [
             str(item.get("validationMessage")).strip()
-            for item in parameters.values()
-            if isinstance(item, dict) and item.get("source") == "AUTO_ESTIMATED" and item.get("validationMessage")
+            for name, item in parameters.items()
+            if name != "newFacilityCount"
+            and isinstance(item, dict)
+            and item.get("source") == "AUTO_ESTIMATED"
+            and item.get("validationMessage")
         ]
         if auto_messages:
             parts.append("自动评估依据：" + auto_messages[0].rstrip("。") + "。")
