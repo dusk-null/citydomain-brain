@@ -76,7 +76,7 @@ _USER_LOCATION_PHRASES = (
 )
 
 _USER_LOCATION_RADIUS_PATTERNS = (
-    re.compile(r"(?:当前位置|我的位置|我现在的位置|我当前的位置|我所在的位置|我所在位置|我现在所在的位置|我现在所在位置|我的真实位置|我真实的位置|真实当前位置|真实位置|我这里|当前定位|我的定位|我附近|离我最近)[^。；;，,的]{0,16}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
+    re.compile(r"(?:当前位置|我的位置|我现在的位置|我当前的位置|我所在的位置|我所在位置|我现在所在的位置|我现在所在位置|我的真实位置|我真实的位置|真实当前位置|真实位置|我这里|当前定位|我的定位|我附近|离我最近)[^。；;，,]{0,24}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
     re.compile(r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围内|范围|以内|内)?\s*(?:的)?\s*(?:当前位置|我的位置|我现在的位置|我所在的位置|我这里|当前定位|我的定位)"),
     re.compile(r"(?:离我|距我|距离我|离当前位置)[^。；;，,的]{0,12}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
     re.compile(r"(?:附近|周边|周围)\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
@@ -263,6 +263,9 @@ _ADDRESS_RANGE_SUFFIX_RE = re.compile(
     r"(?P<address>[\u4e00-\u9fa5A-Za-z0-9·\-]{2,40}?)\s*(\d+(?:\.\d+)?)\s*"
     r"(公里|千米|km|KM|Km|米|m|M)\s*(?:范围内|范围|以内|内)?\s*(?:的)?\s*(?:药店|药房|医院|诊所|学校|商超|超市|设施|选址|覆盖|分析)?"
 )
+_LOCATION_REFERENCE_WORDS_RE = re.compile(
+    r"当前(?:选定)?位置|选定位置|我的位置|真实位置|当前位置|这里|当前区域|这个区域|该区域"
+)
 
 _NEAR_RADIUS_PATTERNS = (
     re.compile(r"(?:附近|周边|周围|旁边|一带)[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)"),
@@ -411,6 +414,10 @@ def _extract_user_location_radius(text: str) -> float | None:
 
 def parse_user_location_intent(prompt: str) -> RegionIntent:
     radius = _extract_user_location_radius(prompt or "")
+    if radius is None:
+        # “当前位置的500米以内” has a possessive “的” between the location phrase
+        # and the range; the shared implicit-range extractor handles it.
+        radius = extract_implicit_location_range(prompt or "")
     return RegionIntent(type="USER_LOCATION", radiusMeters=radius, confidence=0.9 if radius is not None else 0.72)
 
 
@@ -498,6 +505,8 @@ def rule_parse_region(prompt: str) -> RegionIntent:
             address
             and not _looks_like_admin(address)
             and not any(word in address for word in ("半径", "阈值", "服务", "覆盖"))
+            and not _LOCATION_REFERENCE_WORDS_RE.search(address)
+            and not any(word in address for word in ("当前", "选定", "我的", "这里"))
             and radius_value > 0
         ):
             city: str | None = None

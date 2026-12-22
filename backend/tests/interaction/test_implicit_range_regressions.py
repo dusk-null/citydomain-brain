@@ -78,3 +78,48 @@ def test_implicit_range_and_explicit_service_threshold_can_coexist(client):
     assert response["parameters"]["serviceThresholdMeters"]["source"] == "LLM_PARSED"
     assert response["canConfirm"] is True and response["taskCreated"] is None
     assert len(s.tasks()) == 0
+
+
+@pytest.mark.parametrize(
+    "message,expected_radius",
+    [
+        ("分析当前位置的500米以内的药店分布", 500.0),
+        ("分析当前位置的500米内药店", 500.0),
+        ("分析当前位置的1km以内药店", 1000.0),
+        ("分析当前选定位置300米以内药店", 300.0),
+    ],
+)
+def test_selected_location_possessive_range_resolves_region_and_auto_count_without_clarification(
+    client, message, expected_radius
+):
+    """Real user report: “分析当前位置的500米以内的药店分布” must not ask for radius/count again."""
+    s = ConversationScenario(client=client, session_id=f"implicit_possessive_{abs(hash(message))}")
+    response = s.chat(message, locationContext=_context(name="花园锦绣公馆"))
+    assert response["parseSource"] == "RULE" and response["supported"] is True
+    assert response["canConfirm"] is True and response["needsClarification"] is False
+    assert response["regionError"] is None and response["clarifications"] == []
+    region = response["regionResolved"]
+    assert region["regionType"] == "ADDRESS_BUFFER"
+    assert region["radiusMeters"] == pytest.approx(expected_radius)
+    assert region["locationName"] == "花园锦绣公馆"
+    assert region["areaSquareMeters"] == pytest.approx(3.14159265 * expected_radius**2, rel=0.01)
+    assert f"花园锦绣公馆附近 {expected_radius:g} 米" in region["name"]
+    assert response["parameters"]["serviceThresholdMeters"]["effectiveValue"] == pytest.approx(800.0)
+    assert response["parameters"]["serviceThresholdMeters"]["source"] == "APPLICATION_DEFAULT"
+    # The resolved region makes AUTO count computable; no “还需要补充 newFacilityCount” card.
+    assert response["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
+    assert response["parameters"]["newFacilityCount"]["effectiveValue"] >= 1
+    assert "还需要补充" not in response["reply"]
+    assert "推荐新增药店" in response["reply"]
+    assert s.server_token() and len(s.tasks()) == 0
+
+
+def test_possessive_range_prompt_does_not_regress_to_asking_for_radius(client):
+    s = ConversationScenario(client=client, session_id="implicit_possessive_exact_user")
+    response = s.chat("分析当前位置的500米以内的药店分布", locationContext=_context(name="花园锦绣公馆"))
+    assert "已识别你的当前位置，还需要分析范围半径" not in response["reply"]
+    assert "还需要补充" not in response["reply"]
+    assert response["regionResolved"]["radiusMeters"] == 500.0
+    assert response["regionResolved"]["areaSquareMeters"] == pytest.approx(785_398.16, rel=0.01)
+    assert response["canConfirm"] is True
+    assert response["taskCreated"] is None and len(s.tasks()) == 0

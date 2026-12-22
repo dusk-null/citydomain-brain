@@ -296,6 +296,48 @@ region.formattedAddress = 河南省新乡市辉县市花园锦绣公馆东门南
 - 新增 `tests/interaction/test_address_range_display_regressions.py` 4 个测试：标题使用用户地址、
   高德地址独立保存、100米门址不改变数值半径、1km不被误写为服务阈值、显式“服务半径500米”仍保留。
 
+#### P0 — 真实用户复现：“分析当前位置的500米以内的药店分布”被要求重新补充半径和数量（已修复）
+
+用户日志（次日 08:43）：已选择 MAP_POI 花园锦绣公馆后发送：
+
+```text
+用户：分析当前位置的500米以内的药店分布
+修复前：区域解析未完成：已识别你的当前位置，还需要分析范围半径
+        + 还需要补充 newFacilityCount 澄清卡（区域未解析导致 AUTO 数量无法计算）
+```
+
+根因（两层）：
+
+1. `_USER_LOCATION_RADIUS_PATTERNS` 第一分支用 `[^。；;，,的]{0,16}?`，
+   **排除了“的”**，所以“当前位置**的**500米以内”提取不到500；
+2. `ConversationNodes.parse_intent` 虽通过 `extract_implicit_location_range` 修正了 radius=500，
+   但 `ConversationRegionResolver` 在 `is_user_location_prompt` 分支又无条件调用
+   `parse_user_location_intent(prompt)` 覆盖成 radius=None，丢失了已修正半径；
+   区域未解析使 AUTO_ESTIMATED 无法计算，于是同时出现缺失半径 + 缺失数量两张澄清。
+3. 新加的“地址+1km+的药店”地址语法还会把“当前选定位置300米”误当地址，需要排除位置指代词。
+
+修复：
+
+- `_USER_LOCATION_RADIUS_PATTERNS` 允许“当前位置的500米/附近300米/1km以内”的“的/附近”；
+- `parse_user_location_intent` 在主正则未取到半径时回退调用
+  `extract_implicit_location_range`；
+- region_stage 使用的 `parse_user_location_intent` 现在与 parse_intent 的隐式范围修正一致；
+- 地址+半径语法排除 `当前/选定/我的/这里/半径/阈值/服务/覆盖` 等位置指代或参数词；
+- 新增 5 个测试：完整用户句、带“的/内/1km/当前选定位置”变体，
+  断言 `radius=500m`、面积约0.785 km²、服务阈值默认800、AUTO数量=1、
+  `canConfirm=true`、`clarifications=[]`、回复不含“还需要补充/还需要分析范围半径”。
+- 真实后端验证修复后：
+
+```text
+用户：分析当前位置的500米以内的药店分布
+parseSource=LLM, canConfirm=true, needsClarification=false, taskCreated=null
+region.name=花园锦绣公馆附近 500 米
+region.radiusMeters=500.0, areaSquareMeters=785082.79
+parameters: serviceThresholdMeters=800(APPLICATION_DEFAULT),
+            newFacilityCount=1(AUTO_ESTIMATED)
+clarifications=[]；不再要求补充半径或数量
+```
+
 ---
 
 ## 二、新增的测试体系（可复用、多轮、真实生产链路）
@@ -311,6 +353,7 @@ backend/tests/interaction/
   test_implicit_range_regressions.py  # 7 用例：用户实测“1km以内/我说的不是1km吗”回归
   test_map_location_typo_fallback.py   # 5 用例：行政区前缀错字的安全 Provider 重试/显式选择
   test_address_range_display_regressions.py # 4 用例：“地址+1km的药店”半径/门址展示与服务阈值分离
+  test_implicit_range_regressions.py 增量 5 用例：当前位置的/附近半径变体与AUTO数量免重复澄清
   intent_corpus.py                    # 75 条带上下文语义语料 + 生产确定性分支预测器
   test_intent_matrix.py               # 意图准确率/高风险混淆/矩阵门禁
 frontend/e2e/interaction-quality.mjs  # 32 checks 真实 UI+Pinia+后端全链路/并发/澄清卡/刷新
@@ -432,8 +475,8 @@ docs/agent-interaction-intent-matrix.json
 
 ```text
 后端原有完整套件基线：537 passed, 1 skipped
-本轮新增 interaction：44 tests（17 + 9 + 2 + 7 + 5 + 4）
-最终完整：581 passed, 1 skipped
+本轮新增 interaction：49 tests（17 + 9 + 2 + 12 + 5 + 4）
+最终完整：586 passed, 1 skipped
 
 前端 Node 单元：原有29 + 新增2 = 31 passed
 前端 E2E：
@@ -507,8 +550,8 @@ CI 不提供任何真实 DeepSeek/AMap Key，不执行在线 provider 测试；�
 
 ```text
 后端 Ruff (app/tests): All checks passed!
-后端 Pytest (完整): 581 passed, 1 skipped（包含 44 个 interaction tests）
-（修复前完整套件基线：537 passed, 1 skipped；新增 44 interaction tests）
+后端 Pytest (完整): 586 passed, 1 skipped（包含 49 个 interaction tests）
+（修复前完整套件基线：537 passed, 1 skipped；新增 49 interaction tests）
 
 前端 TypeScript: vue-tsc --noEmit -p tsconfig.app.json 通过
 前端 ESLint: eslint src --max-warnings=0 通过
@@ -525,7 +568,7 @@ Playwright：
   ─────────────────────────────────────────────────────────────
   合计 150/150 checks 通过
 
-> 用户“分析1km以内…”/地图错字 fallback/地址门址展示修复后的最终复跑：后端 581 passed, 1 skipped；
+> 用户“分析1km以内…”/地图错字 fallback/地址门址展示/“当前位置的500米”修复后的最终复跑：后端 586 passed, 1 skipped；
 > interaction E2E 32/32 再次通过，geo/focus/location/pending 均通过。
 > 真实上游 `test:e2e` acceptance 本次复跑时后端任务因 AMap 账号日配额
 > `USER_ABROAD_DAILY_QUERY_OVER_LIMIT (infocode=10045)` 在 DATA_PROVIDER_ERROR 失败，
@@ -587,4 +630,4 @@ Playwright：
 - 澄清卡必须回后端验证并拿新 Token，不能本地假装可确认；
 - 过期 pending 地图交互不能劫持新分析草稿；慢 Provider 的自身成功结果不能被自己过期 claim 清掉；
 - 业务建议、请求预算、候选池、MCLP 选中数和报告/前端文案必须同一套计数语义；
-- 无真实外部 API 的 44 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
+- 无真实外部 API 的 49 个后端 interaction 测试、31 个前端单元、32 checks 的全链路 E2E 和 75 条意图语料共同组成可重复门禁，并接入唯一新增 CI workflow。
