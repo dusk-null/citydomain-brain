@@ -87,8 +87,12 @@ def format_params_sentence(parameters: dict[str, dict[str, Any]]) -> str:
         elif name == "newFacilityCount":
             if int(item["effectiveValue"]) == 0:
                 parts.append(f"仅分析现状，不推荐新增药店（{source_label}）")
+            elif source in ("AUTO_ESTIMATED", "APPLICATION_DEFAULT"):
+                parts.append(
+                    f"初始优化预算 {int(item['effectiveValue'])} 家（{source_label}；仅作为 GIS/MCLP 的 k 输入，不是最终推荐）"
+                )
             else:
-                parts.append(f"推荐新增药店 {int(item['effectiveValue'])} 家（{source_label}）")
+                parts.append(f"优化预算上限 {int(item['effectiveValue'])} 家（{source_label}；最终以 GIS/MCLP 结果为准）")
         else:
             parts.append(f"{name} = {fmt_value(item.get('effectiveValue'))}（{source_label}）")
     return "参数：" + "；".join(parts) + "。" if parts else ""
@@ -99,7 +103,7 @@ def format_clarification_sentence(clarifications: list[dict[str, Any]]) -> str:
     for field in clarifications:
         name = field.get("parameterName")
         if name == "newFacilityCount":
-            asks.append("请补充推荐新增的药店数量（0–12 家；0 表示只分析现状、不推荐新增），可直接回复“只分析现状”或“推荐 2 家”")
+            asks.append("请补充优化预算（新增药店数量 k，0–12 家；0 表示只分析现状、不推荐新增），可直接回复“只分析现状”或“推荐 2 家”")
         elif name == "serviceThresholdMeters":
             unit = field.get("unit") or "米"
             asks.append(

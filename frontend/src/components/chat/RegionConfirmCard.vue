@@ -40,7 +40,7 @@ const centerSourceLabel = computed(() => {
   if (source === 'BROWSER_GPS') return '浏览器定位'
   return ''
 })
-const PARAM_LABELS: Record<string, string> = { newFacilityCount: '推荐新增', serviceThresholdMeters: '服务半径' }
+const PARAM_LABELS: Record<string, string> = { newFacilityCount: '优化预算 k', serviceThresholdMeters: '服务半径' }
 const paramRows = computed(() => {
   const params = agent.draft?.parameters ?? {}
   return Object.entries(params)
@@ -50,7 +50,9 @@ const paramRows = computed(() => {
       const suffix = name === 'newFacilityCount' ? ' 家' : name === 'serviceThresholdMeters' ? ' 米' : ''
       return {
         name,
-        label: PARAM_LABELS[name] ?? name,
+        label: name === 'newFacilityCount'
+          ? (item.source === 'AUTO_ESTIMATED' ? '初始优化预算 k' : '优化预算 k')
+          : (PARAM_LABELS[name] ?? name),
         text: value === null || value === undefined ? '待补充' : `${value}${suffix}`,
         source: item.source ?? '',
       }
@@ -126,7 +128,7 @@ const startTitle = computed(() => {
     <div class="rc-params" data-testid="confirm-params" :data-draft-version="agent.draftVersion">
       <span v-for="row in paramRows" :key="row.name" class="rc-param" :data-testid="`confirm-param-${row.name}`">
         {{ row.label }}：<strong>{{ row.text }}</strong>
-        <em v-if="row.source">{{ row.source === 'AUTO_ESTIMATED' ? '按区域面积自动评估' : row.source === 'USER_EXPLICIT' ? '用户明确' : '需求解析' }}</em>
+        <em v-if="row.source">{{ row.source === 'AUTO_ESTIMATED' ? '面积配额自动估算，仅作算法输入，非最终推荐' : row.source === 'USER_EXPLICIT' ? '用户指定' : '需求解析' }}</em>
       </span>
     </div>
     <p v-if="startedHere" class="rc-note ok">

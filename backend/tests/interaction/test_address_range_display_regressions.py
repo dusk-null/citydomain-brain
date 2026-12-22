@@ -55,7 +55,8 @@ def test_address_range_title_uses_user_address_not_provider_door_distance(client
     # The bare "1km" belongs to the analysis buffer; pharmacy service threshold stays default.
     assert response["parameters"]["serviceThresholdMeters"]["effectiveValue"] == pytest.approx(800.0)
     assert response["parameters"]["serviceThresholdMeters"]["source"] == "APPLICATION_DEFAULT"
-    assert "推荐新增药店 1 家" in response["reply"]
+    assert "初始优化预算 1 家" in response["reply"]
+    assert "不是最终推荐" in response["reply"]
 
 
 def test_provider_address_with_100m_door_distance_does_not_change_numeric_radius(client):

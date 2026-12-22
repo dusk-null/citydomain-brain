@@ -219,10 +219,15 @@ def resolve_parameters(
 
         if source is None:
             if spec.required:
+                missing_question = (
+                    f"请提供 {spec.name}（优化预算/建议新增数量，最终推荐由 GIS/MCLP 计算）：{spec.description}"
+                    if spec.name == "newFacilityCount"
+                    else f"请提供 {spec.name}：{spec.description}"
+                )
                 result.clarifications.append(
                     ClarificationField(
                         parameterName=spec.name,
-                        question=f"请提供 {spec.name}：{spec.description}",
+                        question=missing_question,
                         reason="缺少必填参数且没有安全默认值",
                         suggestedValue=spec.default,
                         minimum=spec.minimum,

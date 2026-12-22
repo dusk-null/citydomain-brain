@@ -55,7 +55,7 @@ function memoryUserId(): string {
   }
 }
 const PARAM_LABELS: Record<string, string> = {
-  newFacilityCount: '推荐新增药店数量',
+  newFacilityCount: '优化预算（新增药店数量）',
   serviceThresholdMeters: '药店服务半径',
 }
 const STREAM_NODE_LABELS: Record<string, string> = {

@@ -23,7 +23,7 @@ function specFor(name: string): AgentParameterCatalogItem | undefined {
 }
 
 function labelFor(name: string): string {
-  if (name === 'newFacilityCount') return '推荐新增药店数量'
+  if (name === 'newFacilityCount') return '优化预算：新增药店数量（k）'
   if (name === 'serviceThresholdMeters') return '药店服务半径（米）'
   return name
 }

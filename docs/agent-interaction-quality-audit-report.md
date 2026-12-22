@@ -338,6 +338,38 @@ parameters: serviceThresholdMeters=800(APPLICATION_DEFAULT),
 clarifications=[]；不再要求补充半径或数量
 ```
 
+#### P1 — 真实用户误读：“推荐新增 1 家（面积自动评估）”不是算法结论（已修复文案并核对实际任务）
+
+用户看到确认卡“推荐新增：1 家，按区域面积自动评估”并质疑“不是根据算法推荐的吗”。
+
+真实任务 `task_3e0a544afb7b4d2a` 查询结果：
+
+```text
+status = COMPLETED
+输入预算：newFacilityCount=1 (AUTO_ESTIMATED)，来源：AREA_QUOTA_V1
+实际算法：ROAD_MULTI_OBJECTIVE_CP_SAT / LEXICOGRAPHIC_MCLP_PMEDIAN_PCENTER_DISPERSION
+analysisMode = WALKING_NETWORK
+optimization.status = OPTIMAL, hasSolution = true
+候选池 = 20 个，k = 1，实际选中 1 个：cand_014
+selectedFacilityCount = 1, suggestedFacilityCount = 1
+suggestedFacilityCountSource = WALKING_NETWORK_MARGINAL_BENEFIT
+平均路网出行距离改善 61.45 m，最差改善 28.079 m
+需求/面积覆盖率原本已 100%，objectiveValue=0，收益来自后续出行距离目标
+```
+
+根因：`AUTO_ESTIMATED` 只是确定性面积配额产生的**优化预算 k（输入）**：
+`0.785 km² × 45% ÷ π×0.8² ≈ 0.18 → 向上取整为 1 家`，并不是 GIS/CP-SAT 的最终推荐。
+旧文案把它叫“推荐新增”，与任务完成后的算法结果混淆。
+
+修复：
+
+- 确认前参数文案：`初始优化预算 k 1 家（自动评估·面积配额法；仅作为 GIS/MCLP 的 k 输入，不是最终推荐）`；
+- 确认卡标签：AUTO 时“初始优化预算 k”，说明“面积配额自动估算，仅作算法输入，非最终推荐”；
+- 用户/LLM 明示数量时改为“优化预算上限 N 家（最终以 GIS/MCLP 结果为准）”；
+- 任务结果区域保留“建议新增/实际选中”的算法后终值（`WALKING_NETWORK_MARGINAL_BENEFIT`）；
+- 澄清卡/澄清句把 newFacilityCount 描述为“优化预算/新增药店数量 k”，不再暗示预先推荐；
+- 更新前端 E2E 断言：确认卡必须显示“初始优化预算”和“非最终推荐”。
+
 ---
 
 ## 二、新增的测试体系（可复用、多轮、真实生产链路）

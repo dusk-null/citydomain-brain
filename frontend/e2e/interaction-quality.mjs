@@ -169,7 +169,7 @@ const firstDraft = snap.agent.draft
 ok('draft created from selected MAP_POI context (2km buffer, real polygon)', first.parseSource === 'RULE' && first.canConfirm === true && snap.agent.canConfirm && firstDraft.regionResolved.radiusMeters === 2000 && firstDraft.regionResolved.locationSource === 'MAP_POI' && snap.region.id === firstDraft.regionId && snap.region.vertexCount > 16 && snap.region.areaSquareMeters > 12_000_000)
 const token0 = snap.agent.token
 ok('server token and displayed draft exist; no task created by parsing', Boolean(token0) && first.taskCreated == null && snap.task.taskId == null && snap.agent.canConfirm)
-ok('card shows live auto-estimated parameter', (await main.page.locator('[data-testid="region-confirm-card"]').innerText()).includes('推荐新增'))
+ok('card labels auto-estimated count as initial optimization budget, not final recommendation', (await main.page.locator('[data-testid="region-confirm-card"]').innerText()).includes('初始优化预算') && (await main.page.locator('[data-testid="region-confirm-card"]').innerText()).includes('非最终推荐'))
 const firstGeometry = JSON.stringify(snap.region.geometry)
 const firstArea = snap.region.areaSquareMeters
 const firstFit = snap.map.fitRequest

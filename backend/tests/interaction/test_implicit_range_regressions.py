@@ -110,7 +110,8 @@ def test_selected_location_possessive_range_resolves_region_and_auto_count_witho
     assert response["parameters"]["newFacilityCount"]["source"] == "AUTO_ESTIMATED"
     assert response["parameters"]["newFacilityCount"]["effectiveValue"] >= 1
     assert "还需要补充" not in response["reply"]
-    assert "推荐新增药店" in response["reply"]
+    assert "初始优化预算" in response["reply"]
+    assert "不是最终推荐" in response["reply"]
     assert s.server_token() and len(s.tasks()) == 0
 
 
