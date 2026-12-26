@@ -28,15 +28,49 @@ def run_standalone_walking_solvers(
     time_limit_seconds: float,
     eligible_candidates: Sequence[bool] | None = None,
 ) -> dict[str, Any]:
-    """Independent p-Median / p-Center disclosures on the same road distance matrix."""
+    """Independent p-Median / p-Center disclosures on the same road distance matrix.
+
+    Candidate universe size comes from the declared ``candidateCount`` (or the eligible
+    mask length) rather than only from matrix row width: a region with zero demand
+    anchors has ``candidateDistancesMeters == []`` while candidates still exist, and
+    must not be mistaken for a dimension mismatch. Inconsistent shapes skip this
+    disclosure-only section instead of failing the whole optimization stage.
+    """
     weights = [float(v) for v in (matrix.get("weights") or [])]
     baseline = matrix.get("baselineDistancesMeters") or []
     candidate_distances = matrix.get("candidateDistancesMeters") or []
-    candidate_count = max((len(row) for row in candidate_distances), default=0)
+    row_width = max((len(row) for row in candidate_distances), default=0)
+    declared_raw = matrix.get("candidateCount")
+    declared = (
+        int(declared_raw)
+        if isinstance(declared_raw, (int, float)) and not isinstance(declared_raw, bool) and int(declared_raw) >= 0
+        else None
+    )
+    eligible_list: list[bool] | None = None
     if eligible_candidates is not None:
-        if len(eligible_candidates) != candidate_count:
-            raise ValueError("eligible_candidates length does not match road distance matrix")
-        active = [idx for idx, allowed in enumerate(eligible_candidates) if allowed]
+        eligible_list = [bool(item) for item in eligible_candidates]
+    if declared is not None:
+        candidate_count = declared
+    elif row_width:
+        candidate_count = row_width
+    else:
+        candidate_count = len(eligible_list or [])
+    mismatch: str | None = None
+    if eligible_list is not None and len(eligible_list) != candidate_count:
+        mismatch = f"eligible_candidates（{len(eligible_list)}）与候选池（{candidate_count}）长度不一致"
+    elif row_width and row_width != candidate_count:
+        mismatch = f"路网距离矩阵列数（{row_width}）与候选池（{candidate_count}）不一致"
+    if mismatch:
+        logger.warning("独立 p-Median/p-Center 对照模型跳过：%s", mismatch)
+        return {
+            "note": "同一路网阻抗距离矩阵上的独立标准模型；本次输入维度不一致，已跳过对照求解并披露原因，不影响主模型。",
+            "timeLimitSeconds": float(time_limit_seconds),
+            "skippedReason": mismatch,
+            "pMedian": {"status": "SKIPPED", "reason": mismatch, "algorithmName": P_MEDIAN_ALGORITHM_NAME},
+            "pCenter": {"status": "SKIPPED", "reason": mismatch, "algorithmName": P_CENTER_ALGORITHM_NAME},
+        }
+    if eligible_list is not None:
+        active = [idx for idx, allowed in enumerate(eligible_list) if allowed]
         if len(active) != candidate_count:
             candidate_distances = [
                 [(row[idx] if idx < len(row) else None) for idx in active] for row in candidate_distances
@@ -69,8 +103,9 @@ def run_standalone_walking_solvers(
                     active[idx] for idx in original_indices if isinstance(idx, int) and 0 <= idx < len(active)
                 ]
                 summary["selectedCount"] = len(summary["selectedIndices"])
-                summary["candidateCount"] = candidate_count
-                summary["eligibleCandidateCount"] = len(active)
+            # 零需求区域矩阵无行，求解器只能看到 0 列；候选池规模与可用掩码以调用方为准披露。
+            summary["candidateCount"] = candidate_count
+            summary["eligibleCandidateCount"] = len(active)
             summary["algorithmName"] = algorithm
             section[key] = summary
         except Exception as exc:  # noqa: BLE001 - 对照模型失败不阻断主流程，显式披露

@@ -185,3 +185,36 @@ def test_standalone_solver_section_returns_metrics_and_distinct_selections():
     assert section["pCenter"]["selectedIndices"] == [1]
     assert section["pCenter"]["objectiveValue"] == pytest.approx(40.0, abs=0.01)
     assert "不替代主推荐" in section["note"]
+
+
+def test_standalone_solver_section_handles_region_with_zero_demand_points():
+    """小绘制区域可能没有任何需求锚点：矩阵行数为 0 但候选池非空，不得抛异常打断优化阶段。"""
+    from app.agent.graph.optimization_selection import run_standalone_walking_solvers
+
+    matrix = {
+        "weights": [],
+        "baselineDistancesMeters": [],
+        "candidateDistancesMeters": [],
+        "candidateCount": 4,
+        "eligibleCandidates": [True, True, True, False],
+    }
+    section = run_standalone_walking_solvers(matrix, 2, 1.0, eligible_candidates=matrix["eligibleCandidates"])
+    assert section["pMedian"]["status"] == "NO_DEMAND"
+    assert section["pCenter"]["status"] == "NO_DEMAND"
+    assert section["pMedian"]["candidateCount"] == 4
+    assert section["pMedian"]["eligibleCandidateCount"] == 3
+    assert section["pCenter"]["selectedIndices"] == []
+
+
+def test_standalone_solver_section_skips_inconsistent_mask_instead_of_raising():
+    from app.agent.graph.optimization_selection import run_standalone_walking_solvers
+
+    matrix = {
+        "weights": _WEIGHTS,
+        "baselineDistancesMeters": _BASELINE,
+        "candidateDistancesMeters": _CANDIDATE_DISTANCES,
+        "candidateCount": len(_CANDIDATE_DISTANCES[0]),
+    }
+    section = run_standalone_walking_solvers(matrix, 1, 1.0, eligible_candidates=[True])
+    assert section["pMedian"]["status"] == "SKIPPED" and section["pCenter"]["status"] == "SKIPPED"
+    assert section["skippedReason"]
