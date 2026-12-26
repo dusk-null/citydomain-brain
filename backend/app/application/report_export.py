@@ -65,27 +65,10 @@ def _number(value: Any, digits: int = 2) -> str:
         return "未提供"
 
 
-def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any] | None = None) -> str:
-    """把任务与结果渲染为完整 Markdown 报告（Markdown / Word / PDF 共用）。
-
-    报告正文使用后端确定性 report_builder 产出的完整章节；导出器再补充关键指标、
-    参数明细与全量候选点附录，避免旧版只导出摘要和欧氏指标。
-    """
+def _render_overview(task: Any, result: dict[str, Any], *, region_name: str, effective_mode: str, status_text: str) -> list[str]:
     task_id = str(getattr(task, "taskId", None) or result.get("taskId") or "")
-    metrics = result.get("metrics") or {}
-    coverage = metrics.get("coverage") or {}
-    demand = metrics.get("demandProxy") or {}
-    walking = metrics.get("walkingAccessibility") or {}
-    walking_selected = walking.get("selectedEvaluation") or {}
-    optimization = result.get("optimization") or metrics.get("optimization") or {}
     region = result.get("region") or {}
-    effective_mode = _effective_mode(result)
-    region_name = region.get("name") or region.get("formattedAddress") or getattr(task, "regionId", "")
-    status = getattr(task, "status", None)
-    status_text = getattr(status, "value", status) or ""
-    requested_count = result.get("parameters", {}).get("newFacilityCount", {}) or {}
-    baseline_travel = walking.get("baselineTravel") or {}
-    lines = [
+    return [
         "# 城域智脑分析报告",
         "",
         f"- 任务 ID：{task_id}",
@@ -99,6 +82,19 @@ def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any
         "## 摘要",
         str(result.get("summary") or ""),
         "",
+    ]
+
+
+def _render_key_metrics(result: dict[str, Any]) -> list[str]:
+    metrics = result.get("metrics") or {}
+    coverage = metrics.get("coverage") or {}
+    demand = metrics.get("demandProxy") or {}
+    walking = metrics.get("walkingAccessibility") or {}
+    walking_selected = walking.get("selectedEvaluation") or {}
+    optimization = result.get("optimization") or metrics.get("optimization") or {}
+    requested_count = result.get("parameters", {}).get("newFacilityCount", {}) or {}
+    baseline_travel = walking.get("baselineTravel") or {}
+    lines = [
         "## 关键指标",
         (
             f"- 面积覆盖率（欧氏缓冲）：{_pct(coverage.get('areaCoverageRatio'))}；"
@@ -142,9 +138,12 @@ def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any
         f"- 业务建议新增数量：{result.get('suggestedFacilityCount', 0)} 家（来源 {result.get('suggestedFacilityCountSource') or '未提供'}）。",
         f"- 候选点：候选池 {result.get('candidateCount', 0)} 个；实际选中 {result.get('selectedFacilityCount', 0)} 个；实际选中 ID：{', '.join(result.get('selectedCandidateIds') or []) or '无'}。",
         f"- 业务建议说明：{result.get('suggestedFacilityCountRationale') or '未提供'}",
-        "",
-        "## 参数明细",
     ]
+    return lines
+
+
+def _render_parameter_details(result: dict[str, Any]) -> list[str]:
+    lines = ["", "## 参数明细"]
     parameter_catalog = {
         str(item.get("name")): item
         for item in (result.get("parameterCatalog") or [])
@@ -168,6 +167,12 @@ def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any
             f"来源：{source_note}；校验：{item.get('validationStatus', '')}"
             + (f"；说明：{explanation}" if explanation else "")
         )
+    return lines
+
+
+def _render_report_sections(result: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    optimization = result.get("optimization") or (result.get("metrics") or {}).get("optimization") or {}
     report = result.get("report") if isinstance(result.get("report"), dict) else {}
     sections = report.get("sections") if isinstance(report.get("sections"), list) else []
     if sections:
@@ -180,11 +185,18 @@ def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any
     else:
         lines += ["", "## 其他指标"]
         lines.append(f"- 欧氏/组合优化：状态 {optimization.get('status')}，目标值 {optimization.get('objectiveValue')}。")
+    return lines
 
+
+def _render_limitations(result: dict[str, Any]) -> list[str]:
     limitations = result.get("limitations") or []
     if limitations:
-        lines += ["", "## 限制与披露"] + [f"- {item}" for item in limitations]
+        return ["", "## 限制与披露"] + [f"- {item}" for item in limitations]
+    return []
 
+
+def _render_candidate_appendix(candidates: dict[str, Any] | None) -> list[str]:
+    lines: list[str] = []
     candidate_items = (candidates or {}).get("items") if isinstance(candidates, dict) else None
     if isinstance(candidate_items, list) and candidate_items:
         lines += ["", "## 附录：候选点全量清单（WGS84）"]
@@ -212,6 +224,31 @@ def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any
         lines.append("- 候选点是待实地核查的潜在空间位置，不是可建设用地；不得把候选清单直接当作推荐方案。")
     else:
         lines += ["", "## 附录：候选点全量清单", "- 本任务没有候选点明细（可能是仅分析现状、候选未生成或结果未就绪）。"]
+    return lines
+
+
+def render_markdown(task: Any, result: dict[str, Any], candidates: dict[str, Any] | None = None) -> str:
+    """把任务与结果渲染为完整 Markdown 报告（Markdown / Word / PDF 共用）。
+
+    报告正文使用后端确定性 report_builder 产出的完整章节；导出器按关键指标、
+    参数明细、报告章节、限制与候选点附录分块渲染。
+    """
+    region = result.get("region") or {}
+    region_name = region.get("name") or region.get("formattedAddress") or getattr(task, "regionId", "")
+    status = getattr(task, "status", None)
+    status_text = getattr(status, "value", status) or ""
+    lines = _render_overview(
+        task,
+        result,
+        region_name=region_name,
+        effective_mode=_effective_mode(result),
+        status_text=status_text,
+    )
+    lines += _render_key_metrics(result)
+    lines += _render_parameter_details(result)
+    lines += _render_report_sections(result)
+    lines += _render_limitations(result)
+    lines += _render_candidate_appendix(candidates)
     return "\n".join(lines) + "\n"
 
 

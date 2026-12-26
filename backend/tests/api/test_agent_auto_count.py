@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from app.agent.facility_count_planner import AUTO_FACILITY_RULE, estimate_new_facility_count
-from app.domain.facility_count import reconcile_suggested_facility_count
+from app.domain.facility_count import (
+    full_coverage_walking_rationale,
+    reconcile_suggested_facility_count,
+    suppress_auto_facility_for_full_coverage,
+)
 from tests.api.test_agent_chat import _fake_district, _fake_geocode
 from tests.conftest import wait_task
 
@@ -65,6 +69,17 @@ def test_full_coverage_suppresses_auto_suggestion_but_not_explicit_request():
         requested_count=3, count_source="LLM_PARSED", area_coverage_ratio=1.0, demand_coverage_ratio=1.0
     )
     assert explicit_suggested == 3 and explicit_basis == "LLM_PARSED"
+
+
+def test_full_coverage_walking_policy_is_domain_owned_and_requires_all_three_coverage_gaps_closed():
+    kwargs = {"count_source": "AUTO_ESTIMATED", "area_coverage_ratio": 1.0, "demand_coverage_ratio": 1.0}
+    assert suppress_auto_facility_for_full_coverage(**kwargs, walking_coverage_ratio=1.0) is True
+    # If real walking coverage still has an unmet gap, walking optimization remains allowed.
+    assert suppress_auto_facility_for_full_coverage(**kwargs, walking_coverage_ratio=0.8) is False
+    assert suppress_auto_facility_for_full_coverage(
+        count_source="USER_EXPLICIT", area_coverage_ratio=1.0, demand_coverage_ratio=1.0, walking_coverage_ratio=1.0
+    ) is False
+    assert "出行距离" in full_coverage_walking_rationale()
 
 
 def test_missing_count_is_auto_estimated_and_analysis_starts_automatically(client):

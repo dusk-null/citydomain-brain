@@ -9,6 +9,43 @@ AUTO_FACILITY_RULE_VERSION = "1.0.0"
 AUTO_FACILITY_TARGET_RATIO = 0.45
 AUTO_FACILITY_MIN = 1
 AUTO_FACILITY_MAX = 12
+FULL_COVERAGE_MIN_RATIO = 0.999999
+SUPPRESSED_FULL_COVERAGE_BASIS = "AUTO_ESTIMATED_SUPPRESSED_FULL_COVERAGE"
+
+
+def is_full_coverage(ratio: float | None) -> bool:
+    try:
+        return float(ratio or 0.0) >= FULL_COVERAGE_MIN_RATIO
+    except (TypeError, ValueError):
+        return False
+
+
+def suppress_auto_facility_for_full_coverage(
+    *,
+    count_source: str,
+    area_coverage_ratio: float | None,
+    demand_coverage_ratio: float | None,
+    walking_coverage_ratio: float | None = None,
+) -> bool:
+    """AUTO budget + full coverage is not a new-coverage need.
+
+    Walking distance micro-improvement is accepted only when coverage is not already
+    complete; explicit/user-requested budgets are never suppressed by this rule.
+    """
+    if count_source != "AUTO_ESTIMATED":
+        return False
+    ratios = (area_coverage_ratio, demand_coverage_ratio)
+    if walking_coverage_ratio is not None:
+        ratios = (*ratios, walking_coverage_ratio)
+    return all(is_full_coverage(ratio) for ratio in ratios)
+
+
+def full_coverage_walking_rationale() -> str:
+    return (
+        "现状面积覆盖率、需求代理覆盖率与真实步行路网基线覆盖率均已达到 100%；"
+        "没有新增覆盖的代理需求。自动评估预算不将出行距离的小幅改善作为推荐新增的理由，"
+        "业务建议新增数量调整为 0 家，不推荐候选点。"
+    )
 
 
 def estimate_new_facility_count(area_square_meters: float, threshold_meters: float) -> tuple[int, str]:
@@ -42,14 +79,14 @@ def reconcile_suggested_facility_count(
     的新增数量不被自动改写，只作为请求预算交给 MCLP。
     """
     requested = max(0, int(requested_count or 0))
-    if (
-        count_source == "AUTO_ESTIMATED"
-        and float(area_coverage_ratio or 0.0) >= 0.999999
-        and float(demand_coverage_ratio or 0.0) >= 0.999999
+    if suppress_auto_facility_for_full_coverage(
+        count_source=count_source,
+        area_coverage_ratio=area_coverage_ratio,
+        demand_coverage_ratio=demand_coverage_ratio,
     ):
         return (
             0,
-            "AUTO_ESTIMATED_SUPPRESSED_FULL_COVERAGE",
+            SUPPRESSED_FULL_COVERAGE_BASIS,
             "现状面积覆盖率与需求代理覆盖率均已达到100%，没有新增覆盖的代理需求；"
             "停止沿用面积配额自动建议，建议新增数量调整为0（不是用户请求的覆盖-only分析）。",
         )
@@ -70,6 +107,11 @@ __all__ = [
     "AUTO_FACILITY_RULE",
     "AUTO_FACILITY_RULE_VERSION",
     "AUTO_FACILITY_TARGET_RATIO",
+    "FULL_COVERAGE_MIN_RATIO",
+    "SUPPRESSED_FULL_COVERAGE_BASIS",
     "estimate_new_facility_count",
+    "full_coverage_walking_rationale",
+    "is_full_coverage",
     "reconcile_suggested_facility_count",
+    "suppress_auto_facility_for_full_coverage",
 ]
