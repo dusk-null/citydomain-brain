@@ -144,6 +144,9 @@ CASES: list[tuple[str, str, dict[str, Any]]] = [
     ("分析1km以内的药店分布", ANALYSIS, DRAFT_CONTEXT),
     # DRAFT_UPDATE
     ("1km吧", DRAFT_UPDATE, DRAFT_CONTEXT),
+    ("分析1公里吧", DRAFT_UPDATE, DRAFT_CONTEXT),
+    ("分析一下3km吧", DRAFT_UPDATE, DRAFT_CONTEXT),
+    ("帮我分析500米", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("500米", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("3000米", DRAFT_UPDATE, DRAFT_CONTEXT),
     ("那3000米吧", DRAFT_UPDATE, DRAFT_CONTEXT),

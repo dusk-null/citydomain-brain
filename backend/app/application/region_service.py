@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
@@ -191,7 +192,7 @@ class RegionService:
         """Create a NEW immutable region by re-buffering the same stored WGS84 center.
 
         The old RegionRecord is never mutated (confirmation tokens bind its regionId).
-        No geocoder/Provider call is made; centroid/name/source metadata are inherited.
+        No geocoder/Provider call is made; centroid/source metadata are inherited.
         """
         old = self.get_region(region_id)
         try:
@@ -220,6 +221,15 @@ class RegionService:
             display_name = old.locationName or old.name or "选定地点"
             data["name"] = f"{display_name}附近 {radius_label}"
             data["formattedAddress"] = f"{display_name}附近 {radius_label}"
+        elif old.regionType == RegionType.ADDRESS_BUFFER:
+            # 地址缓冲名称形如“深圳大学附近 3000 米”；改范围半径后必须同步替换标题里的
+            # 半径后缀，否则确认卡/回执会出现“名称 3000 米、分析范围半径 1000 米”的自相矛盾。
+            old_name = (old.name or "").strip()
+            base = re.sub(r"附近\s*\d+(?:\.\d+)?\s*(?:米|m|M|公里|千米|km|KM|Km)\s*$", "", old_name).strip()
+            if base and base != old_name:
+                data["name"] = f"{base}附近 {radius_label}"
+            elif old_name:
+                data["name"] = f"{old_name.rstrip('）)').rstrip('（(')}（{radius_label}）"
         data.update(
             {
                 "regionId": f"region_{uuid.uuid4().hex[:12]}",

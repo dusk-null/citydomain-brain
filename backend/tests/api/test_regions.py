@@ -142,6 +142,38 @@ def test_geocode_and_address_buffer_with_fake_provider(client):
     assert 0.017 < max(xs) - min(xs) < 0.02
 
 
+def test_resize_address_buffer_refreshes_radius_in_region_name(client):
+    """改分析范围半径后区域标题必须同步（不能出现“3000 米”标题 + 1000 米半径）。"""
+    container = client.app.state.container
+
+    def fake_geocode(address, city=None):
+        return GeocodeResult(
+            longitude=113.930478,
+            latitude=22.533191,
+            coordinateSystem="GCJ02",
+            formattedAddress="广东省深圳市南山区深圳大学",
+            provider="AMAP",
+            adcode="440305",
+            city="深圳市",
+            district="南山区",
+            level="兴趣点",
+        )
+
+    container.amap.geocode = fake_geocode
+    service = container.region_service
+    old = service.create_address_buffer("深圳大学", "深圳市", 3000)
+    assert old.name == "深圳大学附近 3000 米"
+    resized = service.resize_buffer_region(old.regionId, 1000)
+    assert resized.regionId != old.regionId
+    assert resized.radiusMeters == 1000.0
+    assert resized.name == "深圳大学附近 1000 米"
+    assert resized.formattedAddress == old.formattedAddress
+    assert resized.areaSquareMeters == pytest.approx(math.pi * 1000**2, rel=0.01)
+    # 原区域保持不可变（旧确认凭据仍绑定它）
+    assert service.get_region(old.regionId).name == "深圳大学附近 3000 米"
+    assert service.get_region(old.regionId).radiusMeters == 3000.0
+
+
 def test_administrative_boundary_with_fake_provider(client):
     container = client.app.state.container
 

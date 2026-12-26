@@ -35,7 +35,7 @@
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现；旧 `network_coverage` 能力仍 disabled，步行口径由 `walkingNetworkOptimizationEnabled=true` 承担 |
 
 **验证结果（2026-12-26 本机复跑）**：
-- 后端 `719 passed, 1 skipped`（约 44s），Ruff `All checks passed!`，`pip check` 无冲突；1 skipped 为默认不跑的实时 Overpass 集成测试（`RUN_OSM_INTEGRATION=1` 时执行）
+- 后端 `722 passed, 1 skipped`（约 44s），Ruff `All checks passed!`，`pip check` 无冲突；1 skipped 为默认不跑的实时 Overpass 集成测试（`RUN_OSM_INTEGRATION=1` 时执行）
 - 前端 `typecheck` / `ESLint --max-warnings=0` / `npm test` **68 passed**（31 Node 单测 + 37 Vitest Store/组件测试）/ `npm run build` 全部通过（已按路由/地图/图表/vendor 分包，ECharts 仅在结果图表出现时异步加载）；交互 E2E **59/59**（`pageErrors=[]`）
 - 浏览器 E2E：`test:e2e:interaction` **59/59** 于 2026-12-26 前端地图架构治理后复跑通过（`pageErrors=[]`）；其余离线确定性 E2E（`test:e2e` 33/33、`test:e2e:geo` 22/22、`test:e2e:focus` 27/27、`test:e2e:location` 24/24、`test:e2e:pending` 12/12，2026-12-22 记录）合计 **150/150 checks**（均为无真实外部 Key 的离线确定性测试；`test:e2e` 连接真实上游的分支曾遇到高德日配额 `USER_ABROAD_DAILY_QUERY_OVER_LIMIT`，不属交互回归）
 - 真实任务实测（详见各阶段报告）：REAL 高德 + Overpass + DeepSeek 任务多次 COMPLETED/OPTIMAL；**2026-12-26 真实五源全链路验证**（DeepSeek 解析/解释/任务内编排 + 高德 POI/地理编码/实时路况 + OSM Overpass + Open-Meteo DEM 同一任务参与，`task_59e9e0a606a342bf` COMPLETED/OPTIMAL，导出 md/docx/pdf/json 通过）见 `docs/real-live-chain-verification-2026-12-26.md`；步行路网升级后的真实 2 km / 1 km 对比实验见 `docs/road-walking-multiobjective-upgrade.md` §5; 在线解析评估（2026-12-17，55 条）46/55 三字段精确一致，LLM 工具循环金标集 11/11 PASS（`backend/eval/agent_loop_eval_report.json`）
@@ -135,7 +135,7 @@ cd backend
 |---|---|
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` / `DEEPSEEK_FALLBACK_MODEL` | 服务端 DeepSeek 密钥、模型与可选同 provider fallback 模型；未配置或调用失败自动回退确定性规则解析 |
 | `AGENT_LLM_ENABLED` / `AGENT_EXPLANATION_ENABLED` / `AGENT_LOOP_ENABLED` | 分别控制 LLM 解析 / 解释润色 / 自主工具循环 |
-| `AGENT_TURN_TIMEOUT_SECONDS` / `AGENT_MAX_TOKENS_PER_TURN` / `AGENT_MAX_TOOL_CALLS` / `AGENT_LOOP_MAX_STEPS` / `AGENT_MAX_CLARIFICATION_ROUNDS` | 对话回合预算（默认 60s / 20000 / 6 / 8 / 6） |
+| `AGENT_TURN_TIMEOUT_SECONDS` / `AGENT_MAX_TOKENS_PER_TURN` / `AGENT_MAX_TOOL_CALLS` / `AGENT_LOOP_MAX_STEPS` / `AGENT_MAX_CLARIFICATION_ROUNDS` | 对话回合预算（默认 60s / 60000 / 6 / 8 / 6） |
 | `AGENT_LOOP_EXPLICIT_PLANNING` / `AGENT_LOOP_MAX_REPLANS` | L4 规划：工具循环前显式生成 1–6 步执行计划（失败自动回退 ReAct）；工具失败/ok=false 后允许的重规划次数（默认 2；重复失败调用直接阻断） |
 | `AGENT_TOOL_PLUGINS_DIR` | 工具插件目录（留空=`backend/app/agent/tools/plugins`，`none/off/-` 关闭插件加载）；插件写/危险工具可通过 `gate_action` 走用户原始消息授权门 |
 | `AGENT_TASK_DYNAMIC_ORCHESTRATION` / `AGENT_TASK_ORCHESTRATION_MAX_RETRIES` | 任务内节点级 LLM 自主编排开关与每节点失败重试上限（默认 1）；无 LLM/非法输出时确定性回退 |
@@ -352,7 +352,7 @@ node scripts/e2e-real-chat.mjs
 node scripts/e2e-real-view.mjs
 ```
 
-- 后端基线：**719 passed, 1 skipped**（约 44 s；1 skipped 为需要 `RUN_OSM_INTEGRATION=1` 的实时 Overpass 集成测试）。测试分布在 `tests/{spatial,domain,providers,api,agent,application,architecture,core,interaction}`，覆盖区域/坐标/覆盖/候选/多目标优化/步行可达性/数据模式/Agent 图与工具循环/工具注册表与代码沙箱/任务内节点级 LLM 编排（重排/数据源偏好/失败重试）/可行动失败提示/半径语义/会话历史恢复/报告导出（md/docx/pdf/json）/通用行业策略框架/持久化与并发/响应压缩/缓存 TTL/长期记忆跨实例持久化/SQLite 维护脚本/安全与指标/契约同步等。
+- 后端基线：**722 passed, 1 skipped**（约 44 s；1 skipped 为需要 `RUN_OSM_INTEGRATION=1` 的实时 Overpass 集成测试）。测试分布在 `tests/{spatial,domain,providers,api,agent,application,architecture,core,interaction}`，覆盖区域/坐标/覆盖/候选/多目标优化/步行可达性/数据模式/Agent 图与工具循环/工具注册表与代码沙箱/任务内节点级 LLM 编排（重排/数据源偏好/失败重试）/可行动失败提示/半径语义/会话历史恢复/报告导出（md/docx/pdf/json）/通用行业策略框架/持久化与并发/响应压缩/缓存 TTL/长期记忆跨实例持久化/SQLite 维护脚本/安全与指标/契约同步等。
 - 前端基线：`typecheck`、`ESLint --max-warnings=0`、`npm test` **68 passed**（31 项 Node 单测：SSE 解析、GCJ/WGS 转换、交互、定位、地图聚焦、任务流等 + 37 项 Vitest：task/agent store、MetricSummary、AgentLoopPlanCard、TaskPlanCard（含编排决策展示）、sessionRestore、exportDownload、地图生命周期与工具等）、生产构建通过（分包后 ECharts 异步加载）；交互 E2E 59/59。
 - 浏览器 E2E（2026-12-22 审计报告，离线确定性）：acceptance 33/33、geolocation 22/22、map-focus 27/27、selected-location 24/24、pending-location 12/12、interaction-quality 32/32，共 **150/150 checks**，`pageErrors=[]`。`npm run test:e2e` 在配置真实 Key 时会走真实 LLM/高德分支，可能受外部配额影响，不属离线门禁。
 - 真实数据/评测快照：[docs/samples/real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[docs/samples/agent-live-eval.json](docs/samples/agent-live-eval.json)（2026-12-17，55 条：类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55）、[backend/eval/agent_loop_eval_report.json](backend/eval/agent_loop_eval_report.json)（LLM 工具循环金标 11/11 PASS）。

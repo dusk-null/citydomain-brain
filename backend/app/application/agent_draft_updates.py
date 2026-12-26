@@ -193,11 +193,14 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
             else:
                 invalid_region_buffer = True
             continue
-        # Bare distance only (e.g. “1km吧”, “500米”, “改成3000米”) — in an existing draft
-        # this is a draft edit, not a stateless initial request. Context decides whether
-        # it resizes the buffer region or the service threshold parameter.
+        # Bare distance only (e.g. “1km吧”, “500米”, “改成3000米”, “分析1公里吧”) — in an
+        # existing draft this is a draft edit, not a stateless initial request. Context
+        # decides whether it resizes the buffer region or the service threshold parameter.
+        # The optional leading verb covers “分析1公里吧/看看2km/帮我分析500米” yet never
+        # swallows a full prompt like “分析1km以内的药店分布” (the trailing text fails the end anchor).
         bare_distance = re.fullmatch(
-            r"\s*(?:那|那就|就|附近|周边|周围|改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为|取)?\s*"
+            r"\s*(?:(?:那|那就|就|帮我|请|附近|周边|周围|按|分析|分析一下|分析下|看看|看一下|"
+            r"改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为|取)\s*)*"
             r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围)?(?:以内|内)?\s*(?:吧|啊|呀|了)?\s*[。.!！?？]*",
             clean,
         )

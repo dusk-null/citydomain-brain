@@ -24,7 +24,7 @@ def _radius_draft(scenario: ConversationScenario, radius: float = 2000.0):
 
 @pytest.mark.parametrize(
     "message,expected_radius",
-    [("1km吧", 1000.0), ("500米", 500.0), ("3000米", 3000.0), ("把分析范围改成1500米", 1500.0)],
+    [("1km吧", 1000.0), ("分析1公里吧", 1000.0), ("分析一下3km吧", 3000.0), ("500米", 500.0), ("3000米", 3000.0), ("把分析范围改成1500米", 1500.0)],
 )
 def test_bare_or_explicit_analysis_range_edit_rebuffers_region_and_rotates_token(client, message, expected_radius):
     s = _scenario(client, f"scenario_d_radius_{abs(hash(message))}")

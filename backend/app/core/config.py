@@ -40,9 +40,10 @@ class Settings(BaseSettings):
     deepseek_parse_max_attempts: int = 2
     # 对话回合预算/循环上限（阶段 6）：超限显式失败（error_card/agent_error），不伪装成功
     agent_turn_timeout_seconds: float = 60.0
-    # ToolLoop 一轮可能同时包含工具选择模型 + analysis_run_workflow 内的解析模型；
-    # 预算按“本轮实际累计 token”统一计量，默认值需容纳这两次真实模型调用（旧值 8000 会被正常请求耗尽）。
-    agent_max_tokens_per_turn: int = 20000
+    # ToolLoop 一轮可能包含规划/工具选择模型（最多 AGENT_LOOP_MAX_STEPS 步）+ 验证器 +
+    # analysis_run_workflow 内的解析模型；预算按“本轮实际累计 token”统一计量。多步真实回合
+    # 实测累计约 10k–21k（步骤越多越大），旧默认 20000 会让正常的 5+ 步回合随机超限。
+    agent_max_tokens_per_turn: int = 60000
     agent_max_tool_calls: int = 6
     # 阶段 21：LLM 自主多工具循环（function calling）；测试默认关闭，仅走确定性兼容路径
     agent_loop_enabled: bool = True
