@@ -111,7 +111,7 @@ citydomain-brain/
 
 ### 4.1 环境要求
 
-- Windows 11 x64、Python 3.14.x（本机 3.14.10）、Node.js 24.x（本机 24.15.0）、npm 11.x、Google Chrome（E2E/截图可选）。
+- Windows 11 x64、Python 3.12+（CI 使用 3.12，本机 3.14.10）、Node.js 24.x（本机 24.15.0）、npm 11.x、Google Chrome（E2E/截图可选）。
 - 仓库工作区已含 `backend/.venv`；**不再需要本地 OSM PBF**，道路/水系/桥隧从 Overpass 实时拉取（默认 `https://overpass.openstreetmap.fr/api/interpreter`）。
 
 ### 4.2 后端

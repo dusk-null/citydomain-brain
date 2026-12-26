@@ -608,7 +608,7 @@ class AmapProvider:
             )
             try:
                 total_count = int(payload.get("count") or 0)
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 total_count = 0
             pois = payload.get("pois") or []
             if not pois:

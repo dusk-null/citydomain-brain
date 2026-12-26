@@ -100,7 +100,7 @@ class SpatialNormalizer:
                 continue
             try:
                 lng, lat = float(coords[0]), float(coords[1])
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 invalid += 1
                 continue
             if not (math.isfinite(lng) and math.isfinite(lat)) or not (-180.0 <= lng <= 180.0 and -90.0 <= lat <= 90.0):
