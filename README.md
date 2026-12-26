@@ -36,7 +36,7 @@
 
 **验证结果（2026-12-26 本机复跑）**：
 - 后端 `724 passed, 1 skipped`（约 44s），Ruff `All checks passed!`，`pip check` 无冲突；1 skipped 为默认不跑的实时 Overpass 集成测试（`RUN_OSM_INTEGRATION=1` 时执行）
-- 前端 `typecheck` / `ESLint --max-warnings=0` / `npm test` **68 passed**（31 Node 单测 + 37 Vitest Store/组件测试）/ `npm run build` 全部通过（已按路由/地图/图表/vendor 分包，ECharts 仅在结果图表出现时异步加载）；交互 E2E **59/59**（`pageErrors=[]`）
+- 前端 `typecheck` / `ESLint --max-warnings=0` / `npm test` **71 passed**（31 Node 单测 + 40 Vitest Store/组件测试）/ `npm run build` 全部通过（已按路由/地图/图表/vendor 分包，ECharts 仅在结果图表出现时异步加载）；交互 E2E **59/59**（`pageErrors=[]`）
 - 浏览器 E2E：`test:e2e:interaction` **59/59** 于 2026-12-26 前端地图架构治理后复跑通过（`pageErrors=[]`）；其余离线确定性 E2E（`test:e2e` 33/33、`test:e2e:geo` 22/22、`test:e2e:focus` 27/27、`test:e2e:location` 24/24、`test:e2e:pending` 12/12，2026-12-22 记录）合计 **150/150 checks**（均为无真实外部 Key 的离线确定性测试；`test:e2e` 连接真实上游的分支曾遇到高德日配额 `USER_ABROAD_DAILY_QUERY_OVER_LIMIT`，不属交互回归）
 - 真实任务实测（详见各阶段报告）：REAL 高德 + Overpass + DeepSeek 任务多次 COMPLETED/OPTIMAL；**2026-12-26 真实五源全链路验证**（DeepSeek 解析/解释/任务内编排 + 高德 POI/地理编码/实时路况 + OSM Overpass + Open-Meteo DEM 同一任务参与，`task_59e9e0a606a342bf` COMPLETED/OPTIMAL，导出 md/docx/pdf/json 通过）见 `docs/real-live-chain-verification-2026-12-26.md`；步行路网升级后的真实 2 km / 1 km 对比实验见 `docs/road-walking-multiobjective-upgrade.md` §5; 在线解析评估（2026-12-17，55 条）46/55 三字段精确一致，LLM 工具循环金标集 11/11 PASS（`backend/eval/agent_loop_eval_report.json`）
 
@@ -99,7 +99,7 @@ citydomain-brain/
 │  └─ requirements.txt / requirements-lock.txt / pyproject.toml / .env.example
 └─ frontend/
    ├─ src/{api,assets,stores,utils,composables,components/{chat,map,analysis},views,router}
-   ├─ tests/                         # 7 个 Node *.test.mjs（31 项）+ unit/（Vitest Store/组件测试 20 项）
+   ├─ tests/                         # 7 个 Node *.test.mjs（31 项）+ unit/（Vitest Store/组件测试 40 项）
    ├─ e2e/                           # acceptance / geolocation / map-focus / selected-location /
    │                                 #   pending-location / interaction-quality（Playwright）
    ├─ scripts/                       # 旧版独立 E2E 脚本（e2e-mock / e2e-chat-regions / e2e-hello /
@@ -353,7 +353,7 @@ node scripts/e2e-real-view.mjs
 ```
 
 - 后端基线：**724 passed, 1 skipped**（约 44 s；1 skipped 为需要 `RUN_OSM_INTEGRATION=1` 的实时 Overpass 集成测试）。测试分布在 `tests/{spatial,domain,providers,api,agent,application,architecture,core,interaction}`，覆盖区域/坐标/覆盖/候选/多目标优化/步行可达性/数据模式/Agent 图与工具循环/工具注册表与代码沙箱/任务内节点级 LLM 编排（重排/数据源偏好/失败重试）/可行动失败提示/半径语义/会话历史恢复/报告导出（md/docx/pdf/json）/通用行业策略框架/持久化与并发/响应压缩/缓存 TTL/长期记忆跨实例持久化/SQLite 维护脚本/安全与指标/契约同步等。
-- 前端基线：`typecheck`、`ESLint --max-warnings=0`、`npm test` **68 passed**（31 项 Node 单测：SSE 解析、GCJ/WGS 转换、交互、定位、地图聚焦、任务流等 + 37 项 Vitest：task/agent store、MetricSummary、AgentLoopPlanCard、TaskPlanCard（含编排决策展示）、sessionRestore、exportDownload、地图生命周期与工具等）、生产构建通过（分包后 ECharts 异步加载）；交互 E2E 59/59。
+- 前端基线：`typecheck`、`ESLint --max-warnings=0`、`npm test` **71 passed**（31 项 Node 单测：SSE 解析、GCJ/WGS 转换、交互、定位、地图聚焦、任务流等 + 40 项 Vitest：task/agent store、MetricSummary、AgentLoopPlanCard、TaskPlanCard（含编排决策展示）、sessionRestore、exportDownload、historyViewingRegion（历史回看不触发确认卡）、地图生命周期与工具等）、生产构建通过（分包后 ECharts 异步加载）；交互 E2E 59/59。
 - 浏览器 E2E（2026-12-22 审计报告，离线确定性）：acceptance 33/33、geolocation 22/22、map-focus 27/27、selected-location 24/24、pending-location 12/12、interaction-quality 32/32，共 **150/150 checks**，`pageErrors=[]`。`npm run test:e2e` 在配置真实 Key 时会走真实 LLM/高德分支，可能受外部配额影响，不属离线门禁。
 - 真实数据/评测快照：[docs/samples/real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[docs/samples/agent-live-eval.json](docs/samples/agent-live-eval.json)（2026-12-17，55 条：类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55）、[backend/eval/agent_loop_eval_report.json](backend/eval/agent_loop_eval_report.json)（LLM 工具循环金标 11/11 PASS）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)；V3.1 专题见 §8。

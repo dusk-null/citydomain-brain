@@ -103,6 +103,8 @@ watch(
 watch(
   () => regionStore.current?.regionId,
   (id, oldId) => {
+    // 历史回看只恢复区域显示，不把“查看归档结果”当成“选择了新区域”去清空当前任务。
+    if (regionStore.isViewingRestore(id)) return
     if (id && oldId && id !== oldId && taskStore.result && !taskStore.isActive) {
       if (taskStore.result.region?.regionId && taskStore.result.region.regionId !== id) {
         taskStore.resetAll()
@@ -122,6 +124,8 @@ watch(
     if (!id || !region) return
     // 新的分析区域优先于旧地图焦点；区域 fit 后该焦点不得继续占用地图。
     mapStore.clearFocusLocation()
+    // 历史回看（setCurrentForViewing）只让地图/标题对齐归档任务，不生成待确认绘图或区域确认卡。
+    if (regionStore.isViewingRestore(id)) return
     if (agentStore.draft?.regionId === region.regionId) return
     if (region.regionType === 'USER_DRAWING') {
       agentStore.setPendingDrawingRegion(region)

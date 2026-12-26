@@ -65,13 +65,14 @@ async function openItem(item: TaskHistoryItem): Promise<void> {
   error.value = null
   try {
     // Restore the saved analysis boundary so the map/label match the chosen history item.
+    // View-only: must not trigger agent draft sync / pending-drawing confirmation cards
+    // (first click used to show "请确认区域" instead of the archived result).
     try {
       const region = await getRegion(item.regionId || '')
-      if (region?.regionId) regionStore.setCurrent(region)
+      if (region?.regionId) regionStore.setCurrentForViewing(region)
     } catch {
       /* Region may not exist for an old record; the task result layers can still be opened. */
     }
-    agent.clearRegionSelection()
     const same = router.currentRoute.value.name === 'task' && router.currentRoute.value.params.taskId === item.taskId
     if (same) await taskStore.attach(item.taskId)
     else await router.push({ name: 'task', params: { taskId: item.taskId } })

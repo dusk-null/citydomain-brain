@@ -53,6 +53,13 @@ export const useRegionStore = defineStore('region', () => {
   const current = ref<RegionRecord | null>(readStoredRegion())
   const loading = ref(false)
   const error = ref<string | null>(null)
+  /**
+   * 仅用于“历史回看”：记录通过 setCurrentForViewing 恢复的 regionId。
+   * WorkspaceView 的区域联动 watcher 见到该标记时只刷新地图/标题，不把区域同步进对话草稿、
+   * 不生成“待确认绘图/区域确认卡”，也不触发“切换到新区域退出旧任务”的清理。
+   * 任何常规区域变更（run / setCurrent / clear）都会清除该标记，避免残留误吞后续联动。
+   */
+  const viewingRestoreId = ref<string | null>(null)
   const chat = useChatStore()
 
   const hasRegion = computed(() => current.value !== null)
@@ -63,6 +70,7 @@ export const useRegionStore = defineStore('region', () => {
     try {
       const region = await action()
       // 成功消息由 agentStore / /agent/parse 统一回执并带出区域确认卡；这里只写入区域权威结果
+      viewingRestoreId.value = null
       current.value = region
       writeStoredRegion(region)
       return region
@@ -80,16 +88,33 @@ export const useRegionStore = defineStore('region', () => {
   }
 
   function setCurrent(region: RegionRecord): void {
+    viewingRestoreId.value = null
     current.value = region
     error.value = null
     writeStoredRegion(region)
   }
 
+  /**
+   * 历史回看专用：恢复地图/标题显示的区域，但标记为“只读回看”，
+   * 不触发“当前区域变化 → 同步对话草稿 / 待确认绘图 / 重新解析”的联动。
+   */
+  function setCurrentForViewing(region: RegionRecord): void {
+    viewingRestoreId.value = region.regionId
+    current.value = region
+    error.value = null
+    writeStoredRegion(region)
+  }
+
+  function isViewingRestore(regionId?: string | null): boolean {
+    return Boolean(regionId) && viewingRestoreId.value === regionId
+  }
+
   function clear(): void {
+    viewingRestoreId.value = null
     current.value = null
     error.value = null
     writeStoredRegion(null)
   }
 
-  return { current, loading, error, hasRegion, resolveDrawing, setCurrent, clear }
+  return { current, loading, error, hasRegion, resolveDrawing, setCurrent, setCurrentForViewing, isViewingRestore, clear }
 })
