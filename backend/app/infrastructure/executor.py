@@ -182,7 +182,7 @@ class TaskExecutor:
             self.workspaces.remove(task_id)
 
     def _resume_from_checkpoint(self, task_id: str, checkpoint: dict[str, Any]) -> dict[str, Any] | None:
-        """阶段 27：从最近 checkpoint 恢复——载入 workspace/state，只执行剩余线性节点。"""
+        """阶段 27：从最近 checkpoint 恢复——载入 workspace/state，按节点级编排中枢续跑剩余节点。"""
         node = str(checkpoint.get("node") or "")
         if node not in self.node_names:
             logger.warning("unknown checkpoint node task=%s node=%s; fallback to full rerun", task_id, node)
@@ -195,23 +195,46 @@ class TaskExecutor:
         except Exception:  # noqa: BLE001
             logger.warning("checkpoint restore failed task=%s node=%s; fallback to full rerun", task_id, node, exc_info=True)
             return None
-        start_index = self.node_names.index(node) + 1
         if node == "persist_result":
             # requeue 清理了旧 results/layers，最后一步需要重新持久化
-            start_index = self.node_names.index("persist_result")
+            start_node = "persist_result"
+        else:
+            advance_update = self._advance(node, state)
+            if advance_update is None:
+                return state
+            state.update(advance_update)
+            start_node = advance_update.get("orchestration_next")
         try:
-            self.store.append_audit(task_id, {"stage": "resume", "kind": "task_resume", "fromNode": node})
+            self.store.append_audit(task_id, {"stage": "resume", "kind": "task_resume", "fromNode": node, "nextNode": start_node or "END"})
         except Exception:  # noqa: BLE001
             logger.warning("failed to append resume audit task=%s", task_id, exc_info=True)
-        logger.warning("task %s resuming from checkpoint node=%s next=%s", task_id, node, self.node_names[start_index] if start_index < len(self.node_names) else "END")
-        for name in self.node_names[start_index:]:
-            fn = self.workflow.node_callable(name)
+        logger.warning("task %s resuming from checkpoint node=%s next=%s", task_id, node, start_node or "END")
+        current: str | None = str(start_node) if start_node else None
+        guard = 0
+        while current and current != "END" and guard <= len(self.node_names) + 4:
+            guard += 1
+            fn = self.workflow.node_callable(current)
             state_before = dict(state)
             update = fn(state_before)
             if isinstance(update, dict):
                 state.update(update)
-            self.workflow.save_checkpoint(task_id, name, state_before, update if isinstance(update, dict) else {})
+            self.workflow.save_checkpoint(task_id, current, state_before, update if isinstance(update, dict) else {})
+            advance_update = self._advance(current, state)
+            if advance_update is None:
+                current = None
+            else:
+                state.update(advance_update)
+                next_name = advance_update.get("orchestration_next")
+                current = str(next_name) if next_name and next_name != "END" else None
         return state
+
+    def _advance(self, node_name: str, state: dict[str, Any]) -> dict[str, Any] | None:
+        """调用任务图的节点级编排中枢（兼容没有 advance 的旧 workflow 替身）。"""
+        if hasattr(self.workflow, "advance"):
+            return self.workflow.advance(node_name, state)  # type: ignore[no-any-return]
+        if hasattr(self.workflow, "next_node"):
+            return {"orchestration_next": self.workflow.next_node(node_name, state)}
+        return {"orchestration_next": None}
 
     def _finish_success(self, task_id: str, final_state: dict[str, Any], started: float) -> None:
         store = self.store

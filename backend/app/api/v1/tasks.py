@@ -8,8 +8,8 @@ import logging
 import time
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Request
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response, StreamingResponse
 
 from app.api.deps import container_of
 from app.core.exceptions import AppError
@@ -20,6 +20,17 @@ from app.schemas.task import ClarificationSubmitRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"])
+
+
+@router.get("")
+def list_task_history(
+    request: Request,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    sessionId: str | None = Query(None, max_length=100),
+) -> dict:
+    """Recent analysis history, newest first; lightweight summaries for reopening old results."""
+    return ok(request, container_of(request).task_service.list_task_history(limit=limit, offset=offset, session_id=sessionId))
 
 
 @router.get("/{task_id}")
@@ -106,6 +117,22 @@ def get_result(task_id: str, request: Request) -> dict:
 def get_audit_log(task_id: str, request: Request) -> dict:
     """任务审计日志：LLM 原始输出、模型名/温度/seed/Prompt 版本、token 用量、校验/回退结果（只追加）。"""
     return ok(request, container_of(request).task_service.get_audit_log(task_id))
+
+
+@router.get("/{task_id}/export")
+def export_task_report(task_id: str, request: Request, format: str = Query("md", description="md | docx | pdf | json")) -> Response:
+    """下载任务分析报告（Markdown / Word / PDF / JSON）。结果未就绪返回 409 RESULT_NOT_READY。"""
+    payload = container_of(request).task_service.export_report(task_id, format)
+    filename = str(payload["filename"])
+    return Response(
+        content=payload["content"],
+        media_type=payload["contentType"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Length": str(payload["byteLength"]),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/{task_id}/candidates")

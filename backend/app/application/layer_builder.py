@@ -17,6 +17,9 @@ from app.spatial.geometry.validator import geojson_from_shape
 
 COORDINATE_SEMANTIC = "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）"
 
+# 已移除的地图图层：新任务不再生成；旧任务存储的图层在接口层过滤，前端不再展示。
+REMOVED_LAYER_IDS = frozenset({"demand_proxy", "walking_blind_spots", "walking_after_coverage"})
+
 
 def _fc(features: list[dict[str, Any]]) -> dict[str, Any]:
     return {"type": "FeatureCollection", "features": features}
@@ -64,8 +67,105 @@ def _point_features_from_dataset(dataset, extra_props: dict[str, Any] | None = N
     return features
 
 
-def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
+
+_SLOPE_LAYER_MAX_FEATURES = 4000
+_SLOPE_SOURCE_LABELS = {"DEM_SAMPLED": "DEM 采样", "TAGGED": "OSM incline 标签", "FLAT": "平地（未采样/无坡度）"}
+
+
+def _slope_bucket(percent: float) -> str:
+    """坡度分级（百分比）：<2 平缓，2–5 缓坡，5–8 中坡，≥8 陡坡。"""
+    value = abs(float(percent))
+    if value < 2.0:
+        return "FLAT"
+    if value < 5.0:
+        return "GENTLE"
+    if value < 8.0:
+        return "MODERATE"
+    return "STEEP"
+
+
+def _walking_slope_layer(network, *, warnings: list[str], data_mode: str) -> dict[str, Any] | None:
+    """把步行网络真实边导出为坡度图层（WGS84 LineString，逐边坡度/来源/分级）。"""
+    edge_lines = list(getattr(network, "edge_lines", None) or [])
+    edge_nodes = list(getattr(network, "edge_nodes", None) or [])
+    graph = getattr(network, "graph", None)
+    epsg = int(getattr(network, "epsg", 4326) or 4326)
+    if graph is None or not edge_lines:
+        return None
+    features: list[dict[str, Any]] = []
+    for idx, line in enumerate(edge_lines):
+        if len(features) >= _SLOPE_LAYER_MAX_FEATURES:
+            break
+        if idx >= len(edge_nodes):
+            break
+        u, v = edge_nodes[idx]
+        if not graph.has_edge(u, v):
+            continue
+        attrs = graph[u][v]
+        try:
+            wgs_line = unproject_from_metric(line, epsg)
+            coords = [[round(float(x), 7), round(float(y), 7)] for x, y in wgs_line.coords]
+        except Exception:  # noqa: BLE001 - 单条边转换失败跳过
+            continue
+        if len(coords) < 2:
+            continue
+        slope_percent = round(abs(float(attrs.get("slopePercent") or 0.0)), 2)
+        slope_source = str(attrs.get("slopeSource") or "FLAT")
+        slope_factor = round(float(attrs.get("slopeFactor") or 1.0), 3)
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": coords},
+                "properties": {
+                    "edgeId": idx,
+                    "highway": attrs.get("highway"),
+                    "lengthMeters": round(float(attrs.get("lengthMeters") or 0.0), 1),
+                    "slopePercent": slope_percent,
+                    "slopeBucket": _slope_bucket(slope_percent),
+                    "slopeFactor": slope_factor,
+                    "slopeSource": slope_source,
+                    "sourceLabel": _SLOPE_SOURCE_LABELS.get(slope_source, slope_source),
+                    "slopeDirection": attrs.get("slopeDirection") or ("FLAT" if slope_percent <= 0 else None),
+                    "demElevationDeltaMeters": attrs.get("demElevationDeltaMeters"),
+                    "steps": bool(attrs.get("steps")),
+                    "crossingWaitSeconds": round(float(attrs.get("crossingWaitSeconds") or 0.0), 2),
+                    "trafficStatus": attrs.get("trafficStatus"),
+                },
+            }
+        )
+    if not features:
+        return None
+    quality = getattr(network, "quality", None) or {}
+    slope_warnings = [
+        "坡度来自 OSM incline 标签或公共 DEM 端点高差估算（非实测）；平地表示无标签/短边/无高程路段，展示为 0%",
+    ]
+    if len(edge_lines) > _SLOPE_LAYER_MAX_FEATURES:
+        slope_warnings.append(f"步行边超过 {_SLOPE_LAYER_MAX_FEATURES} 条，坡度图层仅展示前 {_SLOPE_LAYER_MAX_FEATURES} 条")
+    if str(quality.get("demStatus") or "") in {"UNAVAILABLE", "PARTIAL", "NOT_ENABLED", "SAMPLE_LIMITED"}:
+        slope_warnings.append(f"DEM 采样状态：{quality.get('demStatus')}（部分或无坡度路段按平地显示）")
+    return _layer(
+        layer_id="walking_slopes",
+        layer_type="walking_slopes",
+        title="步行道路坡度（DEM/OSM）",
+        source="WALKING_NETWORK",
+        features=features,
+        quality_status=str(quality.get("status") or "DEGRADED"),
+        warnings=slope_warnings + list(warnings),
+        data_mode=data_mode,
+        extra={
+            "demStatus": quality.get("demStatus"),
+            "slopeSourceCounts": dict(quality.get("slopeSourceCounts") or {}),
+            "demSampledEdgeCount": int(quality.get("demSampledEdgeCount") or 0),
+            "maxSlopePercent": float(quality.get("inclineMaxPercent") or 0.0),
+            "slopeThresholdsPercent": {"GENTLE": 2.0, "MODERATE": 5.0, "STEEP": 8.0},
+            "note": "按边显示坡度百分比：<2% 平缓 / 2–5% 缓坡 / 5–8% 中坡 / ≥8% 陡坡；悬浮路段查看来源与高差",
+        },
+    )
+
+
+def build_layers(ws, *, effective_mode: str, facility_label: str = "药店") -> list[dict[str, Any]]:
     layers: list[dict[str, Any]] = []
+    facility_label = (facility_label or "药店").strip() or "药店"
     region = ws.region
     datasets = ws.datasets
     coverage = ws.coverage
@@ -101,7 +201,7 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
             _layer(
                 layer_id="facilities",
                 layer_type="facility",
-                title="现有药店 POI",
+                title=f"现有{facility_label} POI",
                 source=ds.provider,
                 features=_point_features_from_dataset(ds),
                 quality_status=ds.quality_status,
@@ -198,125 +298,13 @@ def build_layers(ws, *, effective_mode: str) -> list[dict[str, Any]]:
             )
         )
 
-    # ----------------------------------------------------------- demand proxy
-    demand = ws.demand_grid
-    if demand is not None:
-        from shapely.geometry import Point as ShapelyPoint
-
-        demand_features: list[dict[str, Any]] = []
-        for point in demand.points:
-            covered = bool(coverage is not None and coverage.coverage_metric.covers(ShapelyPoint(point.x, point.y)))
-            demand_features.append(
-                {
-                    "type": "Feature",
-                    "geometry": {"type": "Point", "coordinates": [round(point.lng, 7), round(point.lat, 7)]},
-                    "properties": {
-                        "demandId": point.demandId,
-                        "weight": point.weight,
-                        "anchorCount": point.anchor_count,
-                        "coveredByExisting": covered,
-                        "basis": demand.basis,
-                    },
-                }
-            )
-        demand_warnings = list(demand.warnings) + ["需求代理网格仅用于相对需求强弱估计，不是真实人口数据，不得表述为真实人口覆盖率"]
-        layers.append(
-            _layer(
-                layer_id="demand_proxy",
-                layer_type="demand_proxy",
-                title="需求代理网格（非人口数据）",
-                source=demand.basis,
-                features=demand_features,
-                quality_status="DEGRADED" if (demand.basis == "UNIFORM_GRID" or mode == "MOCK") else "GOOD",
-                warnings=demand_warnings,
-                data_mode=mode,
-                extra={
-                    "isProxy": True,
-                    "basis": demand.basis,
-                    "basisLabel": demand.basis_label,
-                    "spacingMeters": round(demand.spacing_meters, 2),
-                    "totalWeight": demand.total_weight,
-                    "anchorCount": demand.anchor_count,
-                },
-            )
-        )
-
-    # ------------------------------------------------ walking network layers
+    # ------------------------------------------------------- walking slope layer
     walking = ws.walking_access or {}
-    if walking.get("available") and demand is not None:
-        records = walking.get("demandRecords") or []
-        blind_features: list[dict[str, Any]] = []
-        after_features: list[dict[str, Any]] = []
-        after_distances = (walking.get("selectedEvaluation") or {}).get("afterDistancesMeters") or []
-        after_masks = (walking.get("selectedEvaluation") or {}).get("afterCoveredMask") or []
-        for rec in records:
-            idx = int(rec.get("demandIndex", -1))
-            if not (0 <= idx < len(demand.points)):
-                continue
-            point = demand.points[idx]
-            geometry = {"type": "Point", "coordinates": [round(point.lng, 7), round(point.lat, 7)]}
-            base_props = {
-                "demandId": point.demandId,
-                "weight": point.weight,
-                "baselineDistanceMeters": rec.get("baselineDistanceMeters"),
-                "baselineCovered": bool(rec.get("baselineCovered")),
-                "snapped": bool(rec.get("snapped")),
-                "reason": rec.get("reason"),
-            }
-            if rec.get("blindSpot"):
-                blind_features.append({"type": "Feature", "geometry": geometry, "properties": {**base_props, "layerRole": "walking_blind_spot"}})
-            after_features.append(
-                {
-                    "type": "Feature",
-                    "geometry": geometry,
-                    "properties": {
-                        **base_props,
-                        "afterDistanceMeters": after_distances[idx] if idx < len(after_distances) else None,
-                        "afterCovered": bool(after_masks[idx]) if idx < len(after_masks) else None,
-                        "newlyCovered": bool(after_masks[idx] and not rec.get("baselineCovered")) if idx < len(after_masks) else False,
-                    },
-                }
-            )
-        walk_warnings = list(walking.get("warnings") or []) + ["步行路网服务基于 OSM 道路图边吸附与固定步速距离估算，不是真实人口、实时导航或官方服务范围"]
-        layers.append(
-            _layer(
-                layer_id="walking_blind_spots",
-                layer_type="walking_blind_spots",
-                title="步行路网服务盲区（需求代理权重）",
-                source="WALKING_NETWORK",
-                features=blind_features,
-                quality_status=str(walking.get("status") or "DEGRADED"),
-                warnings=walk_warnings,
-                data_mode=mode,
-                extra={
-                    "isProxy": True,
-                    "notPopulation": True,
-                    "thresholdMeters": walking.get("thresholdMeters"),
-                    "count": len(blind_features),
-                    "note": "仅表示既有药店在真实步行路网阈值内不可达的正权重需求代理点；不是真实人口盲区",
-                },
-            )
-        )
-        if after_features:
-            layers.append(
-                _layer(
-                    layer_id="walking_after_coverage",
-                    layer_type="walking_after_coverage",
-                    title="新增后步行路网覆盖（需求代理点）",
-                    source="WALKING_NETWORK",
-                    features=after_features,
-                    quality_status=str(walking.get("status") or "DEGRADED"),
-                    warnings=walk_warnings,
-                    data_mode=mode,
-                    extra={
-                        "isProxy": True,
-                        "notPopulation": True,
-                        "thresholdMeters": walking.get("thresholdMeters"),
-                        "baselineCoveredCount": sum(1 for rec in records if rec.get("baselineCovered")),
-                        "afterCoveredCount": sum(1 for rec in records if rec.get("baselineCovered") or rec.get("afterCovered")),
-                    },
-                )
-            )
+    walking_network = getattr(ws, "walking_network", None)
+    if walking_network is not None and getattr(walking_network, "available", False):
+        slope_layer = _walking_slope_layer(walking_network, warnings=list(walking.get("warnings") or []), data_mode=mode)
+        if slope_layer is not None:
+            layers.append(slope_layer)
 
     # ------------------------------------------------------------ candidates
     if ws.candidate_result is not None:

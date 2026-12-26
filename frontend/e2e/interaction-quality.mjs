@@ -29,6 +29,11 @@ function ok(name, condition, detail = '') {
   if (!condition) throw new Error(`FAILED: ${name} ${detail}`)
 }
 const LOCATION = { longitude: 114.0576, latitude: 35.301 }
+async function rightClickMap(page) {
+  const box = await page.locator('.map-root .map-svg').boundingBox()
+  if (!box) throw new Error('map svg missing bounds for right-click')
+  await page.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.5, { button: 'right' })
+}
 
 async function makePage(sessionSuffix) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
@@ -36,7 +41,13 @@ async function makePage(sessionSuffix) {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.route(/amap\.com|autonavi\.com/, (route) => route.abort())
   await page.addInitScript(({ suffix, location }) => {
-    const sessionId = `e2e_quality_${suffix}_${Date.now()}`
+    window.__geoInitCalls = 0
+    const originalGetPosition = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation)
+    navigator.geolocation.getCurrentPosition = function (success, error, options) {
+      window.__geoInitCalls += 1
+      return originalGetPosition(success, error, options)
+    }
+    const sessionId = window.sessionStorage.getItem('cdb_agent_session_v1') || `e2e_quality_${suffix}_${Date.now()}`
     window.sessionStorage.setItem('cdb_agent_session_v1', sessionId)
     window.sessionStorage.setItem('cdb_selected_location_v1', JSON.stringify({
       coordinates: location,
@@ -161,6 +172,7 @@ async function backendTask(taskId) {
 // Scenario D/E/state consistency/full chain: location context -> draft -> edits ->
 // token rotation -> real map polygon -> confirm -> task -> result -> reload.
 const main = await makePage('chain')
+ok('entry requests location permission even when a MAP_POI selected context is restored', (await main.page.evaluate(() => window.__geoInitCalls)) === 1, String(await main.page.evaluate(() => window.__geoInitCalls)))
 let snap = await main.snapshot()
 ok('seeded selected context is MAP_POI / WGS84 and geolocation position is not forged', snap.geo.source === 'MAP_POI' && snap.geo.name === 'E2E 测试中心' && snap.geo.position === null)
 const first = await send(main.page, main.results, '分析当前位置2km内药店', 0)
@@ -257,6 +269,7 @@ ok('UI confirmation creates a real task from latest draft', Boolean(taskId) && m
 snap = await waitTaskDone(main.page, main.snapshot)
 const backend = await backendTask(taskId)
 ok('task completes and frontend taskStore receives result', backend.task.status === 'COMPLETED' && snap.task.status === 'COMPLETED' && snap.task.result != null && backend.result != null)
+ok('only the live task-progress card remains; duplicate static task card and dead 查看任务进度 link are gone', (await main.page.locator('.task-progress').count()) === 1 && (await main.page.locator('[data-testid="agent-task-card"]').count()) === 0 && !(await main.page.locator('.chat-list').innerText()).includes('查看任务进度') && !(await main.page.locator('.chat-list').innerText()).includes('Registry 工具计划'))
 ok('created task uses latest edited parameters and edited polygon region', backend.task.parameters.newFacilityCount.effectiveValue === 2 && backend.task.parameters.serviceThresholdMeters.effectiveValue === 1000 && backend.task.regionId === radius1000 && backend.result.parameters.newFacilityCount.effectiveValue === 2 && backend.result.parameters.serviceThresholdMeters.effectiveValue === 1000)
 const countDebug = {
   taskParam: backend.task.parameters.newFacilityCount, pool: backend.candidates.items.length,
@@ -278,6 +291,28 @@ for (let i = 0; i < 80; i += 1) {
   if (snap.task.taskId && snap.task.status === 'COMPLETED' && snap.task.result) break
 }
 ok('task page reload restores task/result from backend without stale state', snap.task.taskId === taskId && snap.task.status === 'COMPLETED' && snap.task.result != null && snap.task.candidatesCount === (backend.candidates.items?.length ?? 0))
+await rightClickMap(main.page)
+await main.page.locator('[data-testid="map-context-menu"]').waitFor()
+ok('right-click after completed analysis opens 取消 menu and keeps the result until clicked', (await main.page.locator('[data-testid="map-cancel-action"]').innerText()).trim() === '取消' && (await main.snapshot()).task.taskId === taskId)
+await main.page.locator('[data-testid="map-cancel-action"]').click()
+for (let i = 0; i < 40; i += 1) {
+  await main.page.waitForTimeout(100)
+  snap = await main.snapshot()
+  if (!snap.task.taskId && !snap.region.id && !snap.agent.draft) break
+}
+ok('clicking 取消 after completed analysis clears the old result and returns to workspace', !main.page.url().includes(`/tasks/${taskId}`) && snap.task.taskId === null && snap.task.result === null && snap.agent.draft === null && snap.region.id === null && (await main.page.locator('.task-progress').count()) === 0 && !(await main.page.locator('.map-root').getAttribute('data-rendered-layers') || '').split(',').includes('candidates') && (await main.page.locator('.poly-region').count()) === 0 && (await main.page.locator('.map-empty').count()) === 0 && !(await main.page.locator('.map-root').innerText()).includes('选择或绘制一个分析区域'), JSON.stringify({ url: main.page.url(), taskId: snap.task.taskId, regionId: snap.region.id, draft: Boolean(snap.agent.draft) }))
+await main.page.locator('[data-testid="open-task-history"]').click()
+await main.page.locator('[data-testid="task-history-panel"]').waitFor()
+const historyRow = main.page.locator(`[data-testid="history-item-${taskId}"]`)
+await historyRow.waitFor({ timeout: 8000 })
+ok('历史分析 lists the previous analysis with result summary and reopen affordance', (await historyRow.innerText()).includes(taskId) && (await historyRow.innerText()).includes('已完成') && (await historyRow.innerText()).includes('重新查看分析结果') && (await main.page.locator('[data-testid="task-history-panel"] .history-item').count()) >= 1)
+await historyRow.click()
+for (let i = 0; i < 80; i += 1) {
+  await main.page.waitForTimeout(150)
+  snap = await main.snapshot()
+  if (snap.task.taskId === taskId && snap.task.status === 'COMPLETED' && snap.task.result) break
+}
+ok('history reopens the completed analysis and restores its region/result on the map', main.page.url().includes(`/tasks/${taskId}`) && snap.task.taskId === taskId && snap.task.result != null && snap.region.id === radius1000 && (await main.page.locator('[data-testid="task-history-panel"]').count()) === 0 && (await main.page.locator('.result-panel .rp-title').innerText()).length > 0)
 
 // ---------------------------------------------------------------------------
 // Clarification card must round-trip to backend (server validation + fresh token).
@@ -306,6 +341,149 @@ ok('clarification-resolved draft confirms once with server-validated value', Boo
 
 await main.context.close()
 await clarify.context.close()
+
+// ---------------------------------------------------------------------------
+// Map initial/refresh location behavior (Vector fallback, deterministic offline):
+// 1) permission denied → request once, stop loading, show Beijing default without fake GPS;
+// 2) permission granted → show the real browser location and no default fallback hint.
+const deniedContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+const deniedPage = await deniedContext.newPage()
+deniedPage.on('pageerror', (error) => pageErrors.push(String(error)))
+await deniedPage.route(/amap\.com|autonavi\.com/, (route) => route.abort())
+await deniedPage.addInitScript(() => {
+  window.__geoInitCalls = Number(window.sessionStorage.getItem('__geoInitCallCount') || 0)
+  navigator.geolocation.getCurrentPosition = function (_success, error) {
+    window.__geoInitCalls += 1
+    window.sessionStorage.setItem('__geoInitCallCount', String(window.__geoInitCalls))
+    setTimeout(() => error?.({ code: 1, message: 'User denied Geolocation' }), 400)
+  }
+})
+await deniedPage.goto(`${BASE_URL}/workspace`, { waitUntil: 'domcontentloaded' })
+await deniedPage.locator('[data-testid="map-initial-loading"]').waitFor({ timeout: 8000 })
+const initialOverlay = deniedPage.locator('[data-testid="map-initial-loading"]')
+const initialOverlayStyle = await initialOverlay.evaluate((el) => {
+  const style = getComputedStyle(el)
+  return { background: style.backgroundColor, zIndex: style.zIndex, position: style.position }
+})
+const deniedRoot = deniedPage.locator('.map-root')
+ok('while loading/requesting location the map is covered by an opaque map-free loading panel', await initialOverlay.isVisible() && initialOverlayStyle.position === 'absolute' && initialOverlayStyle.background !== 'rgba(0, 0, 0, 0)' && initialOverlayStyle.background !== 'transparent' && Number(initialOverlayStyle.zIndex) >= 100 && (await deniedPage.locator('[data-testid="map-default-location"]').count()) === 0 && (await deniedRoot.getAttribute('data-default-location')) === '')
+await deniedPage.locator('[data-testid="map-default-location"]').waitFor({ timeout: 8000 })
+ok('initial/refresh asks browser location permission; denied request finishes without endless spinner', (await deniedPage.evaluate(() => window.__geoInitCalls)) === 1 && (await deniedPage.locator('.map-loading').count()) === 0 && (await deniedPage.locator('[data-testid="map-initial-loading"]').count()) === 0)
+ok('denied permission falls back to visible Beijing default map, not an unknown empty map', (await deniedRoot.getAttribute('data-default-location')) === 'beijing' && (await deniedPage.locator('[data-testid="map-default-location"]').innerText()).includes('北京') && (await deniedPage.locator('.map-empty').count()) === 0 && !(await deniedRoot.innerText()).includes('选择或绘制一个分析区域'))
+ok('denied permission never fabricates GPS marker/source', (await deniedRoot.getAttribute('data-geolocated')) === 'false' && (await deniedPage.locator('.user-location').count()) === 0 && (await deniedPage.locator('[data-testid="selected-location-status"]').count()) === 0)
+await deniedPage.reload({ waitUntil: 'domcontentloaded' })
+await deniedPage.locator('[data-testid="map-default-location"]').waitFor({ timeout: 8000 })
+ok('refresh requests location permission again and denied fallback still settles on Beijing', (await deniedPage.evaluate(() => window.__geoInitCalls)) === 2 && (await deniedRoot.getAttribute('data-default-location')) === 'beijing' && (await deniedPage.locator('[data-testid="map-initial-loading"]').count()) === 0)
+await deniedPage.locator('.map-toolbar .tool-btn', { hasText: '矩形' }).click()
+ok('rectangle drawing has no extra toolbar cancel button and says right-click cancels', (await deniedPage.locator('.map-root.draw-rectangle').count()) === 1 && (await deniedPage.locator('.map-toolbar button', { hasText: '取消' }).count()) === 0 && (await deniedPage.locator('.map-toolbar').innerText()).includes('右键取消绘制'))
+await rightClickMap(deniedPage)
+await deniedPage.locator('[data-testid="map-context-menu"]').waitFor()
+ok('right-click rectangle drawing opens a 取消 menu without cancelling immediately', (await deniedPage.locator('.map-root.draw-rectangle').count()) === 1 && (await deniedPage.locator('[data-testid="map-cancel-action"]').innerText()).trim() === '取消')
+await deniedPage.locator('[data-testid="map-cancel-action"]').click()
+ok('clicking 取消 cancels rectangle drawing and returns to browse', (await deniedPage.locator('.map-root.draw-browse').count()) === 1 && (await deniedPage.locator('[data-testid="map-context-menu"]').count()) === 0)
+await deniedPage.locator('.map-toolbar .tool-btn', { hasText: '多边形' }).click()
+ok('polygon drawing also has no toolbar cancel button', (await deniedPage.locator('.map-root.draw-polygon').count()) === 1 && (await deniedPage.locator('.map-toolbar button', { hasText: '取消' }).count()) === 0)
+await rightClickMap(deniedPage)
+await deniedPage.locator('[data-testid="map-context-menu"]').waitFor()
+ok('right-click polygon drawing opens a 取消 menu and waits for click', (await deniedPage.locator('.map-root.draw-polygon').count()) === 1 && (await deniedPage.locator('[data-testid="map-context-menu"]').count()) === 1)
+await deniedPage.locator('[data-testid="map-cancel-action"]').click()
+ok('clicking 取消 cancels polygon drawing and returns to browse', (await deniedPage.locator('.map-root.draw-browse').count()) === 1)
+
+// Redraw regression: the second rectangle must replace the old draft region. Previously
+// "使用当前选中的区域" kept resolving the first draft region.
+async function drawRectangle(page, x1, y1, x2, y2) {
+  const svg = page.locator('.map-root .map-svg')
+  const box = await svg.boundingBox()
+  if (!box) throw new Error('map svg missing bounds for rectangle redraw test')
+  await page.locator('.map-toolbar .tool-btn', { hasText: '矩形' }).click()
+  await page.locator('.map-root.draw-rectangle').waitFor()
+  await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * x2, box.y + box.height * y2, { steps: 5 })
+  await page.mouse.up()
+}
+const readPinia = async (page, source) => page.evaluate((fnSource) => {
+  const p = document.querySelector('#app')?.__vue_app__?.config?.globalProperties?.$pinia
+  // eslint-disable-next-line no-new-func
+  return new Function('pinia', `return (${fnSource})(pinia)`)(p)
+}, source.toString())
+const regionAndDraftId = (page) => readPinia(page, (pinia) => ({
+  regionId: pinia._s.get('region').current?.regionId ?? null,
+  draftId: pinia._s.get('agent').draft?.regionId ?? null,
+  pendingId: pinia._s.get('agent').pendingDrawingRegion?.regionId ?? null,
+  taskId: pinia._s.get('task').taskId ?? null,
+  area: pinia._s.get('region').current?.areaSquareMeters ?? null,
+}))
+await drawRectangle(deniedPage, 0.35, 0.32, 0.47, 0.44)
+let redrawState = null
+for (let i = 0; i < 80; i += 1) {
+  await deniedPage.waitForTimeout(100)
+  redrawState = await regionAndDraftId(deniedPage)
+  if (redrawState.regionId && redrawState.pendingId === redrawState.regionId) break
+}
+ok('drawing a rectangle only creates a pending region; no draft, LLM analysis or task starts automatically', Boolean(redrawState?.regionId) && redrawState.pendingId === redrawState.regionId && redrawState.draftId === null && redrawState.taskId === null && (await deniedPage.locator('[data-testid="pending-drawing-card"]').count()) === 1 && (await deniedPage.locator('[data-testid="confirm-drawn-region"]').isEnabled()), JSON.stringify(redrawState))
+const firstDrawnRegionId = redrawState.regionId
+const firstDrawnArea = redrawState.area
+await drawRectangle(deniedPage, 0.55, 0.55, 0.7, 0.7)
+let secondRedraw = null
+for (let i = 0; i < 80; i += 1) {
+  await deniedPage.waitForTimeout(100)
+  secondRedraw = await regionAndDraftId(deniedPage)
+  if (secondRedraw.regionId && secondRedraw.regionId !== firstDrawnRegionId && secondRedraw.pendingId === secondRedraw.regionId) break
+}
+ok('redrawing replaces the pending rectangle without starting analysis', Boolean(secondRedraw?.regionId) && secondRedraw.regionId !== firstDrawnRegionId && secondRedraw.area !== firstDrawnArea && secondRedraw.pendingId === secondRedraw.regionId && secondRedraw.draftId === null && secondRedraw.taskId === null, JSON.stringify({ firstDrawnRegionId, firstDrawnArea, secondRedraw }))
+await rightClickMap(deniedPage)
+await deniedPage.locator('[data-testid="map-context-menu"]').waitFor()
+ok('right-click after drawing shows 取消 while keeping the region until confirmed', (await deniedRoot.innerText()).includes('取消') && (await regionAndDraftId(deniedPage)).regionId === secondRedraw.regionId)
+await deniedPage.locator('[data-testid="map-cancel-action"]').click()
+await deniedPage.waitForTimeout(250)
+const clearedRedrawState = await regionAndDraftId(deniedPage)
+ok('clicking 取消 clears the drawn region without bringing back the removed empty-state panel', clearedRedrawState.regionId === null && clearedRedrawState.draftId === null && clearedRedrawState.pendingId === null && clearedRedrawState.taskId === null && (await deniedPage.locator('.map-empty').count()) === 0 && !(await deniedRoot.innerText()).includes('选择或绘制一个分析区域'))
+await deniedPage.locator('.map-toolbar .tool-btn', { hasText: '矩形' }).click()
+const tinyBox = await deniedPage.locator('.map-root .map-svg').boundingBox()
+if (!tinyBox) throw new Error('map svg missing bounds for tiny rectangle test')
+await deniedPage.mouse.click(tinyBox.x + tinyBox.width * 0.5, tinyBox.y + tinyBox.height * 0.5)
+await deniedPage.locator('[data-testid="draw-notice"]').waitFor()
+ok('single click / zero-area rectangle is rejected locally with a friendly hint, not an INVALID_GEOMETRY API error', (await deniedPage.locator('[data-testid="draw-notice"]').innerText()).includes('太小') && (await deniedPage.locator('.map-root.draw-rectangle').count()) === 1 && (await regionAndDraftId(deniedPage)).regionId === null && !(await deniedPage.locator('.chat-list').innerText()).includes('几何无效'))
+await rightClickMap(deniedPage)
+await deniedPage.locator('[data-testid="map-cancel-action"]').click()
+ok('right-click menu still cancels an invalid rectangle drawing attempt', (await deniedPage.locator('.map-root.draw-browse').count()) === 1)
+await drawRectangle(deniedPage, 0.4, 0.42, 0.56, 0.58)
+let confirmableState = null
+for (let i = 0; i < 80; i += 1) {
+  await deniedPage.waitForTimeout(100)
+  confirmableState = await regionAndDraftId(deniedPage)
+  if (confirmableState.regionId && confirmableState.pendingId === confirmableState.regionId) break
+}
+ok('the pending drawn region waits for explicit confirmation before analysis', Boolean(confirmableState?.regionId) && confirmableState.taskId === null && confirmableState.draftId === null && (await deniedPage.locator('[data-testid="confirm-drawn-region"]').isVisible()))
+await deniedPage.locator('[data-testid="confirm-drawn-region"]').click()
+let confirmedDrawState = null
+for (let i = 0; i < 160; i += 1) {
+  await deniedPage.waitForTimeout(100)
+  confirmedDrawState = await regionAndDraftId(deniedPage)
+  if (confirmedDrawState.taskId) break
+}
+ok('clicking 确认区域并开始分析 is the point where the drawn region starts a task', Boolean(confirmedDrawState?.taskId) && confirmedDrawState.regionId === confirmableState.regionId && confirmedDrawState.draftId === confirmableState.regionId && deniedPage.url().includes(`/tasks/${confirmedDrawState.taskId}`), JSON.stringify({ confirmableState, confirmedDrawState, url: deniedPage.url() }))
+await deniedContext.close()
+
+const grantedContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, geolocation: { longitude: 116.401, latitude: 39.91, accuracy: 18 }, permissions: ['geolocation'] })
+const grantedPage = await grantedContext.newPage()
+grantedPage.on('pageerror', (error) => pageErrors.push(String(error)))
+await grantedPage.route(/amap\.com|autonavi\.com/, (route) => route.abort())
+await grantedPage.addInitScript(() => {
+  window.__geoInitCalls = 0
+  const original = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation)
+  navigator.geolocation.getCurrentPosition = function (success, error, options) {
+    window.__geoInitCalls += 1
+    return original(success, error, options)
+  }
+})
+await grantedPage.goto(`${BASE_URL}/workspace`, { waitUntil: 'domcontentloaded' })
+await grantedPage.locator('.user-location').waitFor({ timeout: 8000 })
+ok('granted permission shows real browser location marker and stops loading', (await grantedPage.evaluate(() => window.__geoInitCalls)) === 1 && (await grantedPage.locator('.user-location').count()) === 1 && (await grantedPage.locator('.map-loading').count()) === 0)
+ok('granted permission keeps real BROWSER_GPS context and does not show Beijing fallback hint', (await grantedPage.locator('.map-root').getAttribute('data-default-location')) === '' && (await grantedPage.locator('[data-testid="map-default-location"]').count()) === 0 && (await grantedPage.locator('.map-root').getAttribute('data-geolocated')) === 'true' && (await grantedPage.locator('[data-testid="selected-location-status"]').innerText()).includes('浏览器定位'))
+await grantedContext.close()
+
 await browser.close()
 ok('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors))
 console.log(JSON.stringify({ checks: checks.length, passed: checks.filter((item) => item.ok).length, pageErrors, mainTaskId: taskId, clarifyTaskId }, null, 2))

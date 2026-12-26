@@ -18,6 +18,8 @@ export const EVENT_TYPES = [
   'task_failed',
   'task_cancelled',
   'data_mode_fallback',
+  'task_plan_created',
+  'task_plan_revised',
 ] as const
 
 export type KnownEventType = (typeof EVENT_TYPES)[number]
@@ -44,6 +46,8 @@ export const EVENT_LABELS: Record<KnownEventType, string> = {
   task_failed: '任务失败',
   task_cancelled: '任务已取消',
   data_mode_fallback: '数据模式降级为 MOCK',
+  task_plan_created: '任务内执行计划已生成',
+  task_plan_revised: '任务内执行计划已修订',
 }
 
 export function eventLabel(eventType: string): string {

@@ -57,7 +57,7 @@ function writeStoredFocusLocation(location: MapFocusLocation | null): void {
   }
 }
 
-/** 图层默认可见性：核心结论图层默认显示，底图细节与代理网格按需加载。 */
+/** 图层默认可见性：核心结论图层默认显示，底图细节按需加载。 */
 const DEFAULT_VISIBILITY: Record<string, boolean> = {
   region: true,
   coverage: true,
@@ -65,9 +65,7 @@ const DEFAULT_VISIBILITY: Record<string, boolean> = {
   facilities: true,
   candidates: true,
   candidate_service_areas: false,
-  demand_proxy: false,
-  walking_blind_spots: true,
-  walking_after_coverage: false,
+  walking_slopes: true,
   roads: false,
   waterways: false,
   bridges: false,

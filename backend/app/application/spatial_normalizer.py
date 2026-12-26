@@ -18,6 +18,8 @@ _ALLOWED_TYPES: dict[str, tuple[str, ...]] = {
     "ROAD": ("LineString", "MultiLineString"),
     "WATERWAY": ("LineString", "MultiLineString", "Polygon", "MultiPolygon"),
     "BRIDGE_TUNNEL": ("LineString", "MultiLineString"),
+    "WALKING_BARRIER": ("LineString", "MultiLineString"),
+    "WALKING_CROSSING": ("Point", "MultiPoint"),
 }
 
 

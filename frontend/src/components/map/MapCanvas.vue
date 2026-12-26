@@ -3,14 +3,16 @@
  * - 未配置、加载失败或地图初始化失败 → 自动回退内置 WGS84 SVG 矢量地图（离线兜底），并显示回退原因提示。
  */
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 
 import { useGeolocationStore } from '@/stores/geolocation'
 import { errorMessage, loadAmapJsApi } from '@/utils/amapLoader'
 
-import AMapMapCanvas from './AMapMapCanvas.vue'
 import MapLocationSearch from './MapLocationSearch.vue'
-import VectorMapCanvas from './VectorMapCanvas.vue'
+
+// 两套地图画布体积较大且互斥，按需异步加载，避免首屏同时打包与解析
+const AMapMapCanvas = defineAsyncComponent(() => import('./AMapMapCanvas.vue'))
+const VectorMapCanvas = defineAsyncComponent(() => import('./VectorMapCanvas.vue'))
 
 type Engine = 'loading' | 'amap' | 'vector'
 

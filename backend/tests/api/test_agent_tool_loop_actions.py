@@ -20,6 +20,94 @@ def _chat(client, **body):
     return resp.json()["data"]
 
 
+def test_llm_stale_draft_region_id_cannot_replace_newly_drawn_current_region(client):
+    """Redraw: LLM context still shows draftRegionId=old; it must not pass old region_id."""
+    old_region_id = draw_region(client)
+    seeded = _chat(
+        client,
+        sessionId="loop_redraw_keep_new",
+        message="分析当前区域药店覆盖",
+        currentRegionId=old_region_id,
+        dataMode="MOCK",
+    )
+    assert seeded["regionResolved"]["regionId"] == old_region_id
+    assert seeded["canConfirm"] is True
+
+    new_geometry = {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [114.010, 35.310],
+                [114.030, 35.310],
+                [114.030, 35.325],
+                [114.010, 35.325],
+                [114.010, 35.310],
+            ]
+        ],
+    }
+    new_region_id = draw_region(client, geometry=new_geometry)
+    assert new_region_id != old_region_id
+
+    class StaleDraftRegionBound(_BoundBase):
+        def __init__(self):
+            super().__init__()
+            self.context_text = ""
+
+        def _next(self, messages):
+            self.context_text = "\n".join(str(getattr(message, "content", "")) for message in messages)
+            tools = _tool_messages(messages)
+            if len(tools) == 0:
+                # Simulates the real bug: the LLM copied old draftRegionId from session
+                # context instead of using the newest frontend currentRegionId.
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "analysis_run_workflow",
+                            "args": {"reason": "使用旧草稿区域", "region_id": old_region_id},
+                            "id": "call_stale_region",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            payload = json.loads(tools[-1].content)
+            assert payload["ok"] is True
+            assert payload["region"]["regionId"] == new_region_id
+            return AIMessage(content="已按最新绘制的区域更新待确认草稿，请核对后开始分析。")
+
+    bound = StaleDraftRegionBound()
+    _install_fake_loop(client.app.state.container, bound)
+    data = _chat(
+        client,
+        sessionId="loop_redraw_keep_new",
+        message="使用当前选中的区域",
+        currentRegionId=new_region_id,
+        context={"regionId": old_region_id, "parameters": {}, "clarificationFields": []},
+        dataMode="MOCK",
+    )
+    assert data["regionResolved"]["regionId"] == new_region_id, data.get("reply")
+    assert data["draft"]["regionId"] == new_region_id
+    assert data["canConfirm"] is True and data["confirmationToken"].startswith("confirm_")
+    assert new_region_id in bound.context_text
+    assert old_region_id in bound.context_text
+    calls = data["turnAudit"]["agentLoop"]["calls"]
+    assert calls[0]["tool"] == "analysis_run_workflow"
+    assert calls[0]["arguments"]["region_id"] == old_region_id
+
+    confirmed = _chat(
+        client,
+        sessionId="loop_redraw_keep_new",
+        confirm=True,
+        confirmationToken=data["confirmationToken"],
+        dataMode="MOCK",
+    )
+    task = confirmed["taskCreated"]
+    assert task is not None
+    final = wait_task(client, task["taskId"], timeout=30)
+    assert final["status"] == "COMPLETED", final.get("error")
+    assert final["regionId"] == new_region_id
+
+
 class _DirectRegionBound(_BoundBase):
     def __init__(self):
         super().__init__()

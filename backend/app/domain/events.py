@@ -27,6 +27,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "task_failed",
     "task_cancelled",
     "data_mode_fallback",
+    "task_plan_created",
+    "task_plan_revised",
 )
 EVENT_TYPE_SET: frozenset[str] = frozenset(EVENT_TYPES)
 TERMINAL_EVENTS: frozenset[str] = frozenset({"task_completed", "task_failed", "task_cancelled"})

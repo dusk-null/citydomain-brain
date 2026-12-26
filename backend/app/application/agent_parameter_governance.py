@@ -172,6 +172,11 @@ class ParameterGovernanceService:
                 clarifications = [c for c in clarifications if c.get("parameterName") != "newFacilityCount"]
             else:
                 logger.warning("自动评估 newFacilityCount 未通过规格校验：%s", error_message)
+        if auto_estimate_count and not count_supplied and not count_valid and area <= 0:
+            # The area/buffer radius is not resolved yet, so AUTO count cannot be computed.
+            # Ask only for the blocking region/radius first; once resolved, the AUTO budget
+            # is estimated deterministically and is not shown as a clarification.
+            clarifications = [c for c in clarifications if c.get("parameterName") != "newFacilityCount"]
         if explicit_errors_as_clarifications:
             for name, message in resolution.explicit_errors.items():
                 spec = spec_map.get(name)

@@ -13,7 +13,11 @@ from app.agent.skills.registry import SkillRegistry
 class CreateAnalysisTaskInput(SkillInput):
     sessionId: str | None = Field(default=None, max_length=128, description="对话会话 ID，作为任务 sessionId")
     regionId: str = Field(..., min_length=1, max_length=100, description="已确认且已落库的区域 ID")
-    applicationType: Literal["PHARMACY"] = "PHARMACY"
+    applicationType: str = Field(
+        default="PHARMACY",
+        max_length=64,
+        description="行业应用类型标识（由 ApplicationRegistry 校验；内置 PHARMACY，配置化新增行业见 app/applications/*/config.json）",
+    )
     userPrompt: str = Field(..., min_length=1, max_length=4000, description="触发本次分析的对话需求（最近一次非确认类用户消息）")
     dataMode: Literal["REAL", "MOCK"] | None = Field(default=None, description="用户确认时选择的数据模式；None 时由后端 Settings.data_mode 兜底")
     confirmed: Literal[True] = Field(..., description="必须由用户明确确认（开始分析/确认按钮/confirm=true）后才允许为 True")

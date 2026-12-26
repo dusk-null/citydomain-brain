@@ -2,6 +2,21 @@
   "applicationType": "PHARMACY",
   "displayName": "药店选址与服务覆盖分析",
   "facilityLabel": "药店",
+  "aliases": [
+    "药店",
+    "药房",
+    "医药零售",
+    "药店选址"
+  ],
+  "diagnosticKeywords": [
+    "药店",
+    "药房"
+  ],
+  "osmFallback": {
+    "key": "amenity",
+    "value": "pharmacy",
+    "datasetType": "PHARMACY_POI"
+  },
   "version": "1.0.0",
   "configVersion": "1.0.0",
   "facilityPoiKeywords": [

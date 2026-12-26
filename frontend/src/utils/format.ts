@@ -63,7 +63,6 @@ export const LAYER_COLORS: Record<string, { stroke: string; fill: string }> = {
   facilities: { stroke: '#ffffff', fill: '#dc2626' },
   candidates: { stroke: '#ffffff', fill: '#f59e0b' },
   candidate_service_areas: { stroke: '#059669', fill: 'rgba(16, 185, 129, 0.10)' },
-  demand_proxy: { stroke: '#6366f1', fill: '#6366f1' },
   roads: { stroke: '#94a3b8', fill: 'none' },
   waterways: { stroke: '#38bdf8', fill: 'rgba(125, 211, 252, 0.55)' },
   bridges: { stroke: '#7c3aed', fill: 'none' },

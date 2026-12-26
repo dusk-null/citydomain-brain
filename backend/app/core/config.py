@@ -42,18 +42,34 @@ class Settings(BaseSettings):
     agent_turn_timeout_seconds: float = 60.0
     # ToolLoop 一轮可能同时包含工具选择模型 + analysis_run_workflow 内的解析模型；
     # 预算按“本轮实际累计 token”统一计量，默认值需容纳这两次真实模型调用（旧值 8000 会被正常请求耗尽）。
-    agent_max_tokens_per_turn: int = 16000
-    agent_max_tool_calls: int = 4
+    agent_max_tokens_per_turn: int = 20000
+    agent_max_tool_calls: int = 6
     # 阶段 21：LLM 自主多工具循环（function calling）；测试默认关闭，仅走确定性兼容路径
     agent_loop_enabled: bool = True
-    agent_loop_max_steps: int = 6
+    agent_loop_max_steps: int = 8
+    # L4 规划：显式生成执行计划（失败自动回退 ReAct）；失败/ok=false 后允许的改道/重规划次数
+    agent_loop_explicit_planning: bool = True
+    agent_loop_max_replans: int = 2
     agent_loop_semantic_verifier: bool = True
+    # 工具注册表插件目录（留空=默认 app/agent/tools/plugins；none/off/- = 关闭插件加载）
+    agent_tool_plugins_dir: str = ""
+    # 任务内节点级 LLM 自主编排（DAG 前驱校验 + 合法候选选择 + 失败重试/切换数据源；LLM 不可用时确定性回退）
+    agent_task_dynamic_orchestration: bool = True
+    agent_task_orchestration_max_retries: int = 1
     # 阶段 30：LLM 韧性（每模型熔断/有限重试/可选同 provider fallback 模型）
     llm_max_attempts: int = 2
     llm_retry_backoff_seconds: float = 0.5
     llm_circuit_fail_threshold: int = 3
     llm_circuit_reset_seconds: float = 30.0
     agent_max_clarification_rounds: int = 6
+    # 短期对话记忆（仅上下文，不是权威状态）：历史达到阈值后滚动摘要旧消息，保留最近原文；
+    # 注入模型前按 token 预算裁剪；草稿/确认令牌/待确认位置仍由服务端权威字段维护，不经摘要改写。
+    agent_short_term_enabled: bool = True
+    agent_short_term_trigger_messages: int = 16
+    agent_short_term_keep_recent_messages: int = 8
+    agent_short_term_context_token_budget: int = 2000
+    agent_short_term_summary_max_chars: int = 1200
+    agent_short_term_summary_enabled: bool = True
     # 服务端待确认草稿的有效期；过期必须重新提交需求生成新的确认卡/凭据
     agent_confirmation_ttl_seconds: float = 600.0
     # 多轮地点消歧待处理交互的有效期与查询占位租约（复用 SQLite agent_sessions）
@@ -90,9 +106,37 @@ class Settings(BaseSettings):
     # 实时 Provider 进程内缓存：TTL + 上限，避免长期陈旧/无界增长（不引入 Redis）
     osm_cache_ttl_seconds: float = 900.0
     osm_cache_max_entries: int = 32
+    # OSM 拉取结果落盘缓存：多实例/重启复用同一区域 Overpass 响应（TTL 与条目上限同上；空目录=backend/data/cache/osm）
+    osm_disk_cache_enabled: bool = True
+    osm_disk_cache_dir: str = ""
+    # 工具层 data.fetch_* 采集结果缓存（按区域+模式+行业）：有界 TTL-LRU，避免长驻进程无界增长/陈旧
+    acquisition_cache_ttl_seconds: float = 900.0
+    acquisition_cache_max_entries: int = 16
     # OSM API map 单次 bbox 面积上限（平方度）；2km 半径缓冲区约 0.0016，远小于该值
     osm_online_max_bbox_area_degrees: float = 0.2
     network_diagnostics_enabled: bool = True
+
+    # 步行路网阻抗模型（V3.2）：不连通分量按几何间隙虚拟桥接的上限（米；0=关闭）；轮椅可达模式（排除台阶/wheelchair=no）
+    walking_gap_bridge_max_meters: float = 80.0
+    walking_wheelchair_accessible: bool = False
+    # 独立 p-Median / p-Center 对照求解器时间上限（秒；只在路网主模式下运行）
+    standalone_solver_time_limit_seconds: float = 2.0
+    # 步行 DEM 坡度采样：无 OSM incline 标签且长度达标的路段按 DEM 端点高差/边长估算坡度；
+    # 默认公共高程接口（Open-Meteo Elevation，免 Key），结果按坐标取整落盘缓存；失败时按平地处理并披露
+    walking_dem_enabled: bool = True
+    walking_dem_api_url: str = "https://api.open-meteo.com/v1/elevation"
+    walking_dem_timeout_seconds: float = 10.0
+    walking_dem_max_sample_points: int = 400
+    walking_dem_min_edge_length_meters: float = 20.0
+    walking_dem_cache_ttl_seconds: float = 2592000.0
+    walking_dem_cache_max_entries: int = 5000
+    walking_dem_cache_dir: str = ""
+    # DEM 请求是否使用系统环境代理（HTTP(S)_PROXY）；默认直连，避免本地代理导致 TLS 握手超时
+    walking_dem_use_env_proxy: bool = False
+    # 实时路况（高德交通态势，机动车口径代理）：TTL 缓存；仅 REAL 且配置高德 Key 时启用，失败显式降级
+    walking_realtime_traffic_enabled: bool = True
+    walking_realtime_traffic_cache_ttl_seconds: float = 300.0
+    walking_realtime_traffic_match_buffer_meters: float = 30.0
 
     # 默认 SQLite 持久化（重启恢复/多实例共享）；空值按默认 SQLite 处理；显式内存必须写 memory。
     database_url: str = DEFAULT_DATABASE_URL

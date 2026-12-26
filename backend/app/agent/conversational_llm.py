@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
+from app.agent.short_term_memory import history_to_prompt_messages
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ class ConversationalGate:
 
     def decide(self, message: str, history: list[dict[str, str]] | None = None) -> tuple[ChatGateDecision, dict[str, Any]]:
         """调用 LLM 直接生成对话回复（不要求 JSON/function call，避免闲聊时结构化输出失败）。"""
-        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+        from langchain_core.messages import HumanMessage, SystemMessage
 
         from app.agent.llm import _message_text_and_usage
 
@@ -89,15 +90,12 @@ class ConversationalGate:
         token_usage: dict[str, Any] | None = None
         try:
             messages: list[Any] = [SystemMessage(content=_SYSTEM_PROMPT)]
-            for item in (history or [])[-8:]:
-                role = str(item.get("role") or "").lower()
-                content = str(item.get("content") or "").strip()
-                if not content:
-                    continue
-                if role == "user":
-                    messages.append(HumanMessage(content=content))
-                elif role == "assistant":
-                    messages.append(AIMessage(content=content))
+            messages.extend(
+                history_to_prompt_messages(
+                    history,
+                    max_tokens=int(getattr(self.settings, "agent_short_term_context_token_budget", 2000) or 2000),
+                )
+            )
             messages.append(HumanMessage(content=message))
             def invoke(model: str, is_primary: bool):
                 llm = self._build_llm() if is_primary else self._build_llm(model)

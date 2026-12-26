@@ -93,7 +93,7 @@ const scoreLabel = computed(() =>
         <div class="ledger-row">
           <div class="ledger-label">路网基准出行距离</div>
           <div class="ledger-value">{{ formatNumber(Number(walking?.baselineTravel?.meanMeters ?? 0), 0) }} <small>m 均值</small></div>
-          <div class="ledger-note">最差 {{ formatNumber(Number(walking?.baselineTravel?.worstMeters ?? 0), 0) }} m · 固定步速估算 {{ walking?.baselineTravel?.worstMinutes ?? '—' }} 分钟，不是实时导航</div>
+          <div class="ledger-note">最差 {{ formatNumber(Number(walking?.baselineTravel?.worstMeters ?? 0), 0) }} m · 路网阻抗估算 {{ walking?.baselineTravel?.worstMinutes ?? '—' }} 分钟（含过街等待/坡度标签或 DEM 折算，可选车行路况代理），不是实时导航</div>
         </div>
       </template>
       <div class="ledger-row">

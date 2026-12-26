@@ -1,7 +1,7 @@
 import { parseSseBuffer } from '@/utils/sse'
 import type { SelectedLocationContext } from '@/utils/locationContext'
 
-import { ApiError, apiAuthHeaders, apiPost } from './http'
+import { ApiError, apiAuthHeaders, apiGet, apiPost } from './http'
 import type { ClarificationField, DataMode, ParameterSource, ParameterValue, RegionRecord } from './types'
 
 export type AgentRegionIntentType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'DRAWING_REFERENCE' | 'USER_LOCATION' | 'NONE'
@@ -136,6 +136,83 @@ export interface AgentChatPayload {
   requireBrowserGps?: boolean
 }
 
+/** L4 显式计划步骤（turnAudit.agentLoop.plan.steps[]）。 */
+export interface AgentLoopPlanStep {
+  step: number
+  tool: string
+  purpose: string
+  expectedObservation?: string
+  status: 'planned' | 'done' | 'failed' | string
+  executedAtStep?: number
+}
+
+/** L4 重规划记录：失败工具与改用的下一步工具（turnAudit.agentLoop.replans[] / plan.revisions[]）。 */
+export interface AgentLoopReplan {
+  afterStep?: number
+  failedTool?: string
+  failedError?: string
+  toStep?: number
+  toTool?: string
+  status?: string
+  kind?: string
+  reason?: string
+  [key: string]: any
+}
+
+export interface AgentLoopPlan {
+  goal?: string
+  steps: AgentLoopPlanStep[]
+  fallbackStrategy?: string
+  source?: string
+  promptVersion?: string
+  model?: string | null
+  revisions?: AgentLoopReplan[]
+  [key: string]: any
+}
+
+export interface AgentLoopTrace {
+  traceVersion?: string
+  steps?: number
+  toolCalls?: number
+  status?: string | null
+  fallbackReason?: string | null
+  plan?: AgentLoopPlan | null
+  replans?: AgentLoopReplan[]
+  replanCount?: number
+  [key: string]: any
+}
+
+export interface AgentTurnAudit {
+  agentLoop?: AgentLoopTrace
+  [key: string]: any
+}
+
+export interface AgentSessionMessage {
+  role: 'user' | 'assistant' | 'system' | string
+  content: string
+}
+
+/** 工作台刷新恢复：最近对话消息 + 最近一回合审计（含 L4 plan/replans）。 */
+export interface AgentSessionHistory {
+  sessionId: string
+  hasSession: boolean
+  messages: AgentSessionMessage[]
+  messageCount: number
+  totalMessages: number
+  truncated: boolean
+  latestTurnAudit: AgentTurnAudit | null
+  turnCount: number
+  lastTaskId: string | null
+  updatedAt: string | null
+  chatSummary?: string | null
+}
+
+export function getAgentSessionHistory(sessionId: string, limit = 20): Promise<AgentSessionHistory> {
+  return apiGet<AgentSessionHistory>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/history?limit=${encodeURIComponent(String(limit))}`,
+  )
+}
+
 export interface AgentChatResponse {
   sessionId: string
   turnId: string
@@ -165,7 +242,7 @@ export interface AgentChatResponse {
   plannedSkills?: string[]
   capabilityPlan?: Record<string, any>
   budget?: Record<string, any>
-  turnAudit?: Record<string, any> | null
+  turnAudit?: AgentTurnAudit | null
   updatedAt?: string
 }
 

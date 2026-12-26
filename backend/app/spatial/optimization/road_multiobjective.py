@@ -119,6 +119,7 @@ def solve_road_multiobjective(
     k: int,
     candidate_candidate_distances: list[list[float | None]] | None = None,
     time_limit_seconds: float = 5.0,
+    allow_travel_only: bool = True,
 ) -> McplpSolution:
     from ortools.sat.python import cp_model
 
@@ -180,6 +181,16 @@ def solve_road_multiobjective(
             status="NO_COVERAGE_GAIN",
             objective_weight=0.0,
             message="存在未满足需求，但候选点无法吸附到路网或在服务阈值内没有可达需求链接；未选择候选点",
+            **status_base,
+        )
+    if not allow_travel_only and not coverage_gain_possible:
+        # For an AUTO-estimated budget with all coverage measures already 100%, a
+        # travel-distance-only improvement is not a new coverage need. Keep explicit
+        # user requests unaffected (default allow_travel_only=True).
+        return McplpSolution(
+            status="NO_UNMET_DEMAND",
+            objective_weight=0.0,
+            message="现状需求点已全部达到服务阈值；自动化预算不将出行距离的小幅改善作为推荐新增的理由",
             **status_base,
         )
 

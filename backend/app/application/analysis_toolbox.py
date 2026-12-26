@@ -8,12 +8,15 @@
 - compose_explanation → ExplanationGenerator.polish（只做语言组织，数字回查仍在生成器内）
 
 任务执行图未改为调用这些工具（仍由既有 17 节点 TaskExecutor 运行）；本模块供 SkillRegistry 白名单工具独立调用/测试。
-缓存为单 Worker 内存，重启清空；不含取消/失效机制（只读派生数据，不改变原始 Provider 数据）。
+缓存为单 Worker 内存 LRU + TTL（按 acquisition_cache_ttl_seconds / acquisition_cache_max_entries），重启清空，避免长期陈旧与无界增长。
 """
 
 from __future__ import annotations
 
 import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 from app.application.map_data_service import AcquisitionOutcome, MapDataService
@@ -32,6 +35,51 @@ from app.spatial.environment.analyzer import analyze_environment
 from app.spatial.geometry.validator import shape_from_geojson
 
 VALID_DATA_LAYERS = ("pharmacies", "roads", "waterways")
+
+
+class _AcquisitionCache:
+    """有界 TTL-LRU 缓存：避免长驻进程内存无界增长与过期采集结果长期复用。"""
+
+    def __init__(self, *, ttl_seconds: float, max_entries: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self.ttl_seconds = max(0.0, float(ttl_seconds))
+        self.max_entries = max(1, int(max_entries))
+        self._clock = clock
+        self._entries: OrderedDict[tuple[str, str, str], tuple[float, AcquisitionOutcome]] = OrderedDict()
+        self._lock = threading.RLock()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def get(self, key: tuple[str, str, str]) -> AcquisitionOutcome | None:
+        if self.ttl_seconds <= 0:
+            return None
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            stored_at, outcome = entry
+            if self._clock() - stored_at > self.ttl_seconds:
+                self._entries.pop(key, None)
+                return None
+            self._entries.move_to_end(key)
+            return outcome
+
+    def put_if_absent(self, key: tuple[str, str, str], outcome: AcquisitionOutcome) -> AcquisitionOutcome:
+        """并发未命中时保留先写入的结果（与旧 setdefault 语义一致）。"""
+        if self.ttl_seconds <= 0:
+            return outcome
+        with self._lock:
+            entry = self._entries.get(key)
+            now = self._clock()
+            if entry is not None and now - entry[0] <= self.ttl_seconds:
+                self._entries.move_to_end(key)
+                return entry[1]
+            self._entries[key] = (now, outcome)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+            return outcome
 
 
 def _dataset_points(dataset: UnifiedDataset | None) -> list[tuple[float, float]]:
@@ -94,8 +142,10 @@ class AnalysisToolbox:
         self.applications = applications
         self.normalizer = normalizer
         self.explainer = explainer
-        self._acquisition_cache: dict[tuple[str, str, str], AcquisitionOutcome] = {}
-        self._lock = threading.RLock()
+        self._acquisition_cache = _AcquisitionCache(
+            ttl_seconds=float(getattr(settings, "acquisition_cache_ttl_seconds", 900.0)),
+            max_entries=int(getattr(settings, "acquisition_cache_max_entries", 16)),
+        )
 
     # ------------------------------------------------------------ map.locate_region
     def locate_region(self, region_id: str) -> dict[str, Any]:
@@ -125,7 +175,7 @@ class AnalysisToolbox:
         layer: str,
         *,
         requested_data_mode: str | None = None,
-        application_type: str = "PHARMACY",
+        application_type: str | None = None,
     ) -> dict[str, Any]:
         if layer not in VALID_DATA_LAYERS:
             raise AppError("DATA_LAYER_UNSUPPORTED", f"未知数据层：{layer}（支持 {', '.join(VALID_DATA_LAYERS)}）", status_code=422)
@@ -134,21 +184,19 @@ class AnalysisToolbox:
             mode = DataMode(mode_text)
         except ValueError as exc:
             raise AppError("DATA_MODE_INVALID", f"不支持的 dataMode：{mode_text}", {"allowed": [m.value for m in DataMode]}, status_code=422) from exc
+        resolved_type = (application_type or "").strip() or self.applications.default_type()
         try:
-            strategy = self.applications.get(application_type)
+            strategy = self.applications.get(resolved_type)
         except Exception as exc:  # noqa: BLE001
-            raise AppError("APPLICATION_UNSUPPORTED", f"不支持的行业：{application_type}", {"applicationType": application_type}, status_code=422) from exc
+            raise AppError("APPLICATION_UNSUPPORTED", f"不支持的行业：{resolved_type}", {"applicationType": resolved_type}, status_code=422) from exc
         region = self.region_service.get_region(region_id)
-        key = (region.regionId, mode.value, application_type)
-        with self._lock:
-            outcome = self._acquisition_cache.get(key)
+        key = (region.regionId, mode.value, strategy.applicationType)
+        outcome = self._acquisition_cache.get(key)
         cache_used = outcome is not None
         if outcome is None:
             # 与任务执行图一致：REAL/AUTO/MOCK 的语义、披露、失败不静默降级均由 MapDataService.acquire 决定
             outcome = self.map_data.acquire(region, mode, strategy)
-            with self._lock:
-                self._acquisition_cache.setdefault(key, outcome)
-                outcome = self._acquisition_cache[key]
+            outcome = self._acquisition_cache.put_if_absent(key, outcome)
         dataset = outcome.datasets.get(layer)
         if dataset is None:
             raise AppError(
@@ -160,7 +208,7 @@ class AnalysisToolbox:
         return {
             "layer": layer,
             "regionId": region.regionId,
-            "applicationType": application_type,
+            "applicationType": strategy.applicationType,
             "requestedDataMode": outcome.requested_mode.value,
             "effectiveDataMode": outcome.effective_mode.value,
             "dataset": dataset.model_dump(mode="json"),
@@ -263,10 +311,11 @@ class AnalysisToolbox:
         roads_dataset: dict[str, Any] | None = None,
         waterways_dataset: dict[str, Any] | None = None,
         demand_anchors_dataset: dict[str, Any] | None = None,
+        application_type: str | None = None,
     ) -> dict[str, Any]:
         """单点评分候选生成（不运行 MCLP；k=0 仅分析现状时不生成候选）。调用既有 generate_demand_grid + generate_candidates。"""
         region = self.region_service.get_region(region_id)
-        strategy = self.applications.get("PHARMACY")
+        strategy = self.applications.get((application_type or "").strip() or self.applications.default_type())
         internal = strategy.internal
         try:
             parsed_pharmacies = UnifiedDataset.model_validate(pharmacies_dataset)

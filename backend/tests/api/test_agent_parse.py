@@ -196,7 +196,8 @@ def test_agent_parse_address_buffer_then_clarification_then_coverage_only(client
     assert candidates["optimizationStatus"] == "SKIPPED_COVERAGE_ONLY"
     assert candidates["selectedCandidateIds"] == []
     layer_ids = [item["layerId"] for item in client.get(f"/api/v1/tasks/{task_id}/layers").json()["data"]["items"]]
-    assert "coverage" in layer_ids and "demand_proxy" in layer_ids and "facilities" in layer_ids
+    assert "coverage" in layer_ids and "facilities" in layer_ids
+    assert "demand_proxy" not in layer_ids
     assert "candidates" not in layer_ids and "candidate_service_areas" not in layer_ids
 
     events = task_events(client, task_id)

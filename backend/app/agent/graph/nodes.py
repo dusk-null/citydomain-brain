@@ -10,12 +10,44 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-import numpy as np
-from pyproj import Transformer
 from shapely.geometry import shape
 from shapely.ops import unary_union
 
+from app.agent.graph.candidate_nodes import CandidateNodesMixin
+from app.agent.graph.evidence_nodes import EvidenceNodesMixin
 from app.agent.graph.finalization_nodes import FinalizationNodesMixin
+from app.agent.graph.helpers import (
+    _baseline_demand_stats as _baseline_demand_stats,
+)
+from app.agent.graph.helpers import (
+    _dataset_points as _dataset_points,
+)
+from app.agent.graph.helpers import (
+    _merge_warnings as _merge_warnings,
+)
+from app.agent.graph.helpers import (
+    _needs_water_fallback as _needs_water_fallback,
+)
+from app.agent.graph.helpers import (
+    _to_metric_points as _to_metric_points,
+)
+from app.agent.graph.helpers import (
+    _union_metric as _union_metric,
+)
+from app.agent.graph.llm_orchestrator import (
+    PIPELINE_ORDER as ORCHESTRATION_PIPELINE_ORDER,
+)
+from app.agent.graph.llm_orchestrator import (
+    TaskOrchestrator,
+    allowed_next_nodes,
+    append_decision,
+    build_decision_revision,
+    deterministic_next_node,
+    now_iso,
+)
+from app.agent.graph.network_nodes import NetworkNodesMixin
+from app.agent.graph.optimization_nodes import OptimizationNodesMixin
+from app.agent.graph.orchestrator import build_task_plan, record_revision
 from app.agent.graph.state import AnalysisState
 from app.agent.registry.capabilities import CapabilityRegistry
 from app.agent.skills.registry import SkillRegistry
@@ -29,19 +61,7 @@ from app.application.workspace import TaskWorkspace
 from app.core.exceptions import AppError, TaskCancelledError
 from app.domain.dataset import UnifiedDataset
 from app.domain.enums import DataMode, TaskStatus
-from app.domain.events import utc_now_iso
-from app.domain.facility_count import reconcile_suggested_facility_count
-from app.domain.provenance import provenance_from_meta
 from app.domain.task import ClarificationFieldModel, ClarificationState
-from app.spatial.accessibility.network import analyze_network_accessibility, build_network_covering_matrix
-from app.spatial.accessibility.walking import (
-    DEFAULT_MAX_SNAP_METERS,
-    build_walking_network,
-    compute_walking_accessibility,
-    evaluate_walking_selection,
-    generate_walking_candidate_seeds,
-)
-from app.spatial.candidates.generator import generate_candidates
 from app.spatial.coordinate.gcj02 import transform_gcj02_to_wgs84
 from app.spatial.coordinate.projection import project_to_metric
 from app.spatial.coverage.euclidean import (
@@ -53,126 +73,16 @@ from app.spatial.coverage.euclidean import (
 from app.spatial.coverage.euclidean import (
     CoverageResult,
 )
-from app.spatial.demand.proxy import generate_demand_grid
-from app.spatial.geometry.validator import shape_from_geojson
 from app.spatial.optimization.mclp import (
     ALGORITHM_NAME as MCLP_NAME,
 )
 from app.spatial.optimization.mclp import (
     ALGORITHM_VERSION as MCLP_VERSION,
 )
-from app.spatial.optimization.mclp import (
-    McplpSolution,
-)
-from app.spatial.optimization.road_multiobjective import (
-    ROAD_MULTI_OBJECTIVE_NAME,
-    ROAD_MULTI_OBJECTIVE_VERSION,
-    solve_road_multiobjective,
-)
 
 logger = logging.getLogger(__name__)
 
-
-def _merge_warnings(existing: list[str] | None, *others: Any) -> list[str]:
-    out: list[str] = []
-    seen: set[str] = set()
-    for source in [existing or [], *others]:
-        if not source:
-            continue
-        items = [source] if isinstance(source, str) else list(source)
-        for item in items:
-            if not item:
-                continue
-            text = str(item)
-            if text not in seen:
-                seen.add(text)
-                out.append(text)
-    return out
-
-
-def _dataset_points(dataset: Any) -> list[tuple[float, float]]:
-    if dataset is None:
-        return []
-    points: list[tuple[float, float]] = []
-    for feature in (dataset.geojson or {}).get("features", []):
-        geom = feature.get("geometry") or {}
-        if geom.get("type") != "Point":
-            continue
-        coords = geom.get("coordinates") or []
-        if len(coords) >= 2:
-            points.append((float(coords[0]), float(coords[1])))
-    return points
-
-
-def _union_metric(dataset: Any, epsg: int) -> Any:
-    if dataset is None or not dataset.geojson:
-        return None
-    geoms = []
-    for feature in dataset.geojson.get("features", []):
-        geom_dict = feature.get("geometry")
-        if not geom_dict:
-            continue
-        try:
-            g = shape(geom_dict)
-            if g.is_empty:
-                continue
-            g_metric, _ = project_to_metric(g, epsg)
-            if not g_metric.is_empty and g_metric.is_valid:
-                geoms.append(g_metric)
-        except Exception:  # noqa: BLE001
-            continue
-    if not geoms:
-        return None
-    try:
-        return unary_union(geoms)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _to_metric_points(points: list[tuple[float, float]], epsg: int) -> np.ndarray:
-    if not points:
-        return np.empty((0, 2), dtype=float)
-    tr = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
-    rows = []
-    for lng, lat in points:
-        x, y = tr.transform(lng, lat)
-        rows.append((x, y))
-    return np.array(rows, dtype=float)
-
-
-def _baseline_demand_stats(
-    demand_points: list[Any],
-    facilities: list[tuple[float, float]],
-    epsg: int,
-    threshold_meters: float,
-) -> tuple[float, float, int, float]:
-    """既有药店对需求代理网格的加权覆盖基线（用于仅现状/覆盖-only 场景，不生成候选点）。"""
-    if not demand_points:
-        return 0.0, 0.0, 0, 0.0
-    demand_xy = np.array([(p.x, p.y) for p in demand_points], dtype=float)
-    demand_w = np.array([p.weight for p in demand_points], dtype=float)
-    total_weight = float(np.sum(demand_w))
-    existing_xy = _to_metric_points(facilities, epsg)
-    baseline_mask = np.zeros(len(demand_xy), dtype=bool)
-    if len(existing_xy):
-        radius_sq = threshold_meters * threshold_meters
-        for start in range(0, len(demand_xy), 500):
-            chunk = demand_xy[start : start + 500]
-            diff = chunk[:, None, :] - existing_xy[None, :, :]
-            dist_sq = np.sum(diff * diff, axis=2)
-            baseline_mask[start : start + 500] = np.any(dist_sq <= radius_sq, axis=1)
-    baseline_weight = float(np.sum(demand_w[baseline_mask])) if len(demand_w) else 0.0
-    ratio = baseline_weight / total_weight if total_weight > 0 else 0.0
-    return total_weight, baseline_weight, int(np.sum(baseline_mask)), ratio
-
-
-def _needs_water_fallback(effective_mode: str, water_metric: Any, water_meta: dict[str, Any] | None) -> bool:
-    """数据完整性策略：仅 provider 明确标记 COMPLETE 且存在精确几何时跳过近似兜底。"""
-    completeness = str((water_meta or {}).get("waterCompleteness") or ("UNAVAILABLE" if water_meta is None else "UNKNOWN"))
-    return effective_mode == "REAL" and (water_metric is None or completeness != "COMPLETE")
-
-
-class WorkflowNodes(FinalizationNodesMixin):
+class WorkflowNodes(NetworkNodesMixin, CandidateNodesMixin, OptimizationNodesMixin, EvidenceNodesMixin, FinalizationNodesMixin):
     def __init__(
         self,
         *,
@@ -199,6 +109,7 @@ class WorkflowNodes(FinalizationNodesMixin):
         self.capabilities = capabilities
         self.skills = skills
         self._workspace_getter = workspace_getter
+        self.task_orchestrator = TaskOrchestrator(self.settings)
 
     # --------------------------------------------------------------- helpers
     def _ws(self, task_id: str) -> TaskWorkspace:
@@ -228,254 +139,6 @@ class WorkflowNodes(FinalizationNodesMixin):
                 status_code=422,
             )
 
-    def _compute_network_access(
-        self,
-        task_id: str,
-        ws: TaskWorkspace,
-        *,
-        threshold: float,
-        epsg: int,
-        existing_xy: np.ndarray,
-        candidate_xy: np.ndarray | None = None,
-        selected_indices: list[int] | None = None,
-        data_mode: str = "REAL",
-    ) -> dict[str, Any]:
-        """阶段 22：基于真实 OSM 道路几何的网络最短路径可达性（辅助指标，不替换欧氏主解）。"""
-        demand_grid = ws.demand_grid
-        roads = ws.datasets.get("roads")
-        if demand_grid is None or roads is None:
-            ws.network_access = {"available": False, "status": "NO_ROAD_OR_DEMAND", "warnings": ["缺少道路或需求网格，未计算网络可达性"]}
-            return ws.network_access
-        try:
-            points = demand_grid.points
-            ws.network_access = analyze_network_accessibility(
-                roads_geojson=roads.geojson,
-                epsg=epsg,
-                demand_xy=np.asarray([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float),
-                demand_weights=np.asarray([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float),
-                facility_xy=existing_xy,
-                candidate_xy=candidate_xy if candidate_xy is not None else np.empty((0, 2), dtype=float),
-                selected_indices=selected_indices or [],
-                threshold_meters=float(threshold),
-                data_mode=data_mode,
-            )
-        except Exception as exc:  # noqa: BLE001 - 辅助指标失败不阻断主流程，必须披露
-            logger.warning("网络可达性分析失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
-            ws.network_access = {
-                "available": False,
-                "status": "NETWORK_ACCESS_FAILED",
-                "warnings": [f"网络可达性分析失败（{type(exc).__name__}），主流程仍使用欧氏覆盖口径"],
-            }
-        return ws.network_access
-
-    def _build_ws_walking_network(self, ws: TaskWorkspace, epsg: int, data_mode: str) -> Any | None:
-        """Build and cache the pedestrian network for REAL tasks; MOCK never masquerades as a real walk network."""
-        if data_mode != "REAL":
-            ws.walking_network = None
-            ws.walking_access = {
-                "available": False,
-                "status": "NOT_APPLICABLE_MOCK",
-                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
-                "version": "2.0.0",
-                "warnings": ["MOCK 模式的模拟道路不用于真实步行可达性评价；主优化显式降级为欧氏距离模式"],
-            }
-            return None
-        if ws.walking_network is not None:
-            return ws.walking_network
-        roads = ws.datasets.get("roads")
-        if roads is None or roads.feature_count == 0 or roads.geojson is None:
-            ws.walking_network = None
-            ws.walking_access = {
-                "available": False,
-                "status": "NO_WALKING_NETWORK",
-                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
-                "version": "2.0.0",
-                "warnings": ["没有可用 OSM 道路几何，无法构建步行网络；主优化显式降级为欧氏距离模式，未伪装步行时间"],
-            }
-            return None
-        water = ws.datasets.get("waterways")
-        bridges = ws.datasets.get("bridges")
-        barriers = ws.datasets.get("walking_barriers")
-        try:
-            network = build_walking_network(
-                roads.geojson,
-                epsg,
-                water_geojson=water.geojson if water is not None else None,
-                bridges_geojson=bridges.geojson if bridges is not None else None,
-                barriers_geojson=barriers.geojson if barriers is not None else None,
-            )
-            ws.walking_network = network
-            return network
-        except Exception as exc:  # noqa: BLE001 - quality failure must be disclosed, not hidden
-            logger.warning("步行网络构建失败 task=%s: %s: %s", ws.task_id, type(exc).__name__, exc)
-            ws.walking_network = None
-            ws.walking_access = {
-                "available": False,
-                "status": "WALKING_NETWORK_BUILD_FAILED",
-                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
-                "version": "2.0.0",
-                "warnings": [f"步行网络构建失败（{type(exc).__name__}）；主优化显式降级为欧氏距离模式"],
-            }
-            return None
-
-    def _compute_ws_walking_accessibility(
-        self,
-        ws: TaskWorkspace,
-        *,
-        threshold: float,
-        epsg: int,
-        existing_xy: np.ndarray,
-        candidate_xy: np.ndarray,
-        data_mode: str,
-        max_snap_meters: float = DEFAULT_MAX_SNAP_METERS,
-    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        network = ws.walking_network
-        if data_mode != "REAL" or network is None or not network.available:
-            access = {
-                "available": False,
-                "status": "NO_WALKING_NETWORK" if data_mode == "REAL" else "NOT_APPLICABLE_MOCK",
-                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
-                "version": "2.0.0",
-                "analysisMode": "WALKING_NETWORK" if data_mode == "REAL" else "NOT_APPLICABLE_MOCK",
-                "warnings": ["缺少可用真实步行网络，主优化显式降级为 EUCLIDEAN_FALLBACK；未估算或伪装步行时间"],
-            }
-            return access, None
-        points = ws.demand_grid.points if ws.demand_grid is not None else []
-        demand_xy = np.asarray([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float)
-        weights = np.asarray([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float)
-        try:
-            access, matrix = compute_walking_accessibility(
-                network,
-                demand_xy=demand_xy,
-                demand_weights=weights,
-                facility_xy=existing_xy,
-                candidate_xy=candidate_xy,
-                threshold_meters=threshold,
-                max_snap_meters=max_snap_meters,
-                data_mode=data_mode,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("步行可达性计算失败 task=%s: %s: %s", ws.task_id, type(exc).__name__, exc)
-            access = {
-                "available": False,
-                "status": "WALKING_ACCESSIBILITY_FAILED",
-                "method": "OSM_WALKING_NETWORK_SHORTEST_PATH",
-                "version": "2.0.0",
-                "warnings": [f"步行可达性计算失败（{type(exc).__name__}）；主优化显式降级为 EUCLIDEAN_FALLBACK"],
-            }
-            return access, None
-        if not access.get("available"):
-            return access, None
-        return access, matrix
-
-    def _solve_network_mclp(
-        self,
-        task_id: str,
-        ws: TaskWorkspace,
-        *,
-        threshold: float,
-        epsg: int,
-        existing_xy: np.ndarray,
-        candidate_result: Any,
-        primary_solution: McplpSolution,
-        k: int,
-        time_limit: float,
-        data_mode: str,
-    ) -> None:
-        """阶段 22：网络最短路径口径的增量 MCLP 辅助模型（与欧氏主解并列披露，不替换主解）。"""
-        network_access = ws.network_access or {"available": False, "status": "NOT_AVAILABLE"}
-        if not network_access.get("available"):
-            network_access["optimization"] = {"available": False, "status": "SKIPPED_NO_NETWORK_ACCESS", "message": "无可用道路网络可达性，未运行网络 MCLP"}
-            ws.network_access = network_access
-            return
-        cands = sorted(candidate_result.candidates, key=lambda c: c.index)
-        if not cands:
-            network_access["optimization"] = {"available": False, "status": "SKIPPED_NO_CANDIDATES", "message": "没有候选点，未运行网络 MCLP"}
-            ws.network_access = network_access
-            return
-        pool_limit = 40
-        pool = sorted(
-            sorted(range(len(cands)), key=lambda i: (-cands[i].score, cands[i].index))[:pool_limit]
-        )
-        if primary_solution.has_solution:
-            pool = sorted({*pool, *[int(i) for i in primary_solution.selected_indices if 0 <= int(i) < len(cands)]})
-        candidate_xy = np.asarray([(c.x, c.y) for c in cands], dtype=float)
-        matrix = build_network_covering_matrix(
-            roads_geojson=ws.datasets["roads"].geojson,
-            epsg=epsg,
-            demand_xy=np.asarray([(p.x, p.y) for p in ws.demand_grid.points], dtype=float),
-            facility_xy=existing_xy,
-            candidate_xy=candidate_xy,
-            candidate_indices=pool,
-            threshold_meters=float(threshold),
-        )
-        if not matrix.get("available") or not matrix.get("poolIndices"):
-            network_access["optimization"] = {
-                "available": False,
-                "status": "SKIPPED_NO_NETWORK_MATCH",
-                "message": "道路网络节点吸附失败或候选池为空，未运行网络 MCLP",
-                "warnings": matrix.get("warnings") or [],
-            }
-            ws.network_access = network_access
-            return
-        demand_weights = [float(p.weight) for p in ws.demand_grid.points]
-        baseline_mask = matrix.get("baselineMask") or []
-        weights = [0.0 if (idx < len(baseline_mask) and baseline_mask[idx]) else w for idx, w in enumerate(demand_weights)]
-        try:
-            skill_result = self.skills.execute(
-                "optimization.solve_mclp",
-                {
-                    "weights": weights,
-                    "covering": matrix["covering"],
-                    "k": int(k),
-                    "timeLimitSeconds": float(time_limit),
-                    "candidateCount": len(pool),
-                },
-                services=self.application,
-                preconditions={},
-            )
-            self._audit_skill(task_id, "run_optimization_network", skill_result)
-            if not skill_result.success or not isinstance(skill_result.output, dict):
-                raise AppError("NETWORK_MCLP_FAILED", f"网络 MCLP 求解工具失败：{(skill_result.error or {}).get('message', '未知错误')}", {"skill": "optimization.solve_mclp"}, status_code=422)
-            summary = skill_result.output["solution"]
-            selected_pool_positions = [int(v) for v in summary.get("selectedIndices", [])]
-            selected_cand_indices = [int(pool[i]) for i in selected_pool_positions if 0 <= i < len(pool)]
-            selected_ids = [cands[i].candidateId for i in selected_cand_indices]
-            total_weight = float(sum(demand_weights))
-            baseline_weight = float(sum(w for idx, w in enumerate(demand_weights) if idx < len(baseline_mask) and baseline_mask[idx]))
-            covered = {idx for idx, flag in enumerate(baseline_mask) if flag}
-            for pos in selected_pool_positions:
-                if 0 <= pos < len(matrix["coveredByCandidate"]):
-                    covered.update(matrix["coveredByCandidate"][pos])
-            after_weight = float(sum(demand_weights[i] for i in covered if i < len(demand_weights)))
-            network_access["optimization"] = {
-                "available": True,
-                "status": str(summary.get("status")),
-                "hasSolution": bool(summary.get("hasSolution")),
-                "objectiveValue": summary.get("objectiveValue"),
-                "selectedCandidateIndices": selected_cand_indices,
-                "selectedCandidateIds": selected_ids,
-                "selectedCount": len(selected_ids),
-                "k": k,
-                "gap": summary.get("gap"),
-                "solveTimeMs": summary.get("solveTimeMs"),
-                "candidatePoolCount": len(pool),
-                "candidatePoolLimit": pool_limit,
-                "demandSnapRatio": matrix.get("demandSnapRatio"),
-                "candidateSnapRatio": matrix.get("candidateSnapRatio"),
-                "baselineNetworkCoverageRatio": round(baseline_weight / total_weight, 6) if total_weight > 0 else 0.0,
-                "networkCoverageRatio": round(after_weight / total_weight, 6) if total_weight > 0 else 0.0,
-                "networkImprovement": round((after_weight - baseline_weight) / total_weight, 6) if total_weight > 0 else 0.0,
-                "message": str(summary.get("message") or ""),
-                "warnings": matrix.get("warnings") or [],
-                "model": "NETWORK_INCREMENTAL_MCLP_CP_SAT",
-                "note": "网络 MCLP 以道路最短路径长度≤服务半径判定覆盖；权重为需求代理权重（非人口）；候选池最多前 40 个单点评分候选（含主解），是辅助对照模型，主推荐仍为欧氏主解。",
-            }
-        except Exception as exc:  # noqa: BLE001 - 辅助模型失败不阻断主流程，显式披露
-            logger.warning("网络 MCLP 求解失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
-            network_access["optimization"] = {"available": False, "status": "NETWORK_MCLP_FAILED", "message": f"{type(exc).__name__}: {exc}"}
-        ws.network_access = network_access
-
     def _audit_skill(self, task_id: str, stage: str, result: Any) -> None:
         """阶段 15：为任务图中经 SkillRegistry 实际执行的工具追加 task audit `skill_call` 记录。"""
         self.store.append_audit(
@@ -504,14 +167,17 @@ class WorkflowNodes(FinalizationNodesMixin):
     def parse_intent(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "PARSING_INTENT")
-        parse_result = self.request_parsing.parse(state.get("user_prompt", ""), state.get("application_type", "PHARMACY"))
+        requested_type = state.get("application_type") or self.applications.default_type()
+        parse_result = self.request_parsing.parse(state.get("user_prompt", ""), requested_type)
         parsed = parse_result.parsed
         # 审计：与 ConversationNodes/AgentParseService 共用同一解析审计结构
         self.store.append_audit(task_id, {"stage": "parse_intent", "kind": "llm_parse", **parse_result.llm_audit})
         if not parse_result.supported:
             raise AppError(
                 "UNSUPPORTED_APPLICATION",
-                parse_result.unsupported_reason or parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景",
+                parse_result.unsupported_reason
+                or parsed.unsupportedReason
+                or f"当前版本仅支持{self.applications.supported_summary()}场景",
                 {"applicationType": "UNSUPPORTED", "requestedApplicationType": state.get("application_type")},
                 status_code=422,
             )
@@ -519,7 +185,7 @@ class WorkflowNodes(FinalizationNodesMixin):
         if parse_result.parse_warning:
             warnings.append(parse_result.parse_warning)
         parsed_intent = {
-            "applicationType": "PHARMACY",
+            "applicationType": requested_type,
             "goal": parsed.goal,
             "confidence": float(parsed.confidence),
             "source": parse_result.parse_source,
@@ -543,7 +209,7 @@ class WorkflowNodes(FinalizationNodesMixin):
     def resolve_parameters(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "RESOLVING_PARAMETERS")
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         explicit = self.store.get_explicit_config(task_id)
         auto = self.store.get_auto_config(task_id)
         governed = self.parameter_governance.resolve_parameters(
@@ -588,7 +254,7 @@ class WorkflowNodes(FinalizationNodesMixin):
         self._checkpoint(task_id)
         if state.get("awaiting_clarification"):
             return {}
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         parameters = state.get("parameters", {})
         errors = validate_governed_parameters(strategy, parameters, require_all=True)
         if errors:
@@ -616,7 +282,7 @@ class WorkflowNodes(FinalizationNodesMixin):
     def plan_capabilities(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "PLANNING")
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         # 规划阶段仅检查静态前置条件；执行节点会按真实数据再次检查
         plan_context: dict[str, Any] = {}
         for cap in self.capabilities.capabilities.values():
@@ -630,6 +296,294 @@ class WorkflowNodes(FinalizationNodesMixin):
         }
         plan["note"] = "规划阶段的 capabilities.selected 为静态注册结果；各执行节点在运行前再次检查真实前置条件"
         return {"algorithm_plan": plan}
+
+    def orchestrate_plan(self, state: AnalysisState) -> dict[str, Any]:
+        """任务内部 GIS 节点动态编排：生成 task_plan，后续节点按计划条件路由（k=0 跳过组合优化）。"""
+        task_id = state["task_id"]
+        self._enter(task_id, "ORCHESTRATING_TASK")
+        ws = self._ws(task_id)
+        plan = build_task_plan(
+            dict(state),
+            facility_label=self.applications.get(
+                state.get("application_type") or self.applications.default_type()
+            ).facilityLabel,
+        )
+        ws.task_plan = plan
+        self.publisher.publish(
+            task_id,
+            "task_plan_created",
+            {
+                "planVersion": plan["version"],
+                "coverageOnly": plan["coverageOnly"],
+                "optimizationMode": plan["optimizationMode"],
+                "steps": [
+                    {"step": step["step"], "node": step["node"], "mode": step["mode"], "reason": step["reason"]}
+                    for step in plan["steps"]
+                ],
+                "dataSources": plan["dataSources"],
+                "layerPlan": plan["layerPlan"],
+                "revision": plan["revision"],
+            },
+        )
+        # 计划本体写入 state/workspace、SSE task_plan_created 事件与 result.taskPlan；
+        # 不写入 LLM/skill audit log，保持 audit 记录 llm_parse + skill_call + explanation/validation 的既有契约。
+        return {"task_plan": plan, "last_executed_node": "orchestrate_plan"}
+
+    # ------------------------------------------------- LLM 任务内节点级编排
+    @staticmethod
+    def _orchestration_observations(ws: TaskWorkspace, state: AnalysisState) -> dict[str, Any]:
+        observations: dict[str, Any] = {}
+        region = ws.region
+        if region is not None:
+            area = float(getattr(region, "areaSquareMeters", 0) or 0)
+            observations["region"] = {
+                "name": region.name or region.formattedAddress,
+                "areaKm2": round(area / 1_000_000.0, 2) if area else None,
+                "radiusMeters": getattr(region, "radiusMeters", None),
+            }
+        datasets = ws.datasets or {}
+        pharmacies = datasets.get("pharmacies")
+        if pharmacies is not None:
+            observations["facilityCount"] = int(pharmacies.feature_count)
+        coverage_metrics = state.get("coverage_metrics")
+        if isinstance(coverage_metrics, dict) and coverage_metrics:
+            observations["coverage"] = {
+                key: coverage_metrics.get(key)
+                for key in ("areaCoverageRatio", "thresholdMeters", "facilityCount")
+                if key in coverage_metrics
+            }
+        candidates_summary = state.get("candidates_summary")
+        if isinstance(candidates_summary, dict) and candidates_summary:
+            observations["candidates"] = {
+                key: candidates_summary.get(key)
+                for key in ("candidateCount", "skipped", "coverageOnly")
+                if key in candidates_summary
+            }
+        optimization_summary = state.get("optimization_summary")
+        if isinstance(optimization_summary, dict) and optimization_summary:
+            observations["optimization"] = {
+                key: optimization_summary.get(key)
+                for key in ("status", "selectedCount", "skipped")
+                if key in optimization_summary
+            }
+        warnings = [str(item)[:160] for item in (state.get("warnings") or []) if item]
+        if warnings:
+            observations["warningsPreview"] = warnings[:3]
+        return observations
+
+    def _record_retry_decision(
+        self,
+        state: dict[str, Any],
+        *,
+        node_name: str,
+        exc: AppError,
+        decision: dict[str, Any],
+        hints: dict[str, Any],
+    ) -> dict[str, Any]:
+        task_id = state.get("task_id")
+        ws = self._ws(task_id) if task_id else None
+        plan = state.get("task_plan") if isinstance(state.get("task_plan"), dict) else None
+        if not isinstance(plan, dict) and ws is not None and isinstance(getattr(ws, "task_plan", None), dict):
+            plan = ws.task_plan
+        if not isinstance(plan, dict):
+            plan = {"orchestration": {"decisions": []}}
+        previous_pref = str(hints.get("poiSourcePreference") or "AUTO").upper()
+        next_pref = str(decision.get("sourcePreference") or "AUTO").upper()
+        entry: dict[str, Any] = {
+            "at": now_iso(),
+            "afterNode": node_name,
+            "action": decision.get("action"),
+            "nextNode": node_name,
+            "source": decision.get("source"),
+            "reason": decision.get("reason"),
+            "sourcePreference": next_pref,
+            "fromSource": previous_pref,
+            "toSource": next_pref if next_pref != "AUTO" else None,
+            "errorCode": exc.code,
+            "errorMessage": str(exc.message)[:240],
+            "promptVersion": decision.get("promptVersion"),
+            "model": decision.get("model"),
+            "fallbackReason": decision.get("fallbackReason"),
+        }
+        if decision.get("tokenUsage"):
+            entry["tokenUsage"] = decision["tokenUsage"]
+        append_decision(plan, entry)
+        if decision.get("action") == "retry":
+            revision = record_revision(
+                plan,
+                node=node_name,
+                kind="NODE_RETRY",
+                reason=str(decision.get("reason") or f"{node_name} 失败后切换数据源重试").strip(),
+                decidedBy=str(decision.get("source") or "DETERMINISTIC"),
+                fromSource=previous_pref,
+                toSource=next_pref,
+                errorCode=exc.code,
+                errorMessage=str(exc.message)[:240],
+                orchestrationVersion=str(decision.get("promptVersion") or ""),
+            )
+            if ws is not None:
+                ws.task_plan = plan
+            if task_id:
+                self.publisher.publish(task_id, "task_plan_revised", {"revision": revision, "taskPlan": plan})
+        elif task_id and decision.get("source") == "LLM":
+            self.publisher.publish(task_id, "task_plan_revised", {"revision": None, "taskPlan": plan})
+        return plan
+
+    def wrap_retryable_node(
+        self,
+        node_name: str,
+        fn: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> Callable[[dict[str, Any]], dict[str, Any]]:
+        """节点失败时询问 LLM 编排器是否切换数据源重试；LLM 不可用/决定失败则原样抛出。"""
+
+        def wrapped(state: dict[str, Any]) -> dict[str, Any]:
+            max_retries = max(0, int(getattr(self.settings, "agent_task_orchestration_max_retries", 1)))
+            attempts = 0
+            hints = dict(state.get("orchestration_hints") or {})
+            local_state: dict[str, Any] = dict(state)
+            local_state["orchestration_hints"] = hints
+            while True:
+                try:
+                    update = fn(local_state)
+                    break
+                except AppError as exc:
+                    if attempts >= max_retries or not self.task_orchestrator.available:
+                        raise
+                    decision = self.task_orchestrator.decide_after_failure(
+                        node=node_name,
+                        error_code=exc.code,
+                        error_message=exc.message,
+                        attempt=attempts + 1,
+                        max_retries=max_retries,
+                        current_source_preference=str(hints.get("poiSourcePreference") or "AUTO"),
+                        state=local_state,
+                    )
+                    plan = self._record_retry_decision(local_state, node_name=node_name, exc=exc, decision=decision, hints=hints)
+                    local_state["task_plan"] = plan
+                    if decision.get("action") != "retry":
+                        raise
+                    attempts += 1
+                    preference = str(decision.get("sourcePreference") or "OSM").upper()
+                    previous = str(hints.get("poiSourcePreference") or "AUTO").upper()
+                    if preference not in {"AMAP", "OSM"} or preference == previous:
+                        raise
+                    hints["poiSourcePreference"] = preference
+                    local_state = dict(local_state)
+                    local_state["orchestration_hints"] = hints
+            if not isinstance(update, dict):
+                update = {}
+            update = dict(update)
+            update["last_executed_node"] = node_name
+            if hints:
+                update["orchestration_hints"] = hints
+            if isinstance(local_state.get("task_plan"), dict):
+                update["task_plan"] = local_state["task_plan"]
+            return update
+
+        wrapped.__name__ = getattr(fn, "__name__", node_name)
+        return wrapped
+
+    def orchestrate_next(self, state: AnalysisState) -> dict[str, Any]:
+        """任务内节点级自主编排：每完成一个节点后决定下一步（保持 DAG 前驱约束与安全跳过规则）。"""
+        task_id = state["task_id"]
+        self._checkpoint(task_id)
+        ws = self._ws(task_id)
+        last = str(state.get("last_executed_node") or "orchestrate_plan")
+        if last == "persist_result":
+            return {"orchestration_next": "END"}
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
+        plan = state.get("task_plan") if isinstance(state.get("task_plan"), dict) else None
+        if not isinstance(plan, dict) and isinstance(getattr(ws, "task_plan", None), dict):
+            plan = ws.task_plan
+        if not isinstance(plan, dict):
+            plan = build_task_plan(dict(state), facility_label=strategy.facilityLabel)
+
+        completed_nodes = [str(node) for node in (state.get("completed_nodes") or [])]
+        if last in ORCHESTRATION_PIPELINE_ORDER and last not in completed_nodes:
+            completed_nodes.append(last)
+        elif last == "orchestrate_plan" and last not in completed_nodes:
+            completed_nodes.append(last)
+
+        allowed = allowed_next_nodes(last, dict(state), completed_nodes)
+        deterministic = deterministic_next_node(last, dict(state))
+        if not allowed:
+            # 没有合法后继：若流程已完成则结束；否则暴露内部错误，不伪造成功
+            if last == "persist_result" or state.get("summary") is not None:
+                return {"task_plan": plan, "orchestration_next": "END", "completed_nodes": completed_nodes}
+            raise AppError("TASK_ORCHESTRATION_FAILED", f"节点 {last} 之后不存在合法后继节点", {"node": last, "completedNodes": completed_nodes}, status_code=500)
+        if deterministic not in allowed:
+            deterministic = allowed[0]
+        observations = self._orchestration_observations(ws, state)
+        decision = self.task_orchestrator.decide_next(
+            current_node=last,
+            allowed_next=allowed,
+            deterministic_next=deterministic,
+            state=dict(state),
+            observations=observations,
+            facility_label=strategy.facilityLabel,
+        )
+        next_node = str(decision.get("nextNode") or deterministic)
+        if next_node not in allowed:
+            decision["fallbackReason"] = f"INVALID_NEXT_NODE:{next_node}"
+            decision["source"] = "DETERMINISTIC"
+            decision["action"] = "next"
+            next_node = deterministic
+        hints = dict(state.get("orchestration_hints") or {})
+        preference = str(decision.get("sourcePreference") or "AUTO").upper()
+        data_mode = str(state.get("requested_data_mode") or "REAL").upper()
+        if last == "orchestrate_plan" and data_mode != "MOCK":
+            if preference in {"AMAP", "OSM"}:
+                hints["poiSourcePreference"] = preference
+                data_sources = plan.setdefault("dataSources", {})
+                data_sources["sourcePreference"] = preference
+                data_sources["effectivePreference"] = "OSM_OVERPASS" if preference == "OSM" else "AMAP_ONLY"
+            elif preference == "AUTO":
+                hints.pop("poiSourcePreference", None)
+        else:
+            preference = "AUTO"
+        entry: dict[str, Any] = {
+            "at": now_iso(),
+            "afterNode": last,
+            "action": decision.get("action") or "next",
+            "nextNode": next_node,
+            "deterministicNext": deterministic,
+            "allowedNext": allowed,
+            "source": decision.get("source"),
+            "reason": decision.get("reason"),
+            "sourcePreference": preference,
+            "promptVersion": decision.get("promptVersion"),
+            "model": decision.get("model"),
+            "fallbackReason": decision.get("fallbackReason"),
+            "elapsedMs": decision.get("elapsedMs"),
+        }
+        if decision.get("tokenUsage"):
+            entry["tokenUsage"] = decision["tokenUsage"]
+        append_decision(plan, entry)
+        revision = build_decision_revision(
+            plan,
+            node=last,
+            decision={**decision, "nextNode": next_node, "sourcePreference": preference},
+            deterministic_next=deterministic,
+            allowed_next=allowed,
+        )
+        if revision is not None:
+            skipped = revision.get("skippedNodes") if isinstance(revision.get("skippedNodes"), list) else []
+            if skipped:
+                for step in plan.get("steps") or []:
+                    if isinstance(step, dict) and step.get("node") in skipped and step.get("mode") != "SKIP":
+                        step["mode"] = "SKIP"
+                        step["status"] = "SKIPPED"
+                        step["reason"] = f"{step.get('reason') or ''}（任务编排器跳过：{decision.get('reason') or ''}）".strip()
+            ws.task_plan = plan
+            self.publisher.publish(task_id, "task_plan_revised", {"revision": revision, "taskPlan": plan})
+        else:
+            ws.task_plan = plan
+        return {
+            "task_plan": plan,
+            "completed_nodes": completed_nodes,
+            "orchestration_next": next_node,
+            "orchestration_hints": hints,
+        }
 
     def acquire_region_data(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
@@ -685,7 +639,7 @@ class WorkflowNodes(FinalizationNodesMixin):
     def normalize_spatial_data(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "ACQUIRING_DATA")
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         ws = self._ws(task_id)
         region = ws.region
         if region is None:
@@ -696,8 +650,32 @@ class WorkflowNodes(FinalizationNodesMixin):
             "data_acquisition_started",
             {"requestedDataMode": requested.value, "applicationType": strategy.applicationType},
         )
-        outcome = self.map_data.acquire(region, requested, strategy)
+        preference = str((state.get("orchestration_hints") or {}).get("poiSourcePreference") or "").upper()
+        if preference in {"AMAP", "OSM"}:
+            # 任务编排器选择的数据源偏好：只在明确指定时传入，保持旧调用方/测试替身的 3 参数签名兼容
+            outcome = self.map_data.acquire(region, requested, strategy, prefer_poi_source=preference)
+        else:
+            outcome = self.map_data.acquire(region, requested, strategy)
         self._checkpoint(task_id)
+        # 任务内动态编排修订：数据源切换（如高德 POI 无结果 → OSM Overpass 备用真实源）写入计划并披露
+        task_plan = state.get("task_plan")
+        if (
+            isinstance(task_plan, dict)
+            and isinstance(outcome.fallback, dict)
+            and outcome.fallback.get("kind") == "DATA_SOURCE_SWITCH"
+        ):
+            revision = record_revision(
+                task_plan,
+                node="normalize_spatial_data",
+                kind="DATA_SOURCE_SWITCH",
+                reason=str(outcome.fallback.get("reason") or "主数据源无结果，切换到备用真实数据源"),
+                fromSource=outcome.fallback.get("from"),
+                toSource=outcome.fallback.get("to"),
+                featureCount=outcome.fallback.get("featureCount"),
+                semantics=outcome.fallback.get("semantics"),
+            )
+            ws.task_plan = task_plan
+            self.publisher.publish(task_id, "task_plan_revised", {"revision": revision, "taskPlan": task_plan})
         self.store.update_task(
             task_id,
             lambda t: (
@@ -713,6 +691,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                 "requestedDataMode": outcome.requested_mode.value,
                 "effectiveDataMode": outcome.effective_mode.value,
                 "fallback": outcome.fallback,
+                "dataSourceSwitch": outcome.fallback if isinstance(outcome.fallback, dict) and outcome.fallback.get("kind") == "DATA_SOURCE_SWITCH" else None,
                 "datasets": raw_metadata,
                 "timings": outcome.timings,
                 "warnings": outcome.warnings,
@@ -757,12 +736,35 @@ class WorkflowNodes(FinalizationNodesMixin):
             [w for ds in normalized.values() for w in ds.warnings],
         )
         pharmacies = normalized.get("pharmacies")
-        if pharmacies is None or pharmacies.feature_count == 0:
+        if pharmacies is None:
+            from app.application.actionable_diagnostics import diagnose_missing_facilities, missing_facility_failure_details
+
+            diagnosis = diagnose_missing_facilities(
+                self.map_data,
+                region,
+                facility_label=strategy.facilityLabel,
+                keywords=tuple(strategy.diagnostic_keywords),
+            )
             raise AppError(
                 "DATA_INSUFFICIENT",
-                "按分析区域裁剪后未匹配到任何药店 POI，无法进行覆盖分析；未使用模拟数据替代",
-                {"datasetId": pharmacies.dataset_id if pharmacies else None, "regionId": region.regionId},
+                f"按分析区域裁剪后未匹配到任何{strategy.facilityLabel} POI，无法进行覆盖分析；未使用模拟数据替代"
+                + diagnosis["messageSuffix"],
+                missing_facility_failure_details(
+                    diagnosis["actionable"],
+                    {"datasetId": pharmacies.dataset_id if pharmacies else None, "regionId": region.regionId},
+                ),
                 status_code=422,
+            )
+        if pharmacies.feature_count == 0:
+            # Zero existing facilities is a real observation in underserved areas and a
+            # legitimate starting point for site selection: baseline coverage=0, all
+            # demand is unmet, candidates come from the uncovered region/road network.
+            warnings = _merge_warnings(
+                warnings,
+                [
+                    f"分析区域内真实检索到 0 家既有{strategy.facilityLabel}：以 0 家现状基线继续，"
+                    "可基于需求代理与候选点推荐新增选址；未使用模拟数据替代"
+                ],
             )
         self.publisher.publish(
             task_id,
@@ -824,12 +826,14 @@ class WorkflowNodes(FinalizationNodesMixin):
     def select_algorithm(self, state: AnalysisState) -> dict[str, Any]:
         task_id = state["task_id"]
         self._enter(task_id, "SELECTING_ALGORITHM")
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         ws = self._ws(task_id)
         availability = {
             "region": ws.region is not None,
             "datasets": bool(ws.datasets),
-            "pharmacies": bool(ws.datasets.get("pharmacies") and ws.datasets["pharmacies"].feature_count > 0),
+            # Dataset presence is enough: an explicit 0-facility real dataset is a valid
+            # zero baseline for coverage (0%) and for site-selection optimization.
+            "pharmacies": bool(ws.datasets.get("pharmacies")),
             "threshold": state.get("parameters", {}).get("serviceThresholdMeters", {}).get("effectiveValue") is not None,
         }
         self._require("euclidean_coverage", availability)
@@ -846,7 +850,7 @@ class WorkflowNodes(FinalizationNodesMixin):
                     "bufferResolution": internal.get("bufferResolution", 16),
                     "metricCrs": ws.region.metricCrs,
                 },
-                "reason": "药店服务半径阈值已校验；MVP 采用明确标注的欧氏距离缓冲区覆盖，网络覆盖未启用",
+                "reason": f"{strategy.facilityLabel}服务半径阈值已校验；MVP 采用明确标注的欧氏距离缓冲区覆盖，网络覆盖未启用",
             },
             "scoring": {
                 "name": "SINGLE_POINT_WEIGHTED_SCORE",
@@ -918,9 +922,13 @@ class WorkflowNodes(FinalizationNodesMixin):
         self._enter(task_id, "COVERAGE_ANALYSIS")
         ws = self._ws(task_id)
         region = ws.region
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         if region is None or not ws.datasets.get("pharmacies"):
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "覆盖分析缺少区域或药店数据", status_code=422)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+            raise AppError(
+                "SPATIAL_ANALYSIS_FAILED",
+                f"覆盖分析缺少区域或{strategy.facilityLabel}数据",
+                status_code=422,
+            )
         threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
         # 阶段 12：覆盖分析改由白名单 Skill `coverage.euclidean`（Registry）执行；
         # includeGeometry=true 返回米制 GeoJSON 以重建既有 CoverageResult，供后续候选/MCLP 使用（不改变算法）。
@@ -1012,1290 +1020,5 @@ class WorkflowNodes(FinalizationNodesMixin):
             return unary_union(buffers)
         except Exception:  # noqa: BLE001
             return None
-
-    def generate_candidates(self, state: AnalysisState) -> dict[str, Any]:
-        task_id = state["task_id"]
-        self._enter(task_id, "GENERATING_CANDIDATES")
-        ws = self._ws(task_id)
-        region = ws.region
-        coverage = ws.coverage
-        if region is None or coverage is None:
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "候选点生成缺少覆盖分析结果", status_code=422)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        internal = strategy.internal
-        self._require(
-            "candidate_scoring",
-            {"region": True, "datasets": bool(ws.datasets), "uncovered_area": True, "demand_grid": True},
-        )
-        epsg = coverage.metric_epsg
-        facilities = _dataset_points(ws.datasets["pharmacies"])
-        anchors = _dataset_points(ws.datasets.get("demand_anchors"))
-        region_geom = shape_from_geojson(region.geometry)
-        threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
-        effective_mode = str(state.get("effective_data_mode") or "REAL")
-
-        demand_grid = generate_demand_grid(
-            region_geom,
-            spacing_meters=float(internal.get("demandGridMeters", 250.0)),
-            max_points=int(internal.get("maxDemandPoints", 1800)),
-            anchors_lnglat=anchors if anchors else None,
-            anchor_influence_radius_meters=float(internal.get("demandAnchorInfluenceRadiusMeters", 800.0)),
-            weight_floor=float(internal.get("demandWeightFloor", 0.25)),
-            anchor_source_label=("MOCK 演示需求锚点密度代理（模拟生成，非真实数据、非人口数据）" if effective_mode == "MOCK" else None),
-            epsg=epsg,
-            check_cancel=lambda: self._checkpoint(task_id),
-        )
-        ws.demand_grid = demand_grid
-        self._checkpoint(task_id)
-        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
-        # 阶段 22：生成需求代理网格后，用真实 OSM 道路几何计算现状网络最短路径可达性（k=0 也保留）
-        self._compute_network_access(
-            task_id,
-            ws,
-            threshold=threshold,
-            epsg=epsg,
-            existing_xy=_to_metric_points(facilities, epsg),
-            data_mode=str(state.get("effective_data_mode") or "REAL"),
-        )
-
-        if k == 0:
-            # 仅分析现状（newFacilityCount=0）：生成需求代理基线，但不生成候选点、不做单点评分与 MCLP
-            total_weight, baseline_weight, baseline_points, baseline_ratio = _baseline_demand_stats(
-                demand_grid.points, facilities, epsg, threshold
-            )
-            demand_payload = {
-                "basis": demand_grid.basis,
-                "basisLabel": demand_grid.basis_label,
-                "isProxy": True,
-                "notPopulation": True,
-                "demandPointCount": len(demand_grid.points),
-                "spacingMeters": round(demand_grid.spacing_meters, 2),
-                "anchorCount": demand_grid.anchor_count,
-                "totalDemandWeight": round(total_weight, 6),
-                "totalUncoveredWeight": round(max(0.0, total_weight - baseline_weight), 6),
-                "baselineCoveredWeight": round(baseline_weight, 6),
-                "baselineCoveredPoints": baseline_points,
-                "baselineCoverageRatio": round(baseline_ratio, 6),
-                "warnings": list(demand_grid.warnings),
-            }
-            scoring_payload = {
-                "version": strategy.scoring_version,
-                "weightsOriginal": strategy.weights,
-                "weightsApplied": {},
-                "unavailableDimensions": [],
-                "note": "仅分析现状（newFacilityCount=0）：未生成候选点、未启用单点评分与组合优化",
-            }
-            candidate_payload = {
-                "taskId": task_id,
-                "coordinateSystem": "WGS84",
-                "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
-                "items": [],
-                "candidateCount": 0,
-                "suggestedFacilityCount": 0,
-                "selectedFacilityCount": 0,
-                "candidateAudit": {
-                    "rawCandidateCount": None,
-                    "afterRegionFilterCount": None,
-                    "afterConstraintFilterCount": None,
-                    "afterDeduplicationCount": None,
-                    "afterGeometryValidationCount": None,
-                    "finalCandidateCount": 0,
-                    "mclpInputCandidateCount": None,
-                    "mclpSelectedCount": None,
-                    "filterReasonCounts": {},
-                    "stages": [
-                        {"stage": "RAW_GENERATION", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
-                        {"stage": "MCLP_INPUT", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
-                        {"stage": "MCLP_SELECTION", "executed": False, "count": None, "reason": "COVERAGE_ONLY"},
-                    ],
-                    "notes": "newFacilityCount=0 的用户显式覆盖-only分析：候选生成与 MCLP 均未执行，未执行阶段为 null。",
-                },
-                "selectionMethod": "NONE_COVERAGE_ONLY",
-                "algorithmName": MCLP_NAME,
-                "algorithmVersion": MCLP_VERSION,
-                "optimizationStatus": "SKIPPED_COVERAGE_ONLY",
-                "optimizationSummary": None,
-                "optimizationMessage": "newFacilityCount=0：仅分析现状覆盖，不启用候选点生成与组合优化",
-                "selectedCandidateIds": [],
-                "selectedCount": 0,
-                "requestedFacilityCount": 0,
-                "whatIf": [],
-                "coverageOnly": True,
-                "scoring": scoring_payload,
-                "demandGrid": demand_payload,
-                "baselineCoverageRatio": round(baseline_ratio, 6),
-                "limitations": list(strategy.disclaimers),
-                "generatedAt": utc_now_iso(),
-            }
-            ws.candidate_result = None
-            ws.candidate_payload = candidate_payload
-            ws.selection_method = "NONE_COVERAGE_ONLY"
-            warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings)
-            self.publisher.publish(
-                task_id,
-                "candidates_generated",
-                {
-                    "candidateCount": 0,
-                    "skipped": True,
-                    "coverageOnly": True,
-                    "reason": "newFacilityCount=0：仅分析现状，不启用候选点生成与选址评分",
-                    "demandGrid": demand_payload,
-                    "scoring": scoring_payload,
-                },
-            )
-            return {
-                "candidates_summary": {
-                    "candidateCount": 0,
-                    "skipped": True,
-                    "coverageOnly": True,
-                    "singlePointTopIds": [],
-                    "scoring": scoring_payload,
-                    "demandGrid": demand_payload,
-                },
-                "warnings": warnings,
-            }
-
-        water_metric = _union_metric(ws.datasets.get("waterways"), epsg)
-        roads_metric = _union_metric(ws.datasets.get("roads"), epsg)
-        fallback_water_warnings: list[str] = []
-        water_dataset = ws.datasets.get("waterways")
-        water_meta = (water_dataset.meta if water_dataset is not None else {}) or {}
-        water_completeness = str(water_meta.get("waterCompleteness") or ("UNAVAILABLE" if water_dataset is None else "UNKNOWN"))
-        # 不能因为存在一条河流就认为整个区域水体完整：只有 provider 明确返回 COMPLETE 才跳过近似兜底。
-        needs_water_fallback = _needs_water_fallback(str(state.get("effective_data_mode") or "REAL"), water_metric, water_meta)
-        if needs_water_fallback:
-            fallback_radius = float(internal.get("waterPoiFallbackRadiusMeters", 250.0))
-            fallback_metric = self._amap_water_exclusion_metric(ws, epsg, fallback_radius)
-            if fallback_metric is not None:
-                had_exact_water = water_metric is not None and not water_metric.is_empty
-                water_metric = unary_union([water_metric, fallback_metric]) if had_exact_water else fallback_metric
-                fallback_water_warnings.append(
-                    f"OSM 水系数据{'不完整' if had_exact_water else '缺失或为空'}（completeness={water_completeness}）："
-                    f"已{'额外' if had_exact_water else ''}用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带作为候选点水体排除近似"
-                    "（只用于避开明显公园/湖面，不等同真实水体边界；近似范围不等同精确湖泊边界）"
-                )
-                if water_dataset is not None:
-                    updated_meta = dict(water_meta)
-                    updated_meta["waterFallbackApplied"] = True
-                    updated_meta["approximateWaterExclusion"] = True
-                    provenance = dict(updated_meta.get("provenance") or {})
-                    if provenance:
-                        provenance["approximate"] = True
-                        provenance["degradationReason"] = "；".join(
-                            part for part in (str(provenance.get("degradationReason") or ""), fallback_water_warnings[-1]) if part
-                        )
-                        updated_meta["provenance"] = provenance
-                    water_dataset.meta = updated_meta
-                    water_dataset.warnings = [*water_dataset.warnings, fallback_water_warnings[-1]]
-                    water_dataset.quality_status = "DEGRADED" if water_dataset.feature_count > 0 else "INSUFFICIENT"
-            else:
-                fallback_water_warnings.append(
-                    f"OSM 水系数据不完整或缺失（completeness={water_completeness}）且高德公园/湖泊 POI 兜底无可用约束："
-                    "候选点未完整执行水体排除，可能落在湖区/公园，须实地核查"
-                )
-        effective_mode = str(state.get("effective_data_mode") or "REAL")
-        self._build_ws_walking_network(ws, epsg, effective_mode)
-        road_seed_points: list[tuple[float, float]] = []
-        if effective_mode == "REAL" and ws.walking_network is not None and ws.walking_network.available:
-            try:
-                effective_existing_xy = _to_metric_points(facilities, epsg)
-                seed_demand_xy = np.asarray([(p.x, p.y) for p in demand_grid.points], dtype=float) if demand_grid.points else np.empty((0, 2), dtype=float)
-                seed_weights = np.asarray([p.weight for p in demand_grid.points], dtype=float) if demand_grid.points else np.empty(0, dtype=float)
-                baseline_walk, _baseline_matrix = compute_walking_accessibility(
-                    ws.walking_network,
-                    demand_xy=seed_demand_xy,
-                    demand_weights=seed_weights,
-                    facility_xy=effective_existing_xy,
-                    candidate_xy=np.empty((0, 2), dtype=float),
-                    threshold_meters=threshold,
-                    max_snap_meters=float(strategy.internal.get("walkingMaxSnapMeters", DEFAULT_MAX_SNAP_METERS)),
-                    data_mode=effective_mode,
-                )
-                blind_xy: list[tuple[float, float]] = []
-                blind_weights: list[float] = []
-                for rec in baseline_walk.get("demandRecords") or []:
-                    idx = int(rec.get("demandIndex", -1))
-                    if 0 <= idx < len(seed_demand_xy) and rec.get("snapped") and not rec.get("baselineCovered"):
-                        blind_xy.append((float(seed_demand_xy[idx][0]), float(seed_demand_xy[idx][1])))
-                        blind_weights.append(float(seed_weights[idx]))
-                # 真实路网服务盲点优先；若所有可吸附需求已覆盖，则仍沿道路采样所有需求影响。
-                if blind_xy:
-                    seed_demand_xy = np.asarray(blind_xy, dtype=float)
-                    seed_weights = np.asarray(blind_weights, dtype=float)
-                road_seed_points = generate_walking_candidate_seeds(
-                    ws.walking_network,
-                    coverage.region_metric,
-                    grid_spacing_meters=float(internal.get("candidateGridMeters", 500.0)),
-                    max_candidates=int(internal.get("maxCandidates", 80)),
-                    demand_xy=seed_demand_xy,
-                    demand_weights=seed_weights,
-                    water_metric=water_metric,
-                    existing_xy=effective_existing_xy,
-                    min_distance_to_existing_meters=float(internal.get("minDistanceToExistingMeters", 80.0)),
-                    demand_influence_meters=max(100.0, min(1000.0, threshold * 0.75)),
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("路网候选种子生成失败 task=%s: %s: %s", task_id, type(exc).__name__, exc)
-                road_seed_points = []
-        candidate_result = generate_candidates(
-            uncovered_metric=coverage.uncovered_metric,
-            epsg=epsg,
-            existing_lnglat=facilities,
-            demand_points=demand_grid.points,
-            threshold_meters=threshold,
-            grid_spacing_meters=float(internal.get("candidateGridMeters", 500.0)),
-            max_candidates=int(internal.get("maxCandidates", 80)),
-            min_distance_to_existing_meters=float(internal.get("minDistanceToExistingMeters", 80.0)),
-            water_exclusion_buffer_meters=float(internal.get("waterExclusionBufferMeters", 30.0)),
-            water_metric=water_metric,
-            roads_metric=roads_metric,
-            scoring_weights=strategy.weights,
-            scoring_version=strategy.scoring_version,
-            road_score_decay_meters=float(internal.get("roadScoreDecayMeters", 300.0)),
-            facility_label=strategy.facilityLabel,
-            limitations_common=strategy.disclaimers,
-            region_metric=coverage.region_metric,
-            road_candidate_points_metric=road_seed_points if road_seed_points else None,
-            check_cancel=lambda: self._checkpoint(task_id),
-        )
-        ws.candidate_result = candidate_result
-        warnings = _merge_warnings(state.get("warnings"), demand_grid.warnings, fallback_water_warnings, candidate_result.warnings)
-        candidate_summary = {
-            "candidateCount": len(candidate_result.candidates),
-            "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
-            "candidateAudit": candidate_result.audit,
-            "scoring": {
-                "weightsOriginal": candidate_result.weights_original,
-                "weightsApplied": candidate_result.weights_applied,
-                "unavailableDimensions": candidate_result.unavailable_dimensions,
-                "version": candidate_result.scoringVersion,
-            },
-            "hardConstraints": candidate_result.hardConstraints,
-        }
-        demand_summary = {
-            "pointCount": len(demand_grid.points),
-            "spacingMeters": round(demand_grid.spacing_meters, 2),
-            "basis": demand_grid.basis,
-            "basisLabel": demand_grid.basis_label,
-            "anchorCount": demand_grid.anchor_count,
-            "totalWeight": demand_grid.total_weight,
-            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
-            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
-            "isProxy": True,
-            "notPopulation": True,
-        }
-        self.publisher.publish(
-            task_id,
-            "candidates_generated",
-            {
-                "candidateCount": len(candidate_result.candidates),
-                "candidateAudit": candidate_result.audit,
-                "singlePointTopIds": [c.candidateId for c in candidate_result.candidates[:5]],
-                "demandGrid": demand_summary,
-                "scoring": candidate_summary["scoring"],
-                "candidateLimit": int(internal.get("maxCandidates", 80)),
-                "note": "candidates_generated 仅表示单点评分候选已生成；推荐组合在 optimization_completed 中给出",
-            },
-        )
-        return {
-            "candidates_summary": {**candidate_summary, "demandGrid": demand_summary},
-            "warnings": warnings,
-        }
-
-    def run_optimization(self, state: AnalysisState) -> dict[str, Any]:
-        task_id = state["task_id"]
-        self._enter(task_id, "OPTIMIZING")
-        ws = self._ws(task_id)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        settings = self.settings
-        k = int(state["parameters"]["newFacilityCount"]["effectiveValue"])
-        if k == 0:
-            # 仅分析现状：不运行 MCLP / What-if，保持同一 taskId 正常完成
-            ws.optimization = None
-            ws.scenarios = []
-            ws.selection_method = "NONE_COVERAGE_ONLY"
-            message = "newFacilityCount=0：仅分析现状覆盖，不启用候选点生成、单点评分与 MCLP 组合优化"
-            summary = {
-                "status": "SKIPPED_COVERAGE_ONLY",
-                "hasSolution": False,
-                "selectionMethod": "NONE_COVERAGE_ONLY",
-                "selectedCandidateIds": [],
-                "selectedCount": 0,
-                "objectiveValue": 0.0,
-                "gap": None,
-                "solveTimeMs": 0.0,
-                "whatIfCount": 0,
-                "coverageOnly": True,
-                "message": message,
-            }
-            self.publisher.publish(
-                task_id,
-                "optimization_completed",
-                {
-                    "optimization": summary,
-                    "selectionMethod": "NONE_COVERAGE_ONLY",
-                    "selectedCandidateIds": [],
-                    "selectedCount": 0,
-                    "whatIfScenarios": [],
-                    "skipped": True,
-                    "message": message,
-                },
-            )
-            return {"optimization_summary": summary, "warnings": list(state.get("warnings", []))}
-        coverage = ws.coverage
-        demand_grid = ws.demand_grid
-        candidate_result = ws.candidate_result
-        if coverage is None or demand_grid is None or candidate_result is None:
-            raise AppError("OPTIMIZATION_FAILED", "组合优化缺少覆盖/需求/候选结果", status_code=422)
-        threshold = float(state["parameters"]["serviceThresholdMeters"]["effectiveValue"])
-        epsg = coverage.metric_epsg
-        facilities = _dataset_points(ws.datasets["pharmacies"])
-        cands = list(candidate_result.candidates)
-        by_index = {c.index: c for c in cands}
-        cands_by_index = sorted(cands, key=lambda c: c.index)
-        points = demand_grid.points
-        demand_xy = np.array([(p.x, p.y) for p in points], dtype=float) if points else np.empty((0, 2), dtype=float)
-        demand_w = np.array([p.weight for p in points], dtype=float) if points else np.empty(0, dtype=float)
-        existing_xy = _to_metric_points(facilities, epsg)
-        baseline_mask = np.zeros(len(points), dtype=bool)
-        if len(existing_xy) and len(demand_xy):
-            radius_sq = threshold * threshold
-            for start in range(0, len(demand_xy), 500):
-                chunk = demand_xy[start : start + 500]
-                diff = chunk[:, None, :] - existing_xy[None, :, :]
-                dist_sq = np.sum(diff * diff, axis=2)
-                baseline_mask[start : start + 500] = np.any(dist_sq <= radius_sq, axis=1)
-        weights_arr = np.where(baseline_mask, 0.0, demand_w) if len(demand_w) else np.empty(0)
-        weights = [float(v) for v in weights_arr]
-
-        covering: list[list[int]] = []
-        if cands_by_index and len(demand_xy):
-            cand_xy = np.array([(c.x, c.y) for c in cands_by_index], dtype=float)
-            radius_sq = threshold * threshold
-            for start in range(0, len(demand_xy), 500):
-                chunk = demand_xy[start : start + 500]
-                diff = chunk[:, None, :] - cand_xy[None, :, :]
-                dist_sq = np.sum(diff * diff, axis=2)
-                mask = dist_sq <= radius_sq
-                for row in mask:
-                    covering.append(np.flatnonzero(row).astype(int).tolist())
-        else:
-            covering = [[] for _ in range(len(points))]
-
-        time_limit = float(settings.mclp_time_limit_seconds)
-
-        def solve_for(k_value: int):
-            # 阶段 14：MCLP 求解改由白名单 Skill `optimization.solve_mclp`（Registry）执行；
-            # toolbox 仍调用同一 OR-Tools solve_mclp；由 summary 重建 McplpSolution 供后续选中/What-if 使用。
-            skill_result = self.skills.execute(
-                "optimization.solve_mclp",
-                {
-                    "weights": weights,
-                    "covering": covering,
-                    "k": k_value,
-                    "timeLimitSeconds": time_limit,
-                    "candidateCount": len(cands_by_index),
-                },
-                services=self.application,
-                preconditions={},
-            )
-            self._audit_skill(task_id, "run_optimization", skill_result)
-            if not skill_result.success or not isinstance(skill_result.output, dict):
-                error = skill_result.error or {}
-                raise AppError(
-                    "OPTIMIZATION_FAILED",
-                    f"MCLP 求解工具执行失败：{error.get('message', '未知错误')}",
-                    {"skill": "optimization.solve_mclp", "error": error},
-                    status_code=422,
-                )
-            summary = skill_result.output["solution"]
-            return McplpSolution(
-                status=str(summary["status"]),
-                objective_weight=float(summary["objectiveValue"]),
-                selected_indices=[int(v) for v in summary.get("selectedIndices", [])],
-                solve_time_ms=float(summary.get("solveTimeMs", 0.0)),
-                wall_time_seconds=float(summary.get("wallTimeSeconds", 0.0)),
-                gap=(float(summary["gap"]) if summary.get("gap") is not None else None),
-                solver_status_raw=str(summary.get("solverStatusRaw", "")),
-                message=str(summary.get("message", "")),
-                k=int(summary.get("k", k_value)),
-                candidate_count=int(summary.get("candidateCount", len(cands_by_index))),
-                demand_count=int(summary.get("demandCount", len(points))),
-                demand_covered_count=int(summary.get("demandCoveredCount", 0)),
-                model_scale=int(summary.get("modelScale", 1_000_000)),
-                constraints=dict(summary.get("constraints") or {}),
-            )
-
-        candidate_xy = np.asarray([(c.x, c.y) for c in cands_by_index], dtype=float) if cands_by_index else np.empty((0, 2), dtype=float)
-        effective_mode = str(state.get("effective_data_mode") or "REAL")
-        walking_access, walking_matrix = self._compute_ws_walking_accessibility(
-            ws,
-            threshold=threshold,
-            epsg=epsg,
-            existing_xy=existing_xy,
-            candidate_xy=candidate_xy,
-            data_mode=effective_mode,
-            max_snap_meters=float(strategy.internal.get("walkingMaxSnapMeters", DEFAULT_MAX_SNAP_METERS)),
-        )
-        ws.walking_access = walking_access
-        ws.walking_matrix = walking_matrix
-        walking_primary = bool(effective_mode == "REAL" and walking_access.get("available") and walking_matrix and walking_matrix.get("available"))
-
-        def solve_primary(k_value: int) -> McplpSolution:
-            if not walking_primary:
-                return solve_for(k_value)
-            assert walking_matrix is not None
-            return solve_road_multiobjective(
-                demand_weights=[float(v) for v in walking_matrix["weights"]],
-                baseline_distances=walking_matrix["baselineDistancesMeters"],
-                candidate_distances=walking_matrix["candidateDistancesMeters"],
-                candidate_candidate_distances=walking_matrix["candidateCandidateDistancesMeters"],
-                threshold_meters=threshold,
-                k=int(k_value),
-                time_limit_seconds=float(time_limit),
-            )
-
-        solution = solve_primary(k)
-        self._checkpoint(task_id)
-        ws.optimization = solution
-        if walking_primary:
-            walking_access["primaryModel"] = ROAD_MULTI_OBJECTIVE_NAME
-            walking_access["analysisMode"] = "WALKING_NETWORK"
-        else:
-            walking_access["primaryModel"] = "EUCLIDEAN_FALLBACK_MCLP_CP_SAT"
-            walking_access["analysisMode"] = "EUCLIDEAN_FALLBACK"
-            walking_access["fallbackReason"] = (
-                "MOCK_SYNTHETIC_NETWORK_NOT_USED_FOR_REAL_WALKING"
-                if effective_mode != "REAL"
-                else (walking_access.get("status") or "NO_WALKING_NETWORK")
-            )
-            walking_access["warnings"] = list(walking_access.get("warnings") or []) + [
-                "主优化显式降级为欧氏距离 MCLP；未使用步行网络口径，不提供步行时间，不能把该结果描述为真实步行可达性优化。"
-            ]
-        self._checkpoint(task_id)
-
-        for cand in cands:
-            cand.selectedByOptimization = False
-            cand.optimizationGroupRank = None
-        selected_ids: list[str] = []
-        if solution.has_solution:
-            for rank, idx in enumerate(solution.selected_indices, start=1):
-                cand = by_index.get(idx)
-                if cand is not None:
-                    cand.selectedByOptimization = True
-                    cand.optimizationGroupRank = rank
-                    selected_ids.append(cand.candidateId)
-            selection_method = ROAD_MULTI_OBJECTIVE_NAME if walking_primary else "MCLP_CP_SAT"
-        elif solution.status == "NO_UNMET_DEMAND":
-            selection_method = "NONE_NO_UNMET_DEMAND"
-        elif not cands:
-            selection_method = "NONE_NO_CANDIDATES"
-        else:
-            selection_method = "SINGLE_POINT_SCORE_RANKING_NOT_OPTIMIZED"
-
-        # 阶段 22：旧版辅助网络诊断保留用于向后兼容；主模型已经独立使用 walkingAccessibility。
-        # 对路网主模式，额外记录选中解的道路评价；不对路网主解重复求欧氏网络辅助推荐。
-        if walking_primary and walking_matrix is not None:
-            walking_access["selectedEvaluation"] = evaluate_walking_selection(walking_matrix, [int(i) for i in solution.selected_indices] if solution.has_solution else [])
-            walking_access["selectedCandidateIds"] = list(selected_ids)
-            for entry in walking_access["selectedEvaluation"].get("perCandidate", []) or []:
-                idx = int(entry.get("candidateIndex", -1))
-                if idx in by_index:
-                    entry["candidateId"] = by_index[idx].candidateId
-            ws.walking_access = walking_access
-        self._compute_network_access(
-            task_id,
-            ws,
-            threshold=threshold,
-            epsg=epsg,
-            existing_xy=existing_xy,
-            candidate_xy=candidate_xy,
-            selected_indices=[int(i) for i in solution.selected_indices] if solution.has_solution else [],
-            data_mode=str(state.get("effective_data_mode") or "REAL"),
-        )
-        if not walking_primary:
-            self._solve_network_mclp(
-                task_id,
-                ws,
-                threshold=threshold,
-                epsg=epsg,
-                existing_xy=existing_xy,
-                candidate_result=candidate_result,
-                primary_solution=solution,
-                k=k,
-                time_limit=time_limit,
-                data_mode=effective_mode,
-            )
-        else:
-            network_access = ws.network_access or {}
-            if network_access:
-                network_access["legacyAuxiliaryOnly"] = True
-                network_access["note"] = (
-                    "旧版道路几何节点网络辅助诊断；不是本任务主选址模型。"
-                    "主模型请查看 metrics.walkingAccessibility（边吸附步行图、多目标 CP-SAT）。"
-                )
-                ws.network_access = network_access
-
-        # What-if：同一数据快照、候选集、需求代理权重与算法版本下比较不同设施数量
-        scenarios: list[dict[str, Any]] = []
-        if cands_by_index:
-            requested_counts = {int(c) for c in (strategy.internal.get("whatIfCounts") or []) if int(c) > 0}
-            requested_counts.add(k)
-            for count in sorted(requested_counts):
-                sol = solution if count == k else solve_primary(count)
-                self._checkpoint(task_id)
-                if sol.has_solution:
-                    scenario_ids = [by_index[j].candidateId for j in sol.selected_indices if j in by_index]
-                    if walking_primary and walking_matrix is not None:
-                        ev = evaluate_walking_selection(walking_matrix, [int(i) for i in sol.selected_indices])
-                        scenarios.append(
-                            {
-                                "facilityCount": count,
-                                "selectedCount": len(scenario_ids),
-                                "selectedCandidateIds": scenario_ids,
-                                "status": sol.status,
-                                "hasSolution": True,
-                                "analysisMode": "WALKING_NETWORK",
-                                "objectiveValue": round(float(sol.objective_weight), 6),
-                                "newlyCoveredWeight": round(float(ev["addedCoveredWeight"]), 6),
-                                "baselineCoveredWeight": ev["baselineCoveredWeight"],
-                                "totalDemandWeight": round(float(sum(walking_matrix["weights"])), 6),
-                                "coverageRatioBefore": ev["baselineCoverageRatio"],
-                                "coverageRatioAfter": ev["afterCoverageRatio"],
-                                "improvement": ev["coverageImprovement"],
-                                "meanTravelBeforeMeters": ev["baselineMeanTravelMeters"],
-                                "meanTravelAfterMeters": ev["afterMeanTravelMeters"],
-                                "meanTravelImprovementMeters": ev["meanTravelImprovementMeters"],
-                                "worstTravelBeforeMeters": ev["baselineWorstTravelMeters"],
-                                "worstTravelAfterMeters": ev["afterWorstTravelMeters"],
-                                "worstTravelImprovementMeters": ev["worstTravelImprovementMeters"],
-                                "overlapWithExistingRatio": ev["overlapWithExistingRatio"],
-                                "solveTimeMs": round(sol.solve_time_ms, 3),
-                                "gap": round(sol.gap, 6) if sol.gap is not None else None,
-                                "solver": "OR-Tools CP-SAT",
-                                "assumption": "同一真实步行路网快照、需求代理权重、候选集、服务半径与既有覆盖基线；覆盖为路网最短路口径，不是真实人口或未来收益",
-                            }
-                        )
-                    else:
-                        new_weight = float(sol.objective_weight)
-                        after_ratio = (candidate_result.baselineCoveredWeight + new_weight) / candidate_result.totalDemandWeight if candidate_result.totalDemandWeight > 0 else 0.0
-                        scenarios.append(
-                            {
-                                "facilityCount": count,
-                                "selectedCount": len(scenario_ids),
-                                "selectedCandidateIds": scenario_ids,
-                                "status": sol.status,
-                                "hasSolution": True,
-                                "analysisMode": "EUCLIDEAN_FALLBACK",
-                                "objectiveValue": round(new_weight, 6),
-                                "newlyCoveredWeight": round(new_weight, 6),
-                                "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
-                                "totalDemandWeight": candidate_result.totalDemandWeight,
-                                "coverageRatioBefore": round(candidate_result.baselineCoverageRatio, 6),
-                                "coverageRatioAfter": round(min(1.0, after_ratio), 6),
-                                "improvement": round(after_ratio - candidate_result.baselineCoverageRatio, 6),
-                                "solveTimeMs": round(sol.solve_time_ms, 3),
-                                "gap": round(sol.gap, 6) if sol.gap is not None else None,
-                                "solver": "OR-Tools CP-SAT",
-                                "assumption": "欧氏距离降级模式：同一数据快照、需求代理网格、候选集、服务半径与既有覆盖基线；仅比较新增代理需求覆盖权重变化，不代表真实人口、步行可达性或未来收益",
-                            }
-                        )
-                else:
-                    baseline_ratio = (
-                        float(walking_access.get("baselineNetworkCoverageRatio", 0.0))
-                        if walking_primary
-                        else round(candidate_result.baselineCoverageRatio, 6)
-                    )
-                    scenarios.append(
-                        {
-                            "facilityCount": count,
-                            "selectedCount": 0,
-                            "selectedCandidateIds": [],
-                            "status": sol.status,
-                            "hasSolution": False,
-                            "analysisMode": "WALKING_NETWORK" if walking_primary else "EUCLIDEAN_FALLBACK",
-                            "objectiveValue": 0.0,
-                            "newlyCoveredWeight": 0.0,
-                            "baselineCoveredWeight": walking_access.get("baselineCoveredWeight", 0.0) if walking_primary else candidate_result.baselineCoveredWeight,
-                            "totalDemandWeight": walking_access.get("totalDemandWeight", 0.0) if walking_primary else candidate_result.totalDemandWeight,
-                            "coverageRatioBefore": baseline_ratio,
-                            "coverageRatioAfter": None,
-                            "improvement": None,
-                            "solveTimeMs": round(sol.solve_time_ms, 3),
-                            "gap": round(sol.gap, 6) if sol.gap is not None else None,
-                            "solver": "OR-Tools CP-SAT",
-                            "assumption": "同一数据快照、需求代理/路网口径、候选集、服务半径与既有覆盖基线；未获得可行解，不能给出覆盖变化结论",
-                        }
-                    )
-        ws.scenarios = scenarios
-        ws.selection_method = selection_method
-
-        demand_payload = {
-            "basis": demand_grid.basis,
-            "basisLabel": demand_grid.basis_label,
-            "isProxy": True,
-            "notPopulation": True,
-            "demandPointCount": len(points),
-            "spacingMeters": round(demand_grid.spacing_meters, 2),
-            "anchorCount": demand_grid.anchor_count,
-            "totalDemandWeight": candidate_result.totalDemandWeight,
-            "totalUncoveredWeight": candidate_result.totalUncoveredWeight,
-            "baselineCoveredWeight": candidate_result.baselineCoveredWeight,
-            "baselineCoveredPoints": candidate_result.baselineCoveredPoints,
-            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
-            "warnings": list(demand_grid.warnings),
-        }
-        scoring_payload = {
-            "version": candidate_result.scoringVersion,
-            "weightsOriginal": candidate_result.weights_original,
-            "weightsApplied": candidate_result.weights_applied,
-            "unavailableDimensions": candidate_result.unavailable_dimensions,
-            "note": "单点评分：加权和仅评价候选点自身；某维度数据缺失时标记不可用并仅对有效维度重新归一化",
-        }
-        count_item = state["parameters"].get("newFacilityCount") or {}
-        requested_count = int(count_item.get("effectiveValue", k) or 0)
-        count_source = str(count_item.get("source") or "UNKNOWN")
-        if count_source == "AUTO_ESTIMATED" and walking_primary and walking_matrix is not None:
-            suggested_eval = evaluate_walking_selection(
-                walking_matrix,
-                [int(i) for i in solution.selected_indices] if solution.has_solution else [],
-            )
-            mean_improvement = float(suggested_eval.get("meanTravelImprovementMeters") or 0.0)
-            worst_improvement = float(suggested_eval.get("worstTravelImprovementMeters") or 0.0)
-            coverage_improvement = float(suggested_eval.get("coverageImprovement") or 0.0)
-            has_marginal_benefit = bool(
-                solution.has_solution
-                and selected_ids
-                and (coverage_improvement > 1e-9 or mean_improvement > 0.01 or worst_improvement > 0.01)
-            )
-            if has_marginal_benefit:
-                suggested_count = len(selected_ids)
-                suggested_basis = "WALKING_NETWORK_MARGINAL_BENEFIT"
-                suggested_rationale = (
-                    "按真实步行路网与多目标结果校正：现状路网覆盖率 "
-                    f"{suggested_eval.get('baselineCoverageRatio', 0.0):.4f} → {suggested_eval.get('afterCoverageRatio', 0.0):.4f}，"
-                    f"加权平均出行距离改善 {mean_improvement:.1f} m，最差出行距离改善 {worst_improvement:.1f} m；"
-                    f"模型实际选出 {len(selected_ids)} 个互不冗余（分层目标下）的推荐点，因此业务建议为 {len(selected_ids)} 家。"
-                    "该建议不来自面积配额，而是路网优化结果；若请求预算大于实际选出数，目标函数认为额外设施不增加覆盖或出行收益。"
-                )
-            else:
-                suggested_count = 0
-                suggested_basis = "AUTO_ESTIMATED_SUPPRESSED_NO_WALKING_BENEFIT"
-                suggested_rationale = (
-                    "按真实步行路网与多目标结果校正：现状路网覆盖率 "
-                    f"{suggested_eval.get('baselineCoverageRatio', 0.0):.4f}，平均/最差出行距离未显示可改善的候选收益或没有可行解；"
-                    "当前没有足够的新增需求，暂不建议新增；没有伪造候选点或推荐坐标。"
-                )
-        else:
-            suggested_count, suggested_basis, suggested_rationale = reconcile_suggested_facility_count(
-                requested_count=requested_count,
-                count_source=count_source,
-                area_coverage_ratio=float(coverage.area_coverage_ratio or 0.0),
-                demand_coverage_ratio=float(candidate_result.baselineCoverageRatio or 0.0),
-            )
-        # Reconcile the business recommendation with the actual optimizer outcome. The
-        # user's requested budget stays in parameters/requestedFacilityCount; when MCLP
-        # yields no selected point, “business suggested count” must be 0, not the budget.
-        if (
-            solution is not None
-            and not solution.has_solution
-            and not selected_ids
-            and solution.status in ("NO_UNMET_DEMAND", "NO_COVERAGE_GAIN", "NO_CANDIDATES")
-        ):
-            suggested_count = 0
-            suggested_basis = "RECONCILED_NO_SELECTED_FACILITY"
-            suggested_rationale = (
-                f"请求新增预算为 {requested_count} 家；MCLP/组合优化状态 {solution.status}，"
-                "候选池中实际选中 0 个（selectionShortfall="
-                f"{max(0, requested_count - len(selected_ids))}）。业务建议新增数量校正为 0 家；"
-                "请求预算仅保留为分析预算，不代表已验证的新增需求或推荐点。"
-            )
-        candidate_audit = dict(candidate_result.audit or {})
-        audit_counts = dict(candidate_audit.get("counts") or {})
-        audit_counts["mclpInputCandidateCount"] = len(cands_by_index)
-        audit_counts["mclpSelectedCount"] = len(selected_ids)
-        candidate_audit.update(audit_counts)
-        candidate_audit["counts"] = audit_counts
-        audit_stages = [
-            stage for stage in (candidate_audit.get("stages") or [])
-            if stage.get("stage") not in ("MCLP_INPUT", "MCLP_SELECTION")
-        ]
-        audit_stages.extend(
-            [
-                {"stage": "MCLP_INPUT", "executed": True, "count": len(cands_by_index), "reason": None},
-                {"stage": "MCLP_SELECTION", "executed": True, "count": len(selected_ids), "reason": solution.status},
-            ]
-        )
-        candidate_audit["stages"] = audit_stages
-        walking_candidate_by_index = {
-            int(item.get("candidateIndex", -1)): item
-            for item in (walking_access.get("candidateSummaries") or [])
-            if item.get("candidateIndex") is not None
-        }
-        selected_by_index = {
-            int(item.get("candidateIndex", -1)): item
-            for item in ((walking_access.get("selectedEvaluation") or {}).get("perCandidate") or [])
-            if item.get("candidateIndex") is not None
-        }
-        candidate_items: list[dict[str, Any]] = []
-        for cand in cands:
-            item = cand.api_item()
-            walking_item = walking_candidate_by_index.get(cand.index)
-            if walking_item:
-                item["walkingSnapped"] = walking_item.get("snapped")
-                item["walkingSnapDistanceMeters"] = walking_item.get("snapDistanceMeters")
-                item["walkingSnapReason"] = walking_item.get("snapReason")
-                item["roadNetworkGainWeightStandalone"] = walking_item.get("coverageGainWeight")
-                item["roadNetworkOverlapWithExistingWeight"] = walking_item.get("overlapWithBaselineWeight")
-                item["nearestExistingRoadNetworkDistanceMeters"] = walking_item.get("nearestExistingRoadDistanceMeters")
-            selected_item = selected_by_index.get(cand.index)
-            if selected_item:
-                item["recommendationMetrics"] = selected_item
-            candidate_items.append(item)
-        candidate_payload = {
-            "taskId": task_id,
-            "coordinateSystem": "WGS84",
-            "coordinateSemantic": "GeoJSON [longitude, latitude]，WGS84（EPSG:4326）",
-            "items": candidate_items,
-            "candidateCount": len(cands),
-            "suggestedFacilityCount": suggested_count,
-            "suggestedFacilityCountSource": suggested_basis,
-            "suggestedFacilityCountRationale": suggested_rationale,
-            "selectedFacilityCount": len(selected_ids),
-            "candidateAudit": candidate_audit,
-            "selectionMethod": selection_method,
-            "analysisMode": "WALKING_NETWORK" if walking_primary else "EUCLIDEAN_FALLBACK",
-            "optimizationModel": ROAD_MULTI_OBJECTIVE_NAME if walking_primary else "MCLP_CP_SAT",
-            "walkingAccessibility": walking_access,
-            "candidateShortfall": max(0, k - len(cands_by_index)),
-            "selectionShortfall": max(0, k - len(selected_ids)),
-            "algorithmName": ROAD_MULTI_OBJECTIVE_NAME if walking_primary else MCLP_NAME,
-            "algorithmVersion": ROAD_MULTI_OBJECTIVE_VERSION if walking_primary else MCLP_VERSION,
-            "optimizationStatus": solution.status,
-            "optimizationSummary": solution.summary(),
-            "optimizationMessage": solution.message,
-            "selectedCandidateIds": selected_ids,
-            "selectedCount": len(selected_ids),
-            "requestedFacilityCount": k,
-            "whatIf": scenarios,
-            "scoring": scoring_payload,
-            "demandGrid": demand_payload,
-            "baselineCoverageRatio": candidate_result.baselineCoverageRatio,
-            "coverageAreaCoverageRatio": float(coverage.area_coverage_ratio or 0.0),
-            "demandBaselineCoverageRatio": float(candidate_result.baselineCoverageRatio or 0.0),
-            "limitations": list(strategy.disclaimers),
-            "generatedAt": utc_now_iso(),
-        }
-        ws.candidate_payload = candidate_payload
-
-        warnings = list(state.get("warnings", []))
-        model_label = "路网多目标模型" if walking_primary else "MCLP"
-        if solution.status == "FEASIBLE":
-            warnings.append(f"{model_label}在 {time_limit:g} 秒时间限制内仅找到可行解，未证明最优")
-        elif solution.status == "NO_UNMET_DEMAND":
-            if walking_primary:
-                warnings.append("路网多目标状态 NO_UNMET_DEMAND：现状需求点的路网覆盖已达到服务阈值，且候选点不能改善其出行距离；没有新增需求，未产生推荐点。")
-            else:
-                warnings.append(
-                    "MCLP 状态 NO_UNMET_DEMAND：现状面积与需求代理覆盖已充分，没有尚未被既有药店覆盖的正权重需求，新增覆盖增益为0（欧氏降级模式）；未产生推荐候选点。"
-                )
-            if suggested_count == 0 and count_source == "AUTO_ESTIMATED":
-                warnings.append(f"自动建议新增数量已按实际覆盖结果调整为0：{suggested_rationale}")
-        elif not solution.has_solution:
-            warnings.append(f"{model_label}未获得可行解（状态 {solution.status}）：候选点列表仅代表单点评分排序，不代表组合最优，不可直接作为推荐方案")
-        if len(cands_by_index) < k and cands_by_index:
-            warnings.append(f"满足硬约束的候选点仅 {len(cands_by_index)} 个，少于请求新增设施数量 {k}")
-        if solution.has_solution and len(selected_ids) < k:
-            warnings.append(
-                f"{model_label}实际只选择 {len(selected_ids)} 个候选点，少于请求预算 {k}：没有伪造额外推荐坐标；"
-                "可能原因是可用候选不足，或分层目标下额外候选不增加覆盖/出行收益。"
-            )
-        warnings = _merge_warnings(warnings)
-        summary = {
-            "status": solution.status,
-            "hasSolution": solution.has_solution,
-            "selectionMethod": selection_method,
-            "selectedCandidateIds": selected_ids,
-            "selectedCount": len(selected_ids),
-            "objectiveValue": round(solution.objective_weight, 6),
-            "gap": round(solution.gap, 6) if solution.gap is not None else None,
-            "solveTimeMs": round(solution.solve_time_ms, 3),
-            "whatIfCount": len(scenarios),
-        }
-        self.publisher.publish(
-            task_id,
-            "optimization_completed",
-            {
-                "optimization": solution.summary(),
-                "selectionMethod": selection_method,
-                "selectedCandidateIds": selected_ids,
-                "selectedCount": len(selected_ids),
-                "whatIfScenarios": scenarios,
-                "message": solution.message,
-            },
-        )
-        return {"optimization_summary": summary, "warnings": warnings}
-
-    def build_evidence(self, state: AnalysisState) -> dict[str, Any]:
-        task_id = state["task_id"]
-        self._enter(task_id, "BUILDING_EVIDENCE")
-        ws = self._ws(task_id)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
-        coverage_metrics = ws.coverage.metrics() if ws.coverage else {}
-        candidate_result = ws.candidate_result
-        solution = ws.optimization
-        demand_grid = ws.demand_grid
-        environment = ws.environment or {}
-        effective_mode = state.get("effective_data_mode", "REAL")
-        requested_mode = state.get("requested_data_mode", "REAL")
-        outcome = ws.acquisition
-        region = ws.region
-        region_meta = region.api_dump()
-        region_meta.pop("geometry", None)
-
-        datasets_meta = [ds.metadata() for ds in ws.datasets.values()]
-        provenance_items: list[dict[str, Any]] = []
-        for dataset_key, dataset in ws.datasets.items():
-            provenance_items.append(
-                {
-                    "dataset": dataset_key,
-                    "datasetId": dataset.dataset_id,
-                    "datasetType": dataset.dataset_type,
-                    "provider": dataset.provider,
-                    "dataMode": dataset.data_mode,
-                    "qualityStatus": dataset.quality_status,
-                    **provenance_from_meta(dataset.meta, default_source=dataset.provider),
-                    "warnings": list(dataset.warnings),
-                }
-            )
-        source_summaries: list[str] = []
-        seen_sources: set[tuple[Any, ...]] = set()
-        for item in provenance_items:
-            signature = (
-                item.get("provider"),
-                item.get("datasetType"),
-                item.get("retrievalMethod"),
-                item.get("fetchedAt"),
-                item.get("completeness"),
-                bool(item.get("approximate")),
-            )
-            if signature in seen_sources:
-                continue
-            seen_sources.add(signature)
-            source_summaries.append(
-                f"{item.get('provider')}/{item.get('datasetType')}：source={item.get('dataSource')}，method={item.get('retrievalMethod')}，"
-                f"status={item.get('retrievalStatus')}，fetchedAt={item.get('fetchedAt') or '未记录'}，"
-                f"completeness={item.get('completeness')}，approximate={bool(item.get('approximate'))}"
-            )
-        temporal_note = (
-            "数据来源/获取时间/完整性取自各数据集 provenance：" + "；".join(source_summaries) + "。未进行外部独立时效性验证。"
-            if provenance_items
-            else "无数据集 provenance 可披露；未进行外部独立时效性验证。"
-        )
-        warnings = _merge_warnings(
-            state.get("warnings"),
-            [w for ds in ws.datasets.values() for w in ds.warnings],
-            environment.get("warnings"),
-        )
-        network_access = ws.network_access or {}
-        network_available = bool(network_access.get("available"))
-        walking_quality_primary = bool(
-            (ws.walking_access or {}).get("available")
-            and (ws.candidate_payload or {}).get("analysisMode") == "WALKING_NETWORK"
-        )
-        if walking_quality_primary:
-            network_check = {
-                "name": "networkCoverage",
-                "status": "AVAILABLE_PRIMARY_WALKING",
-                "note": (
-                    "主选址已使用真实 OSM 步行路网边吸附与最短路覆盖矩阵（阈值 "
-                    f"{network_access.get('thresholdMeters', coverage_metrics.get('thresholdMeters'))} 米）；"
-                    "步行时间为固定步速估算，不是实时导航；面积覆盖率仍是欧氏缓冲区口径，仅作现状面积参照。"
-                ),
-            }
-        else:
-            network_check = {
-                "name": "networkCoverage",
-                "status": "AVAILABLE_AUXILIARY" if network_available else "NOT_AVAILABLE",
-                "note": (
-                    f"真实 OSM 路网最短路径可达性已作为辅助指标计算（阈值 {network_access.get('thresholdMeters')} 米，"
-                    "非步行时间/非主优化口径）；主覆盖指标仍是欧氏距离缓冲区覆盖率（显式欧氏降级模式）。"
-                    if network_available
-                    else "网络最短路径可达性不可用（无可用路网或吸附失败）；主覆盖指标为欧氏距离缓冲区覆盖率，不代表真实道路可达性。"
-                ),
-            }
-        overall = "GOOD"
-        if effective_mode == "MOCK":
-            overall = "DEGRADED"
-        if any(ds.quality_status != "GOOD" for ds in ws.datasets.values()):
-            overall = "DEGRADED"
-        quality_report = {
-            "overallStatus": overall,
-            "isMock": effective_mode == "MOCK",
-            "requestedDataMode": requested_mode,
-            "effectiveDataMode": effective_mode,
-            "fallback": outcome.fallback if outcome else None,
-            "dataModeDisclosure": (
-                "本次结果显式使用 MOCK 模拟数据，仅用于演示，不代表任何真实地理事实或真实人口分布" if effective_mode == "MOCK" else "本次结果使用 REAL 真实数据源；获取失败不会静默切换 MOCK"
-            ),
-            "datasets": datasets_meta,
-            "provenance": provenance_items,
-            "checks": [
-                {
-                    "name": "coordinateNormalization",
-                    "status": "PASSED",
-                    "note": "内部统一 WGS84；GCJ-02 数据逐点专用偏移转换，WGS84 数据不重复偏移",
-                },
-                {
-                    "name": "geometryValidity",
-                    "status": "REPAIRED" if (region and region.repairOperations) else "PASSED",
-                    "repairs": region.repairOperations if region else [],
-                },
-                {
-                    "name": "regionClipping",
-                    "status": "PASSED",
-                    "note": "POI 按区域 covers 过滤；道路/水系/桥梁按区域 intersection 裁剪",
-                },
-                {"name": "dataCompleteness", "status": overall, "note": "各数据集要素数与质量状态见 datasets"},
-                {
-                    "name": "dataModeDisclosure",
-                    "status": effective_mode,
-                    "fallbackApplied": bool(outcome and outcome.fallback),
-                },
-                {
-                    "name": "networkDiagnostics",
-                    "status": (environment.get("network") or {}).get("status", "NOT_AVAILABLE"),
-                },
-                network_check,
-                {
-                    "name": "populationData",
-                    "status": "NOT_AVAILABLE",
-                    "note": "无可靠人口栅格/统计数据，需求为代理估计",
-                },
-                {
-                    "name": "landUseData",
-                    "status": "NOT_AVAILABLE",
-                    "note": "无土地用途/产权/规划审批/禁建区数据，候选点不等于可建设地块",
-                },
-                {
-                    "name": "temporalFreshness",
-                    "status": "UNKNOWN",
-                    "note": temporal_note,
-                },
-            ],
-            "warnings": warnings,
-        }
-
-        coverage_only = state.get("parameters", {}).get("newFacilityCount", {}).get("effectiveValue") == 0
-        limitations: list[str] = []
-        for item in strategy.disclaimers:
-            if item not in limitations:
-                limitations.append(item)
-        walking_primary_for_limits = bool(
-            not coverage_only
-            and (ws.walking_access or {}).get("available")
-            and (ws.candidate_payload or {}).get("analysisMode") == "WALKING_NETWORK"
-        )
-        if walking_primary_for_limits:
-            environment = dict(environment or {})
-            environment["networkCoverageEnabled"] = True
-            environment["networkCoverageNote"] = (
-                "主选址模型已启用真实 OSM 步行路网边吸附与分层多目标优化；"
-                "面积覆盖率仍是欧氏缓冲区口径，仅作现状面积参照，不等同于路网可达性。"
-            )
-            environment["networkCoverageMode"] = "WALKING_NETWORK"
-        extras = [
-            (
-                "主选址使用真实 OSM 步行路网最短路口径（边吸附、吸附连接距离计入、固定步速估算），不是实时导航或个人出行时间；"
-                "面积覆盖率仍为欧氏距离缓冲区口径，仅作现状面积参照，不能与路网覆盖率混用。"
-                if walking_primary_for_limits
-                else
-                f"主覆盖与 MCLP 采用欧氏距离（{coverage_metrics.get('thresholdMeters')} 米）缓冲口径（当前为显式欧氏降级模式），不代表步行/驾车时间或实际消费行为；"
-                "真实 OSM 道路最短路径可达性作为辅助指标单独披露于 metrics.networkAccessibility，不替换主解。"
-            ),
-            environment.get("bridgeEvidenceNote", ""),
-            environment.get("networkCoverageNote", ""),
-            "需求代理网格不是人口数据；面积覆盖率与需求加权（代理）覆盖率分母不同，不得混用。",
-        ]
-        if effective_mode == "MOCK":
-            extras.append("数据模式为 MOCK：所有空间数据由程序模拟生成，仅用于功能演示，不能用于任何现实决策。")
-        roads_dataset = ws.datasets.get("roads")
-        if roads_dataset is None or roads_dataset.feature_count == 0:
-            road_provenance = provenance_from_meta(roads_dataset.meta if roads_dataset is not None else {}, default_source="OSM")
-            extras.append(
-                f"道路数据缺失（OSM 实时来源 {road_provenance.get('retrievalMethod') or 'UNKNOWN'}，"
-                f"状态 {road_provenance.get('retrievalStatus') or 'UNKNOWN'}）："
-                f"{road_provenance.get('degradationReason') or '实时 OSM 数据源未返回可用道路/可能无法覆盖该区域'}。"
-                "本次未计算道路密度、路网连通性与道路可达性评分；覆盖与候选评分仅基于真实药店 POI、需求代理与欧氏距离，未使用 MOCK 数据替代。"
-            )
-        water_dataset = ws.datasets.get("waterways")
-        water_meta = (water_dataset.meta if water_dataset is not None else {}) or {}
-        water_completeness = str(water_meta.get("waterCompleteness") or ("UNAVAILABLE" if water_dataset is None else "UNKNOWN"))
-        fallback_radius = float(strategy.internal.get("waterPoiFallbackRadiusMeters", 250.0))
-        water_fallback_applied = bool(water_meta.get("waterFallbackApplied")) or any("公园/湖泊/水库/湿地" in str(item) for item in (state.get("warnings") or []))
-        if water_dataset is None or water_dataset.feature_count == 0:
-            if water_fallback_applied:
-                extras.append(
-                    f"OSM 水系数据缺失或为空（completeness={water_completeness}）：已用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带近似排除明显公园/湖面；"
-                    "该近似不等同真实水体边界，其余河道/小水体仍可能未覆盖，推荐点必须实地踏勘核查，不能直接作为选址结论。"
-                )
-            else:
-                extras.append(
-                    f"水系数据缺失或不可用（completeness={water_completeness}）：候选点未完整执行水体排除/滨水风险筛查，可能落在湖泊、河道、公园等不可建设范围；候选点（尤其推荐点）必须实地踏勘核查，不能直接作为选址结论。"
-                )
-        elif water_fallback_applied or water_meta.get("approximateWaterExclusion"):
-            extras.append(
-                f"OSM 水系数据不完整（completeness={water_completeness}）：保留已获取的真实 OSM 水系几何，并额外用高德「公园/湖泊/水库/湿地」POI 的 {fallback_radius:g} 米缓冲带近似补漏；"
-                "该近似不等同真实水体边界，不能作为精确湖泊边界；推荐点必须实地踏勘核查。"
-            )
-        elif water_completeness != "COMPLETE":
-            extras.append(
-                f"OSM 水系数据不完整（completeness={water_completeness}）：未获得有效近似兜底，候选点可能落入未解析的湖泊/河道/公园；必须实地踏勘核查，不能直接作为选址结论。"
-            )
-        if coverage_only:
-            extras.append("本次仅分析现状（newFacilityCount=0）：未生成候选点，未启用单点评分与 MCLP 组合优化，不提供选址推荐。")
-        elif solution is not None and not solution.has_solution:
-            if solution.status == "NO_UNMET_DEMAND":
-                extras.append(
-                    f"组合优化状态为 NO_UNMET_DEMAND（{solution.message}）：现状覆盖充分，无新增需求；"
-                    "未生成候选点，不提供新增选址推荐，不可将面积配额初始估算当作已验证建设需求。"
-                )
-            else:
-                extras.append(f"组合优化状态为 {solution.status}（{solution.message}）：候选点只按单点评分排序，不得称为组合最优或直接作为推荐方案。")
-        if ws.scenarios:
-            extras.append("What-if 为同一数据快照与模型假设下的确定性对比，不是对未来真实结果的保证。")
-        network_access = ws.network_access or {}
-        walking_access_payload = ws.walking_access or {}
-
-        def _is_walking_primary() -> bool:
-            return bool(ws.candidate_payload and ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" and walking_access_payload.get("available"))
-
-        if network_access:
-            if network_access.get("available"):
-                if _is_walking_primary():
-                    extras.append(
-                        "metrics.networkAccessibility 为旧版道路几何节点网络的向后兼容辅助诊断（最近顶点吸附、无步行时间、未作为主模型）；"
-                        "本次主选址模型为 metrics.walkingAccessibility：OSM 步行边吸附+路网距离覆盖矩阵+分层多目标 CP-SAT。"
-                    )
-                else:
-                    extras.append(
-                        "网络可达性=基于 OSM 道路几何构网的最短路径长度（米）与需求代理权重口径；"
-                        "未建模道路等级限速、单行、拥堵、步行时间，且只覆盖可吸附到道路节点的需求点；当前主优化为显式欧氏降级模式。"
-                    )
-                for item in network_access.get("warnings") or []:
-                    extras.append(str(item))
-            else:
-                extras.append("网络可达性辅助指标不可用：" + "；".join(str(w) for w in (network_access.get("warnings") or [])))
-        if walking_access_payload:
-            if walking_access_payload.get("available"):
-                extras.append(
-                    "主选址模型：真实 OSM 步行道路图边吸附+无向加权最短路，距离 = 需求点吸附连接距离 + 路网最短路径长度 + 候选/药店吸附连接距离；"
-                    "边权=道路几何长度（米），步行时间按固定步速估算，不是实时导航、坡度/过街等待或真实个人出行时间。"
-                    "候选点仅是真实道路边采样的潜在空间位置，不代表可建设用地/产权/规划许可，也不是真实人口或消费需求。"
-                )
-                extras.append(
-                    "主模型为分层字典序多目标：1) 最大化增量路网覆盖代理权重；2) 在覆盖最优下最小化加权平均出行距离（p-Median 代理）；"
-                    "3) 在平均距离不劣化下最小化最差出行距离（p-Center）；4) 在不劣化上述目标下最小化候选点共同覆盖需求的服务重叠（非固定距离阈值）。"
-                    "各阶段均披露状态、指标和责任限制；不是把不同单位随意相加的单一分数。"
-                )
-                for item in walking_access_payload.get("warnings") or []:
-                    extras.append(str(item))
-                for item in walking_access_payload.get("dataQualityLimitations") or []:
-                    extras.append(str(item))
-            else:
-                extras.append(
-                    "真实步行路网不可用或未启用（" + str(walking_access_payload.get("status") or "NO_WALKING_NETWORK") + "）："
-                    "主优化显式降级为欧氏距离模式；未估算步行时间，不将欧氏距离结果称为步行可达性优化。"
-                )
-        for item in extras:
-            if item and item not in limitations:
-                limitations.append(item)
-
-        if demand_grid is None or ws.candidate_payload is None:
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "证据构建缺少需求网格或候选/优化结果", status_code=500)
-        if not coverage_only and (candidate_result is None or solution is None):
-            raise AppError("SPATIAL_ANALYSIS_FAILED", "证据构建缺少候选或优化结果", status_code=500)
-
-        algorithms = [
-            {
-                "role": "覆盖分析",
-                "name": COVERAGE_ALGORITHM,
-                "version": COVERAGE_VERSION,
-                "config": {
-                    "thresholdMeters": coverage_metrics.get("thresholdMeters"),
-                    "bufferResolution": strategy.internal.get("bufferResolution", 16),
-                    "metricCrs": coverage_metrics.get("metricCrs"),
-                    "distanceType": "EUCLIDEAN",
-                },
-            },
-            {
-                "role": "需求代理网格",
-                "name": "ADAPTIVE_GRID_PROXY",
-                "version": "1.0.0",
-                "config": {
-                    "spacingMeters": round(demand_grid.spacing_meters, 2),
-                    "maxPoints": strategy.internal.get("maxDemandPoints"),
-                    "basis": demand_grid.basis,
-                    "anchorCount": demand_grid.anchor_count,
-                    "weightFloor": strategy.internal.get("demandWeightFloor"),
-                    "maxDemandPoints": strategy.internal.get("maxDemandPoints"),
-                },
-            },
-        ]
-        if not coverage_only and candidate_result is not None:
-            walking_algo_primary = bool(ws.candidate_payload and ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" and (ws.walking_access or {}).get("available"))
-            algorithms.extend(
-                [
-                    {
-                        "role": "候选点单点评分",
-                        "name": "SINGLE_POINT_WEIGHTED_SCORE",
-                        "version": candidate_result.scoringVersion,
-                        "config": {
-                            "weightsOriginal": candidate_result.weights_original,
-                            "weightsApplied": candidate_result.weights_applied,
-                            "unavailableDimensions": candidate_result.unavailable_dimensions,
-                            "hardConstraints": candidate_result.hardConstraints,
-                        },
-                    },
-                    {
-                        "role": "组合优化",
-                        "name": ROAD_MULTI_OBJECTIVE_NAME if walking_algo_primary else MCLP_NAME,
-                        "version": ROAD_MULTI_OBJECTIVE_VERSION if walking_algo_primary else MCLP_VERSION,
-                        "config": {
-                            "k": state["parameters"]["newFacilityCount"]["effectiveValue"],
-                            "timeLimitSeconds": self.settings.mclp_time_limit_seconds,
-                            "numSearchWorkers": 1,
-                            "objective": (
-                                "lexicographic: max incremental walking coverage; "
-                                "min weighted mean travel distance (p-Median surrogate); "
-                                "min worst travel distance (p-Center); min shared-demand overlap; sum y <= k"
-                                if walking_algo_primary
-                                else "maximize sum_i w_i y_i (explicit Euclidean fallback)"
-                            ),
-                            "analysisMode": "WALKING_NETWORK" if walking_algo_primary else "EUCLIDEAN_FALLBACK",
-                        },
-                    },
-                ]
-            )
-        algorithms.extend(
-            [
-                {
-                    "role": "环境诊断",
-                    "name": "ENVIRONMENT_SUMMARY",
-                    "version": "1.0.0",
-                    "config": {"networkType": "walking", "networkCoverageEnabled": True, "networkCoverageMode": "WALKING_IF_AVAILABLE_ELSE_EXPLICIT_FALLBACK"},
-                },
-                {
-                    "role": "报告模板",
-                    "name": "EVIDENCE_TEMPLATE",
-                    "version": TEMPLATE_VERSION,
-                    "config": {"deterministic": True},
-                },
-            ]
-        )
-        if coverage_only:
-            optimization_payload = {
-                "status": "SKIPPED_COVERAGE_ONLY",
-                "hasSolution": False,
-                "selectionMethod": ws.selection_method,
-                "selectedCandidateIds": [],
-                "selectedCount": 0,
-                "objectiveValue": 0.0,
-                "gap": None,
-                "solveTimeMs": 0.0,
-                "whatIfCount": 0,
-                "coverageOnly": True,
-                "message": ws.candidate_payload.get("optimizationMessage", "仅分析现状，未启用选址优化"),
-            }
-        else:
-            optimization_payload = {
-                **solution.summary(),  # type: ignore[union-attr]
-                "selectionMethod": ws.selection_method,
-                "selectedCandidateIds": list(ws.candidate_payload["selectedCandidateIds"]),
-                "selectedCount": len(ws.candidate_payload["selectedCandidateIds"]),
-                "analysisMode": "WALKING_NETWORK" if ws.candidate_payload.get("analysisMode") == "WALKING_NETWORK" else "EUCLIDEAN_FALLBACK",
-                "requestedFacilityCount": int(ws.candidate_payload.get("requestedFacilityCount", 0) or 0),
-                "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
-                "candidateShortfall": int(ws.candidate_payload.get("candidateShortfall", 0) or 0),
-                "selectionShortfall": int(ws.candidate_payload.get("selectionShortfall", 0) or 0),
-            }
-        metrics_payload = {
-            "coverage": coverage_metrics,
-            "demandProxy": ws.candidate_payload["demandGrid"],
-            "optimization": optimization_payload,
-            "whatIf": ws.scenarios,
-            "walkingAccessibility": ws.walking_access or {
-                "available": False,
-                "status": "NOT_COMPUTED",
-                "warnings": ["本次未计算步行可达性（可能为覆盖-only任务）"],
-            },
-            "networkAccessibility": ws.network_access or {"available": False, "status": "NOT_AVAILABLE"},
-            "facilityCounts": {
-                "suggestedFacilityCount": ws.candidate_payload.get("suggestedFacilityCount", 0),
-                "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
-                "selectedFacilityCount": int(ws.candidate_payload.get("selectedFacilityCount", 0) or 0),
-                "requestedFacilityCount": int(ws.candidate_payload.get("requestedFacilityCount", 0) or 0),
-            },
-        }
-        top_candidates = (
-            [
-                {
-                    "candidateId": c.candidateId,
-                    "rank": c.rank,
-                    "score": c.score,
-                    "selectedByOptimization": c.selectedByOptimization,
-                    "estimatedNewDemandWeight": round(c.estimatedNewDemandWeight, 6),
-                    "reasons": list(c.reasons[:3]),
-                    "limitations": list(c.limitations[:2]),
-                }
-                for c in candidate_result.candidates[:5]
-            ]
-            if candidate_result is not None
-            else []
-        )
-        data_mode_payload = {
-            "requestedDataMode": requested_mode,
-            "effectiveDataMode": effective_mode,
-            "fallback": outcome.fallback if outcome else None,
-            "disclosure": quality_report["dataModeDisclosure"],
-        }
-        evidence: dict[str, Any] = {
-            "taskId": task_id,
-            "applicationType": strategy.applicationType,
-            "displayName": strategy.displayName,
-            "region": region_meta,
-            "parameters": state.get("parameters", {}),
-            "parameterCatalog": strategy.parameter_schema(),
-            "dataMode": data_mode_payload,
-            "metrics": metrics_payload,
-            "environment": environment,
-            "quality": quality_report,
-            "datasets": datasets_meta,
-            "algorithms": algorithms,
-            "limitations": limitations,
-            "selectedCandidateIds": ws.candidate_payload["selectedCandidateIds"],
-            "suggestedFacilityCount": int(ws.candidate_payload.get("suggestedFacilityCount", 0) or 0),
-            "suggestedFacilityCountSource": ws.candidate_payload.get("suggestedFacilityCountSource"),
-            "suggestedFacilityCountRationale": ws.candidate_payload.get("suggestedFacilityCountRationale"),
-            "candidateCount": int(ws.candidate_payload.get("candidateCount", 0) or 0),
-            "selectedFacilityCount": int(ws.candidate_payload.get("selectedFacilityCount", 0) or 0),
-            "candidateAudit": ws.candidate_payload.get("candidateAudit") or {},
-            "topCandidates": top_candidates,
-            "scoring": ws.candidate_payload["scoring"],
-            "coverageOnly": coverage_only,
-            "coverageMetrics": coverage_metrics,
-        }
-        ws.evidence = evidence
-        self.store.update_task(task_id, lambda t: setattr(t, "warnings", list(warnings)))
-        return {
-            "evidence": evidence,
-            "quality_report": quality_report,
-            "limitations": limitations,
-            "warnings": warnings,
-        }
-
-
-
-
 
 __all__ = ["WorkflowNodes"]

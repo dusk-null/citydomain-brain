@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { chatWithAgentStream } from '@/api/agent'
+import { chatWithAgentStream, getAgentSessionHistory } from '@/api/agent'
 import type {
   AgentChatPayload,
   AgentChatResponse,
@@ -138,6 +138,8 @@ export const useAgentStore = defineStore('agent', () => {
   const sessionId = ref(loadSessionId())
   const dataMode = ref<DataMode>(defaultDataMode())
   const draft = ref<AgentDraft | null>(null)
+  /** Newly drawn region waiting for the user's explicit confirmation; drawing alone never creates a draft/task. */
+  const pendingDrawingRegion = ref<RegionRecord | null>(null)
   const parsing = ref(false)
   const starting = ref(false)
   const error = ref<string | null>(null)
@@ -165,6 +167,7 @@ export const useAgentStore = defineStore('agent', () => {
   const canConfirm = computed(() => {
     // 新的一轮仍在解析草稿时，旧确认卡必须冻结，不能用旧快照确认。
     if (parsing.value) return false
+    if (pendingDrawingRegion.value) return false
     if (!confirmationToken.value) return false
     const current = draft.value
     if (!current || !current.regionResolved) return false
@@ -240,10 +243,11 @@ export const useAgentStore = defineStore('agent', () => {
 
   async function parsePrompt(
     text: string,
-    options: { silentUser?: boolean; keepLastPrompt?: boolean; currentRegionId?: string | null } = {},
+    options: { silentUser?: boolean; keepLastPrompt?: boolean; currentRegionId?: string | null; preservePendingDrawing?: boolean } = {},
   ): Promise<boolean> {
     const trimmed = text.trim()
     if (!trimmed || parsing.value || starting.value) return false
+    if (!options.preservePendingDrawing) pendingDrawingRegion.value = null
     const requestSequence = ++promptRequestSequence
     const locationRequestId = nextLocationRequestId()
     if (!options.silentUser) chat.addUser(trimmed)
@@ -401,6 +405,33 @@ export const useAgentStore = defineStore('agent', () => {
   }
 
   /** 地图绘制更新了 regionStore.current 后，把新区域同步进对话草稿 */
+  function setPendingDrawingRegion(region: RegionRecord): void {
+    if (region.regionType !== 'USER_DRAWING') return
+    if (draft.value?.regionId === region.regionId && draft.value.regionResolved?.regionId === region.regionId) return
+    pendingDrawingRegion.value = region
+    // An old draft's confirmation token must never authorize the new drawing.
+    confirmationToken.value = null
+    draftVersion.value += 1
+    error.value = null
+    actionError.value = null
+  }
+
+  /** Explicit confirmation of a drawn region: prepare the draft, then start analysis. */
+  async function confirmPendingDrawing(): Promise<string | null> {
+    const region = pendingDrawingRegion.value
+    if (!region || parsing.value || starting.value) return null
+    await parsePrompt('使用当前选中的区域', {
+      silentUser: true,
+      keepLastPrompt: true,
+      currentRegionId: region.regionId,
+      preservePendingDrawing: true,
+    })
+    if (pendingDrawingRegion.value?.regionId === region.regionId) pendingDrawingRegion.value = null
+    if (!canConfirm.value || !draft.value?.regionResolved || draft.value.regionId !== region.regionId) return null
+    return startAnalysis()
+  }
+
+  /** 地图绘制更新了 regionStore.current 后，把新区域同步进对话草稿（非绘制区域解析用） */
   async function syncCurrentRegion(region: RegionRecord): Promise<void> {
     if (parsing.value || starting.value) return
     if (draft.value?.regionId === region.regionId && draft.value.regionResolved?.regionId === region.regionId) return
@@ -410,6 +441,7 @@ export const useAgentStore = defineStore('agent', () => {
   /** 地图右键取消选中：清空当前草稿的区域与本轮上下文（不改 sessionId / 历史消息） */
   function clearRegionSelection(): void {
     if (starting.value) return
+    pendingDrawingRegion.value = null
     if (!draft.value?.regionResolved && !draft.value?.regionId) return
     draft.value = null
     confirmationToken.value = null
@@ -571,10 +603,29 @@ export const useAgentStore = defineStore('agent', () => {
     actionError.value = null
   }
 
+  /** 工作台刷新恢复：回填最近对话消息与最近一回合审计（含 L4 计划/重规划卡）。 */
+  async function restoreSessionHistory(): Promise<void> {
+    const sid = sessionId.value
+    if (!sid || typeof window === 'undefined') return
+    if (promptRequestSequence > 0 || parsing.value || starting.value) return
+    try {
+      const history = await getAgentSessionHistory(sid)
+      // 恢复期间若已开始新的对话/解析，不能用旧历史覆盖当前会话状态。
+      if (promptRequestSequence > 0 || parsing.value || starting.value) return
+      if (history.messages.length) {
+        chat.restore(history.messages)
+        lastTurnAudit.value = history.latestTurnAudit ?? null
+      }
+    } catch {
+      // 历史恢复失败不影响正常对话：保留欢迎消息与空审计。
+    }
+  }
+
   return {
     sessionId,
     dataMode,
     draft,
+    pendingDrawingRegion,
     parsing,
     starting,
     error,
@@ -592,7 +643,10 @@ export const useAgentStore = defineStore('agent', () => {
     needsRegion,
     canConfirm,
     parsePrompt,
+    restoreSessionHistory,
     syncCurrentRegion,
+    setPendingDrawingRegion,
+    confirmPendingDrawing,
     clearRegionSelection,
     setParameter,
     answerClarifications,

@@ -399,3 +399,38 @@ def test_relation_lake_candidates_never_fall_inside_water_including_with_a_strea
     assert result.candidates
     assert all(not lake.buffer(30.0).covers(Point(c.x, c.y)) for c in result.candidates)
     assert any(lake.buffer(300.0).covers(Point(c.x, c.y)) for c in result.candidates)  # 湖边仍有候选，不是把所有点删光
+
+
+def test_overpass_bundle_includes_crossing_nodes_for_walking_impedance(monkeypatch):
+    import requests
+
+    elements = [
+        {"type": "way", "id": 21, "geometry": [{"lat": 35.300, "lon": 113.900}, {"lat": 35.300, "lon": 113.902}], "tags": {"highway": "residential"}},
+        {"type": "node", "id": 31, "lat": 35.300, "lon": 113.901, "tags": {"highway": "crossing", "crossing": "traffic_signals", "tactile_paving": "yes"}},
+        {"type": "node", "id": 32, "lat": 35.300, "lon": 113.9015, "tags": {"highway": "crossing", "crossing": "zebra"}},
+        {"type": "node", "id": 33, "lat": 35.300, "lon": 113.9005, "tags": {"highway": "street_lamp"}},
+    ]
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"elements": elements}
+
+    captured: list[str] = []
+
+    def fake_post(url: str, data=None, headers=None, timeout=None):
+        captured.append(data["data"])
+        return _Resp()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    provider = OsmProvider(make_settings())
+    bundle = provider._fetch_overpass_bundle((113.89, 35.29, 113.92, 35.32))  # noqa: SLF001
+    crossings = bundle["crossings"]
+    assert crossings.dataset_type == "WALKING_CROSSING" and crossings.feature_count == 2
+    features = crossings.geojson["features"]
+    assert {f["properties"]["crossing"] for f in features} == {"traffic_signals", "zebra"}
+    signal = next(f for f in features if f["properties"]["crossing"] == "traffic_signals")
+    assert signal["geometry"] == {"type": "Point", "coordinates": [113.901, 35.300]}
+    assert signal["properties"]["tactile_paving"] == "yes" and signal["properties"]["kind"] == "walking_crossing"
+    assert "node[\"highway\"=\"crossing\"]" in captured[0]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from app.agent.region_parser import rule_parse_region
 from app.agent.schemas import ParsedRequest
@@ -72,7 +73,16 @@ _THRESHOLD_PATTERNS = [
 ]
 
 
-def _extract_count(text: str) -> int | None:
+def _extract_count(text: str, aliases: tuple[str, ...] | None = None) -> int | None:
+    if aliases and set(aliases) != set(SUPPORTED_KEYWORDS):
+        patterns = _generic_count_patterns(aliases)
+        for pattern in (*_COUNT_CORRECTION_PATTERNS, *patterns):
+            match = pattern.search(text)
+            if match:
+                value = _to_int(match.group(1))
+                if value is not None:
+                    return value
+        return None
     for pattern in (*_COUNT_CORRECTION_PATTERNS, *_COUNT_PATTERNS):
         match = pattern.search(text)
         if match:
@@ -80,6 +90,22 @@ def _extract_count(text: str) -> int | None:
             if value is not None:
                 return value
     return None
+
+
+def _generic_count_patterns(aliases: tuple[str, ...]) -> list[re.Pattern[str]]:
+    """为配置化新增行业生成数量抽取模式（别名动态合并进目标/排除词）。"""
+    alias_alt = "|".join(re.escape(alias) for alias in aliases if alias)
+    if not alias_alt:
+        return list(_COUNT_PATTERNS)
+    excluded = "|".join(re.escape(k) for k in UNSUPPORTED_KEYWORDS if k not in set(aliases))
+    excluded_group = f"(?!(?:{excluded}))" if excluded else ""
+    target = rf"(?:{alias_alt}|候选点|候选位置|候选|新店|网点|门店|设施|位置)"
+    return [
+        re.compile(rf"(?:新增|新设|新开|增加|增补|建设|规划|推荐|给出|选出|选择|安排|布局)\s*(?:约|不超过|最多|至少|大约|新增)?\s*{_NUM}\s*(?:家|个|处|座|所)?\s*(?:{target}|候选)"),
+        re.compile(rf"{_NUM}\s*(?:家|个|处|座|所)\s*{target}"),
+        re.compile(rf"(?:新增|新设|新开|增加|推荐|给出|安排)\s*(?:约|不超过|最多|至少)?\s*{_NUM}\s*(?:家|个|处|座|所)?\s*(?=的?(?:{alias_alt}|候选))"),
+        re.compile(rf"(?:新增|新设|新开|增加|增补|推荐|给出|安排|选择)\s*(?:约|不超过|最多|至少|大约)?\s*{_NUM}\s*(?:家|个|处|座|所){excluded_group}"),
+    ]
 
 
 def _extract_threshold(text: str) -> float | None:
@@ -98,13 +124,37 @@ def _extract_threshold(text: str) -> float | None:
     return None
 
 
-def _detect_industry(text: str) -> tuple[str, str | None]:
-    has_pharmacy = any(k in text for k in SUPPORTED_KEYWORDS)
-    mentioned_unsupported = [k for k in UNSUPPORTED_KEYWORDS if k in text]
-    if has_pharmacy:
-        return "PHARMACY", None
+def _resolve_supported(applications: Any) -> dict[str, tuple[str, ...]]:
+    """从 ApplicationRegistry 读取 {applicationType: aliases}；未提供时退回内置药店配置。"""
+    if applications is None:
+        return {"PHARMACY": SUPPORTED_KEYWORDS}
+    aliases_map = getattr(applications, "aliases_map", None)
+    if callable(aliases_map):
+        data = aliases_map()
+        if isinstance(data, dict) and data:
+            return {str(key).upper(): tuple(str(a) for a in value) for key, value in data.items()}
+    return {"PHARMACY": SUPPORTED_KEYWORDS}
+
+
+def _detect_industry(
+    text: str,
+    supported: dict[str, tuple[str, ...]] | None = None,
+    summary: str | None = None,
+) -> tuple[str, str | None]:
+    supported = supported or {"PHARMACY": SUPPORTED_KEYWORDS}
+    matches: list[tuple[int, str]] = []
+    for app_type, aliases in supported.items():
+        for alias in aliases:
+            if alias and alias in text:
+                matches.append((len(alias), app_type))
+    if matches:
+        matches.sort(key=lambda item: (-item[0], item[1]))
+        return matches[0][1], None
+    all_aliases = {alias for aliases in supported.values() for alias in aliases}
+    mentioned_unsupported = [k for k in UNSUPPORTED_KEYWORDS if k in text and k not in all_aliases]
     if mentioned_unsupported:
-        return "UNSUPPORTED", (f"当前版本仅支持药店（PHARMACY）场景，检测到其他设施关键词：{'、'.join(mentioned_unsupported)}")
+        supported_text = summary or ("药店（PHARMACY）" if "PHARMACY" in supported and len(supported) == 1 else "、".join(sorted(supported)))
+        return "UNSUPPORTED", f"当前版本仅支持{supported_text}场景，检测到其他设施关键词：{'、'.join(mentioned_unsupported)}"
     return "UNKNOWN", None
 
 
@@ -125,12 +175,16 @@ def _detect_goal(text: str, count: int | None) -> str:
     return "UNKNOWN"
 
 
-def rule_parse(prompt: str) -> ParsedRequest:
+def rule_parse(prompt: str, applications: Any = None) -> ParsedRequest:
     text = (prompt or "").strip()
     if not text:
         return ParsedRequest(applicationType="UNKNOWN", goal="UNKNOWN", confidence=0.0)
-    application_type, unsupported_reason = _detect_industry(text)
-    count = _extract_count(text)
+    supported = _resolve_supported(applications)
+    summary_fn = getattr(applications, "supported_summary", None) if applications is not None else None
+    summary = summary_fn() if callable(summary_fn) else None
+    aliases = tuple(dict.fromkeys(alias for values in supported.values() for alias in values))
+    application_type, unsupported_reason = _detect_industry(text, supported, summary)
+    count = _extract_count(text, aliases)
     coverage_only = _is_coverage_only_phrase(text)
     if coverage_only and count is None:
         count = 0

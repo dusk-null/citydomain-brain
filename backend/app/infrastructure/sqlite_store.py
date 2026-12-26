@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,29 @@ from app.domain.enums import TaskStatus, can_transition
 from app.domain.events import EventEnvelope, utc_now_iso
 from app.domain.region import RegionRecord
 from app.domain.task import TaskRecord
+
+_WRITE_RETRY_ATTEMPTS = 8
+_WRITE_RETRY_BASE_DELAY_SECONDS = 0.01
+_WRITE_RETRY_MAX_DELAY_SECONDS = 0.25
+
+
+def _is_retryable_sqlite_error(exc: sqlite3.OperationalError) -> bool:
+    """SQLITE_BUSY / SQLITE_LOCKED / SQLITE_READONLY 视为可重试的瞬时锁竞争。"""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int) and code > 0 and (code & 0xFF) in (5, 6, 8):
+        return True
+    text = str(exc).lower()
+    return "readonly" in text or "database is locked" in text or "database table is locked" in text
+
+
+def _parse_iso_datetime(value: str) -> datetime:
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _dumps(value: Any) -> str:
@@ -131,22 +155,52 @@ class SqliteStore:
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
+    @staticmethod
+    def _retry_delay(attempt: int) -> float:
+        return min(_WRITE_RETRY_MAX_DELAY_SECONDS, _WRITE_RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1)))
+
     def _initialize(self) -> None:
-        conn = self._connect()
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_SCHEMA)
-            conn.commit()
-        finally:
-            conn.close()
+        # 并发首次建连时 WAL/-shm 文件可能正被另一个连接创建/删除，短暂重试即可恢复。
+        attempt = 0
+        while True:
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = self._connect()
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.executescript(_SCHEMA)
+                conn.commit()
+                return
+            except sqlite3.OperationalError as exc:
+                attempt += 1
+                if not _is_retryable_sqlite_error(exc) or attempt >= _WRITE_RETRY_ATTEMPTS:
+                    raise
+                time.sleep(self._retry_delay(attempt))
+            finally:
+                if conn is not None:
+                    conn.close()
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
         with self.lock:
-            conn = self._connect()
+            attempt = 0
+            while True:
+                conn: sqlite3.Connection | None = None
+                try:
+                    conn = self._connect()
+                    conn.execute("BEGIN IMMEDIATE")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if conn is not None:
+                        conn.close()
+                    attempt += 1
+                    # Windows + WAL：最后一个连接关闭后 -wal/-shm 被删除；两个新连接同时首次写时，
+                    # 其中一个会立刻报 SQLITE_READONLY（不会等待 busy_timeout）。换新连接短暂退避重试即可。
+                    if not _is_retryable_sqlite_error(exc) or attempt >= _WRITE_RETRY_ATTEMPTS:
+                        raise
+                    time.sleep(self._retry_delay(attempt))
+            assert conn is not None
             try:
-                conn.execute("BEGIN IMMEDIATE")
                 yield conn
                 conn.commit()
             except BaseException:
@@ -553,6 +607,70 @@ class SqliteStore:
                 (memory_key, _dumps(memory), utc_now_iso()),
             )
             return copy.deepcopy(memory)
+
+    # -------------------------------------------------------------- maintenance
+    def purge_task_details_before(self, cutoff_iso: str, *, dry_run: bool = False) -> dict[str, Any]:
+        """清理终态任务的历史明细（结果/候选/图层/事件/检查点/租约），保留任务摘要与审计日志。
+
+        仅处理 COMPLETED / FAILED / CANCELLED 且 finishedAt（缺省取 updatedAt/createdAt）早于 cutoff 的任务；
+        运行中/排队中任务永不清理。``dry_run=True`` 只统计将删除的行数，不修改数据。
+        """
+        cutoff = _parse_iso_datetime(cutoff_iso)
+        tables = ("layers", "candidates", "results", "events", "task_checkpoints", "task_leases")
+        counts = {table: 0 for table in tables}
+        context = self._read() if dry_run else self._write()
+        with context as conn:
+            rows = conn.execute("SELECT task_id, payload FROM tasks").fetchall()
+            targets: list[str] = []
+            for row in rows:
+                payload = _loads(row["payload"]) or {}
+                if payload.get("status") not in {"COMPLETED", "FAILED", "CANCELLED"}:
+                    continue
+                stamp = payload.get("finishedAt") or payload.get("updatedAt") or payload.get("createdAt")
+                if not stamp:
+                    continue
+                try:
+                    when = _parse_iso_datetime(str(stamp))
+                except ValueError:
+                    continue
+                if when < cutoff:
+                    targets.append(str(row["task_id"]))
+            for start in range(0, len(targets), 400):
+                chunk = targets[start : start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                for table in tables:
+                    if dry_run:
+                        row = conn.execute(f"SELECT COUNT(*) AS c FROM {table} WHERE task_id IN ({placeholders})", chunk).fetchone()
+                        counts[table] += int(row["c"] or 0)
+                    else:
+                        cur = conn.execute(f"DELETE FROM {table} WHERE task_id IN ({placeholders})", chunk)
+                        counts[table] += max(0, int(cur.rowcount or 0))
+        return {"cutoff": cutoff_iso, "dryRun": dry_run, "tasks": len(targets), "rows": counts}
+
+    def compact(self) -> dict[str, int]:
+        """合并 WAL 并 VACUUM 回收磁盘空间；建议在无写入/离线窗口执行（VACUUM 需要独占重写数据库）。"""
+        before = self.path.stat().st_size if self.path.exists() else 0
+        with self.lock:
+            attempt = 0
+            while True:
+                conn: sqlite3.Connection | None = None
+                try:
+                    conn = sqlite3.connect(str(self.path), timeout=30.0, isolation_level=None)
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                    conn.execute("VACUUM")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                    break
+                except sqlite3.OperationalError as exc:
+                    attempt += 1
+                    if not _is_retryable_sqlite_error(exc) or attempt >= _WRITE_RETRY_ATTEMPTS:
+                        raise
+                    time.sleep(self._retry_delay(attempt))
+                finally:
+                    if conn is not None:
+                        conn.close()
+        after = self.path.stat().st_size if self.path.exists() else 0
+        return {"sizeBeforeBytes": before, "sizeAfterBytes": after, "reclaimedBytes": max(0, before - after)}
 
     # ------------------------------------------------------------ introspection
     def stats(self) -> dict[str, int]:

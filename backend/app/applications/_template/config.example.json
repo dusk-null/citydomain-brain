@@ -1,0 +1,83 @@
+{
+  "applicationType": "EXAMPLE_FACILITY",
+  "displayName": "示例设施选址与服务覆盖分析",
+  "facilityLabel": "示例设施",
+  "aliases": [
+    "示例设施",
+    "示例点"
+  ],
+  "diagnosticKeywords": [
+    "示例设施",
+    "示例点"
+  ],
+  "facilityPoiKeywords": [
+    "示例设施"
+  ],
+  "osmFallback": {
+    "key": "amenity",
+    "value": "example_facility",
+    "datasetType": "EXAMPLE_FACILITY_POI"
+  },
+  "version": "1.0.0",
+  "configVersion": "1.0.0",
+  "parameterSpecs": [
+    {
+      "name": "newFacilityCount",
+      "valueType": "int",
+      "required": true,
+      "default": null,
+      "minimum": 0,
+      "maximum": 12,
+      "unit": "家",
+      "description": "建议新增的示例设施数量；0 表示只分析现状覆盖、不推荐新增设施（无安全默认值，缺少时必须澄清）"
+    },
+    {
+      "name": "serviceThresholdMeters",
+      "valueType": "float",
+      "required": false,
+      "default": 800.0,
+      "minimum": 100.0,
+      "maximum": 5000.0,
+      "unit": "米",
+      "description": "示例设施服务半径（欧氏距离，米）"
+    }
+  ],
+  "internal": {
+    "demandGridMeters": 250.0,
+    "maxDemandPoints": 1800,
+    "candidateGridMeters": 500.0,
+    "maxCandidates": 24,
+    "minDistanceToExistingMeters": 80.0,
+    "waterExclusionBufferMeters": 30.0,
+    "roadScoreDecayMeters": 300.0,
+    "demandAnchorKeywords": [
+      "住宅小区",
+      "住宅区",
+      "公寓"
+    ],
+    "demandAnchorInfluenceRadiusMeters": 800.0,
+    "demandWeightFloor": 0.25,
+    "bufferResolution": 16,
+    "whatIfCounts": [
+      1,
+      2,
+      3
+    ],
+    "waterPoiFallbackRadiusMeters": 250.0
+  },
+  "scoring": {
+    "version": "1.0.0",
+    "weights": {
+      "demandDensity": 0.45,
+      "coverageGap": 0.35,
+      "roadAccessibility": 0.2
+    },
+    "notes": "权重由行业应用配置提供；缺失维度会被标记不可用并仅对有效维度重新归一化。单点评分不保证组合最优。"
+  },
+  "disclaimers": [
+    "候选点是待进一步调查的分析位置，不等于可建设地块；未核验土地用途、产权、规划审批与禁建区。",
+    "需求为代理估计（住宅小区等 POI 密度或均匀网格），不是真实人口/真实需求数据。",
+    "覆盖采用欧氏距离缓冲口径，不代表真实道路可达性或实际使用行为。",
+    "结果不构成投资建议；实施前需实地踏勘并核验现场条件。"
+  ]
+}

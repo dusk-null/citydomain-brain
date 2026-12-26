@@ -36,7 +36,7 @@ class RegionIntent(BaseModel):
 class ParsedRequest(BaseModel):
     """LLM/规则结构化解析结果（所有字段仍需经后端二次校验）。"""
 
-    applicationType: Literal["PHARMACY", "UNSUPPORTED", "UNKNOWN"] = Field(description="仅药店场景受支持。用户明确要求医院、学校、便利店等其他设施时填 UNSUPPORTED；无法判断时填 UNKNOWN。")
+    applicationType: str = Field(description="受支持的行业类型标识（如 PHARMACY，取值来自系统提供的行业列表）；用户明确要求未支持的设施类型时为 UNSUPPORTED；无法判断时填 UNKNOWN。")
     goal: Literal["COVERAGE_AND_SITING", "COVERAGE_ONLY", "WHAT_IF", "UNKNOWN"] = Field(default="UNKNOWN", description="用户的分析目标")
     newFacilityCount: int | None = Field(
         default=None,

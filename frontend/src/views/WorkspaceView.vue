@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ResultPanel from '@/components/analysis/ResultPanel.vue'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
 import TaskProgress from '@/components/chat/TaskProgress.vue'
+import TaskHistoryPanel from '@/components/history/TaskHistoryPanel.vue'
 import MapCanvas from '@/components/map/MapCanvas.vue'
 import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
@@ -24,18 +25,11 @@ const regionStore = useRegionStore()
 const taskStore = useTaskStore()
 
 const mobileTab = ref<MobileTab>('chat')
-const leftCollapsed = ref(false)
-const rightCollapsed = ref(false)
+const showHistory = ref(false)
 const currentRegionLabel = computed(() => {
   const region = regionStore.current
   return region?.name || region?.formattedAddress || (region ? `${region.geometryType} 区域` : '未选择分析区域')
 })
-const workspaceMode = computed(() => {
-  if (taskStore.task?.effectiveDataMode) return taskStore.task.effectiveDataMode
-  if (taskStore.result?.dataMode.effectiveDataMode) return taskStore.result.dataMode.effectiveDataMode
-  return agentStore.dataMode
-})
-const taskStatus = computed(() => taskStore.task?.status ?? 'IDLE')
 const notifiedResults = new Set<string>()
 const notifiedErrors = new Set<string>()
 const notifiedClarifications = new Set<string>()
@@ -119,7 +113,8 @@ watch(
   },
 )
 
-// 地图绘制产生的区域：同步进 Agent 草稿并回执（由 /agent/parse 统一解析+地图定位）
+// 地图绘制只产生“待确认区域”，不自动请求 AI、不自动生成草稿、更不自动创建任务。
+// 用户点击“确认区域并开始分析”（或在输入框明确说“开始分析”）后才执行后续流程。
 watch(
   () => regionStore.current?.regionId,
   (id) => {
@@ -128,9 +123,17 @@ watch(
     // 新的分析区域优先于旧地图焦点；区域 fit 后该焦点不得继续占用地图。
     mapStore.clearFocusLocation()
     if (agentStore.draft?.regionId === region.regionId) return
+    if (region.regionType === 'USER_DRAWING') {
+      agentStore.setPendingDrawingRegion(region)
+      return
+    }
     void agentStore.syncCurrentRegion(region)
   },
 )
+
+onMounted(() => {
+  void agentStore.restoreSessionHistory()
+})
 
 onBeforeUnmount(() => {
   taskStore.stopStream()
@@ -146,16 +149,9 @@ onBeforeUnmount(() => {
         <span class="station-sep"></span>
         <span class="station-region" :title="currentRegionLabel">{{ currentRegionLabel }}</span>
       </div>
-      <div class="station-status">
-        <span class="station-mode" :class="{ mock: workspaceMode === 'MOCK' }">{{ workspaceMode }}</span>
-        <span class="station-task" :class="`task-${taskStatus.toLowerCase()}`">{{ taskStatus === 'IDLE' ? '待命' : taskStatus }}</span>
-        <button class="station-toggle" type="button" :aria-pressed="!leftCollapsed" @click="leftCollapsed = !leftCollapsed">
-          <span class="toggle-rule"></span> 助手
-        </button>
-        <button class="station-toggle" type="button" :aria-pressed="!rightCollapsed" @click="rightCollapsed = !rightCollapsed">
-          结果 <span class="toggle-rule"></span>
-        </button>
-      </div>
+      <button class="station-history-btn" type="button" data-testid="open-task-history" @click="showHistory = true">
+        历史分析
+      </button>
     </header>
     <div class="mobile-tabs" role="tablist" aria-label="工作台面板切换">
       <button type="button" role="tab" :aria-selected="mobileTab === 'chat'" :class="{ active: mobileTab === 'chat' }" @click="mobileTab = 'chat'">
@@ -169,9 +165,9 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div class="workspace-grid" :class="{ 'left-collapsed': leftCollapsed, 'right-collapsed': rightCollapsed }">
+    <div class="workspace-grid">
       <!-- 左栏：Agent 对话主入口（历史消息 / 确认卡 / 澄清卡 / 输入框 / 快捷提示词） -->
-      <aside v-show="!leftCollapsed" class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="Agent 对话与参数">
+      <aside class="pane left-pane" :class="{ 'mobile-active': mobileTab === 'chat' }" aria-label="Agent 对话与参数">
         <div class="pane-label"><span>01</span> AI 空间顾问 <small>理解需求 · 组织分析</small></div>
         <ChatPanel />
         <TaskProgress />
@@ -184,7 +180,7 @@ onBeforeUnmount(() => {
       </main>
 
       <!-- 右栏：分析结果 -->
-      <aside v-show="!rightCollapsed" class="pane right-pane" :class="{ 'mobile-active': mobileTab === 'analysis' }" aria-label="分析结果">
+      <aside class="pane right-pane" :class="{ 'mobile-active': mobileTab === 'analysis' }" aria-label="分析结果">
         <div class="pane-label"><span>03</span> 分析结果 <small>指标 · 方案 · 数据口径</small></div>
         <ResultPanel />
       </aside>
@@ -195,6 +191,7 @@ onBeforeUnmount(() => {
       <span>欧氏缓冲区覆盖 ≠ 真实步行可达性</span>
       <span class="foot-right">需求为代理模型 · 候选点不等于可建设地块</span>
     </footer>
+    <TaskHistoryPanel v-if="showHistory" @close="showHistory = false" />
   </div>
 </template>
 
@@ -214,9 +211,6 @@ onBeforeUnmount(() => {
   overflow: hidden;
   transition: grid-template-columns 0.16s ease;
 }
-.workspace-grid.left-collapsed { grid-template-columns: 0px minmax(0, 1fr) minmax(328px, 390px); }
-.workspace-grid.right-collapsed { grid-template-columns: minmax(300px, 338px) minmax(0, 1fr) 0px; }
-.workspace-grid.left-collapsed.right-collapsed { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 .station-bar {
   flex: 0 0 34px; height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--text-2);
@@ -226,16 +220,18 @@ onBeforeUnmount(() => {
 .station-heading strong { font-weight: 650; font-size: 11.5px; letter-spacing: 0.03em; white-space: nowrap; }
 .station-sep { width: 1px; height: 12px; background: var(--border-strong); }
 .station-region { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.station-status { display: flex; align-items: center; gap: 8px; flex: none; }
-.station-mode, .station-task { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.05em; border: 1px solid var(--border); padding: 2px 6px; border-radius: 2px; color: var(--muted); }
-.station-mode.mock { color: var(--orange); border-color: #ceb49e; background: var(--orange-soft); }
-.station-task.task-running, .station-task.task-queued { color: var(--primary); border-color: #abc3bd; }
-.station-task.task-completed { color: var(--accent); border-color: #abc3bd; }
-.station-task.task-failed { color: var(--danger); border-color: #d9b2aa; }
-.station-toggle { display: inline-flex; align-items: center; gap: 4px; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--text-2); font-size: 10px; height: 18px; padding: 0 0 0 9px; }
-.station-toggle[aria-pressed='false'] { color: var(--muted); }
-.station-toggle:hover { color: var(--primary); }
-.toggle-rule { width: 7px; height: 7px; border: 1px solid currentColor; display: inline-block; }
+.station-history-btn {
+  flex: none;
+  margin-left: auto;
+  padding: 4px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.station-history-btn:hover { color: var(--primary); border-color: var(--primary); }
 .pane-label { flex: none; display: flex; align-items: baseline; gap: 6px; font-size: 10px; font-weight: 650; letter-spacing: 0.06em; color: var(--text-2); border-bottom: 1px solid var(--border); padding: 7px 2px 6px; }
 .pane-label span { font-family: var(--font-mono); font-size: 8.5px; color: var(--primary); letter-spacing: 0.08em; }
 .pane-label small { font-weight: 400; font-size: 9px; color: var(--muted); letter-spacing: 0.02em; margin-left: auto; }
@@ -308,7 +304,6 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1100px) {
   .station-bar { flex-basis: 34px; }
-  .station-status .station-toggle { display: none; }
   .station-kicker, .station-sep, .station-region { display: none; }
   .station-foot { display: none; }
   .mobile-tabs {
@@ -318,7 +313,6 @@ onBeforeUnmount(() => {
     display: block;
     position: relative;
   }
-  .workspace-grid.left-collapsed, .workspace-grid.right-collapsed, .workspace-grid.left-collapsed.right-collapsed { display: block; }
   .pane-label { display: none; }
   .pane {
     height: 100%;

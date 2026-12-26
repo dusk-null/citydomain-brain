@@ -236,7 +236,8 @@ try {
   const secondLayers = await api(`/tasks/${secondTaskId}/layers`)
   const layerIds = secondLayers.items.map((item) => item.layerId)
   if (layerIds.includes('candidates') || layerIds.includes('candidate_service_areas')) throw new Error(`仅现状不应创建候选图层：${layerIds}`)
-  if (!layerIds.includes('coverage') || !layerIds.includes('demand_proxy') || !layerIds.includes('facilities')) throw new Error(`仅现状缺少覆盖/需求/设施图层：${layerIds}`)
+  if (!layerIds.includes('coverage') || !layerIds.includes('facilities')) throw new Error(`仅现状缺少覆盖/设施图层：${layerIds}`)
+  if (layerIds.includes('demand_proxy') || layerIds.includes('walking_blind_spots') || layerIds.includes('walking_after_coverage')) throw new Error(`仅现状仍包含已移除图层：${layerIds}`)
   const zeroDom = await page.evaluate(() => ({
     facilities: document.querySelectorAll('.cdb-amap-facility').length,
     candidates: document.querySelectorAll('.cdb-amap-candidate').length,

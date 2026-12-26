@@ -109,7 +109,7 @@ class MockDataProvider:
             },
         )
 
-    def fetch_pharmacies(self, region_geom: BaseGeometry) -> UnifiedDataset:
+    def fetch_pharmacies(self, region_geom: BaseGeometry, facility_label: str = "药店") -> UnifiedDataset:
         area = float(project_to_metric(region_geom)[0].area)
         area_km2 = area / 1_000_000.0
         count = max(5, min(16, int(area_km2 * 0.35) + 5))
@@ -119,7 +119,7 @@ class MockDataProvider:
             count=count,
             salt="mock-pharmacies-v1",
             id_prefix="mock_pharm",
-            name_prefix="模拟药店",
+            name_prefix=f"模拟{facility_label or '药店'}",
             role="pharmacy",
         )
 

@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import math
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +31,51 @@ from app.domain.provenance import build_provenance
 logger = logging.getLogger(__name__)
 
 AMAP_BASE = "https://restapi.amap.com/v3"
+AMAP_TRAFFIC_RECTANGLE_PATH = "/traffic/status/rectangle"
+_AMAP_TRAFFIC_STATUS_MAP = {
+    "畅通": "SMOOTH",
+    "缓行": "SLOW",
+    "拥堵": "CONGESTED",
+    "严重拥堵": "SEVERE_CONGESTION",
+}
+# 高德交通态势接口 roads[].status 实际返回数字编码：0 未知 / 1 畅通 / 2 缓行 / 3 拥堵 / 4 严重拥堵
+_AMAP_TRAFFIC_NUMERIC_STATUS = {
+    "0": "UNKNOWN",
+    "1": "SMOOTH",
+    "2": "SLOW",
+    "3": "CONGESTED",
+    "4": "SEVERE_CONGESTION",
+}
+_AMAP_TRAFFIC_STATUS_LABELS = {"0": "未知", "1": "畅通", "2": "缓行", "3": "拥堵", "4": "严重拥堵"}
+_TRAFFIC_CACHE_MAX_ENTRIES = 16
+
+
+def _traffic_status_code(text: Any) -> str:
+    """高德交通态势状态（数字编码或中文文本）-> 稳定英文状态码（未知保持 UNKNOWN）。"""
+    raw = _clean_text(text)
+    if raw in _AMAP_TRAFFIC_NUMERIC_STATUS:
+        return _AMAP_TRAFFIC_NUMERIC_STATUS[raw]
+    return _AMAP_TRAFFIC_STATUS_MAP.get(raw, "UNKNOWN")
+
+
+def _traffic_status_text(raw: Any) -> str:
+    text = _clean_text(raw)
+    return _AMAP_TRAFFIC_STATUS_LABELS.get(text, text)
+
+
+def _traffic_polyline(raw: Any) -> list[list[float]]:
+    points: list[list[float]] = []
+    for part in str(raw or "").split(";"):
+        if not part or "," not in part:
+            continue
+        lng_s, lat_s = part.split(",", 1)
+        try:
+            lng, lat = float(lng_s), float(lat_s)
+        except ValueError:
+            continue
+        if math.isfinite(lng) and math.isfinite(lat):
+            points.append([lng, lat])
+    return points
 
 
 @dataclass
@@ -133,6 +180,9 @@ class AmapProvider:
         self.min_interval = max(0.0, settings.amap_request_interval_seconds)
         self._throttle_lock = threading.Lock()
         self._last_request = 0.0
+        self.traffic_cache_ttl_seconds = max(0.0, float(settings.walking_realtime_traffic_cache_ttl_seconds))
+        self._traffic_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._traffic_cache_lock = threading.Lock()
 
     def _ensure_key(self) -> None:
         if not self.key:
@@ -638,3 +688,108 @@ class AmapProvider:
                 "provenance": provenance,
             },
         )
+
+    # ------------------------------------------------------- realtime traffic
+    def fetch_traffic_snapshot(
+        self,
+        bbox_gcj02: tuple[float, float, float, float],
+        *,
+        extensions: str = "all",
+    ) -> dict[str, Any]:
+        """高德交通态势矩形查询（GCJ-02 口径）；返回归一化快照，坐标为 GCJ-02。
+
+        注意：这是机动车路况（畅通/缓行/拥堵/严重拥堵），不是步行人流/人行道实测；
+        上层转换到 WGS84 并映射到步行边后必须显式披露该口径。结果按 bbox+extensions TTL 缓存。
+        """
+        min_lng, min_lat, max_lng, max_lat = (float(v) for v in bbox_gcj02)
+        if not (min_lng < max_lng and min_lat < max_lat):
+            raise AppError("DATA_PROVIDER_ERROR", "高德交通态势查询 bbox 非法", {"bbox": list(bbox_gcj02)}, status_code=400)
+        cache_key = f"{min_lng:.4f},{min_lat:.4f},{max_lng:.4f},{max_lat:.4f}|{extensions}"
+        now = time.monotonic()
+        if self.traffic_cache_ttl_seconds > 0:
+            with self._traffic_cache_lock:
+                cached = self._traffic_cache.get(cache_key)
+                if cached is not None and now - cached[0] <= self.traffic_cache_ttl_seconds:
+                    self._traffic_cache.move_to_end(cache_key)
+                    return copy.deepcopy(cached[1])
+        rectangle = f"{min_lng:.6f},{min_lat:.6f};{max_lng:.6f},{max_lat:.6f}"
+        warnings: list[str] = []
+        try:
+            payload = self._get(AMAP_TRAFFIC_RECTANGLE_PATH, {"rectangle": rectangle, "extensions": extensions, "output": "json"})
+        except AppError as exc:
+            if str((exc.details or {}).get("infocode") or "") == "20003":
+                # 高德交通态势仅在部分城市/道路有覆盖，未覆盖区域返回 20003：按无数据处理而不是异常
+                snapshot: dict[str, Any] = {
+                    "provider": "AMAP",
+                    "dataMode": "REALTIME_TRAFFIC",
+                    "method": "AMAP_TRAFFIC_STATUS_RECTANGLE",
+                    "available": False,
+                    "status": "NO_DATA",
+                    "coordinateSystem": "GCJ02",
+                    "observedAt": utc_now_iso(),
+                    "bbox": [min_lng, min_lat, max_lng, max_lat],
+                    "description": None,
+                    "evaluation": {},
+                    "roadCount": 0,
+                    "segmentCount": 0,
+                    "roads": [],
+                    "warnings": ["高德交通态势在该区域无覆盖或暂无路况数据（infocode=20003）"],
+                    "note": "高德交通态势为机动车路况（畅通/缓行/拥堵/严重拥堵），映射到步行边仅作拥挤代理，不代表步行人流或人行道实测",
+                }
+                return snapshot
+            raise
+        info = payload.get("trafficinfo") if isinstance(payload, dict) else None
+        info = info if isinstance(info, dict) else {}
+        raw_roads = info.get("roads") if isinstance(info.get("roads"), list) else []
+        roads: list[dict[str, Any]] = []
+        for road in raw_roads:
+            if not isinstance(road, dict):
+                continue
+            points = _traffic_polyline(road.get("polyline"))
+            if len(points) < 2:
+                continue
+            try:
+                speed = float(road.get("speed")) if road.get("speed") not in (None, "", []) else None
+            except (TypeError, ValueError):
+                speed = None
+            status_text = _traffic_status_text(road.get("status"))
+            roads.append(
+                {
+                    "name": _clean_text(road.get("name")) or None,
+                    "status": _traffic_status_code(road.get("status")),
+                    "statusText": status_text or None,
+                    "direction": _clean_text(road.get("direction")) or None,
+                    "speedKmh": speed if speed is not None and math.isfinite(speed) else None,
+                    "lcodes": _clean_text(road.get("lcodes")) or None,
+                    "polyline": points,
+                }
+            )
+        warnings: list[str] = []
+        if not raw_roads:
+            warnings.append("高德交通态势未返回任何道路路况（可能超出实时路况覆盖范围）")
+        elif not roads:
+            warnings.append(f"高德交通态势返回 {len(raw_roads)} 条道路但均缺少有效折线几何，无法匹配步行边")
+        snapshot: dict[str, Any] = {
+            "provider": "AMAP",
+            "dataMode": "REALTIME_TRAFFIC",
+            "method": "AMAP_TRAFFIC_STATUS_RECTANGLE",
+            "available": bool(roads),
+            "status": "AVAILABLE" if roads else "NO_DATA",
+            "coordinateSystem": "GCJ02",
+            "observedAt": utc_now_iso(),
+            "bbox": [min_lng, min_lat, max_lng, max_lat],
+            "description": _clean_text(info.get("description")) or None,
+            "evaluation": info.get("evaluation") if isinstance(info.get("evaluation"), dict) else {},
+            "roadCount": len(raw_roads),
+            "segmentCount": len(roads),
+            "roads": roads,
+            "warnings": warnings,
+            "note": "高德交通态势为机动车路况（畅通/缓行/拥堵/严重拥堵），映射到步行边仅作拥挤代理，不代表步行人流或人行道实测",
+        }
+        if self.traffic_cache_ttl_seconds > 0 and roads:
+            with self._traffic_cache_lock:
+                self._traffic_cache[cache_key] = (now, copy.deepcopy(snapshot))
+                self._traffic_cache.move_to_end(cache_key)
+                while len(self._traffic_cache) > _TRAFFIC_CACHE_MAX_ENTRIES:
+                    self._traffic_cache.popitem(last=False)
+        return snapshot

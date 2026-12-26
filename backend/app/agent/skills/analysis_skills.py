@@ -34,7 +34,7 @@ class LocateRegionOutput(SkillInput):
 class FetchLayerInput(SkillInput):
     regionId: str = Field(min_length=1, max_length=160)
     requestedDataMode: Literal["REAL", "MOCK"] | None = None
-    applicationType: str = "PHARMACY"
+    applicationType: str | None = None
 
 
 class FetchLayerOutput(SkillInput):

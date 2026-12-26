@@ -16,13 +16,7 @@ export interface ApiErrorBody {
 
 export type DataMode = 'REAL' | 'MOCK'
 export type EffectiveDataMode = 'REAL' | 'MOCK'
-export type TaskStatus =
-  | 'QUEUED'
-  | 'RUNNING'
-  | 'WAITING_CLARIFICATION'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
+export type TaskStatus = 'QUEUED' | 'RUNNING' | 'WAITING_CLARIFICATION' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 export type RegionType = 'ADMINISTRATIVE' | 'ADDRESS_BUFFER' | 'USER_DRAWING'
 export type CoordinateSystem = 'WGS84' | 'GCJ02'
 export type ParameterSource = 'USER_EXPLICIT' | 'LLM_PARSED' | 'AUTO_ESTIMATED' | 'APPLICATION_DEFAULT'
@@ -327,6 +321,15 @@ export interface WalkingAccessibility {
   candidateSnap?: Record<string, any>
   dataQuality?: Record<string, any>
   selectedEvaluation?: Record<string, any>
+  demStatus?: string
+  demSampledEdgeCount?: number
+  slopeSourceCounts?: Record<string, number>
+  realTimeTrafficModeled?: boolean
+  trafficDataStatus?: string
+  trafficObservedAt?: string | null
+  trafficMatchedEdgeCount?: number
+  trafficFactorMax?: number
+  trafficNote?: string
   warnings?: string[]
   [key: string]: any
 }
@@ -615,6 +618,99 @@ export interface AnalysisResult {
   postValidation?: PostValidationReport | null
   /** 阶段 4：任务审计日志（LLM 原始输出/模型参数/token/校验与回退） */
   audit?: TaskAuditLog | null
+  /** 任务内部 GIS 节点动态编排计划（节点模式 / 数据源 / 图层顺序 / 运行期修订） */
+  taskPlan?: TaskPlan | null
+}
+
+export interface TaskPlanStep {
+  step: number
+  node: string
+  title: string
+  mode: 'RUN' | 'BASELINE_ONLY' | 'SKIP' | string
+  status?: string
+  reason: string
+}
+
+export interface TaskPlanRevision {
+  revision: number
+  at?: string
+  node: string
+  kind: string
+  reason: string
+  fromSource?: string
+  toSource?: string
+  featureCount?: number
+  semantics?: string
+  fromNode?: string
+  toNode?: string
+  decidedBy?: string
+  deferredNodes?: string[]
+  errorCode?: string
+  errorMessage?: string
+  sourcePreference?: string
+  layerOrder?: string[]
+  omitted?: string[]
+  [key: string]: any
+}
+
+export interface TaskPlanLayerPlan {
+  preferredOrder?: string[]
+  policy?: string
+  layerOrder: string[]
+  omitted: string[]
+  arrangedAt?: string
+}
+
+export interface TaskPlan {
+  version: string
+  createdAt?: string
+  coverageOnly?: boolean
+  optimizationMode?: string
+  steps: TaskPlanStep[]
+  dataSources?: {
+    requestedDataMode?: string
+    primaryPOI?: string
+    secondaryPOI?: string | null
+    environment?: string
+    sourceOrder?: string[]
+    switchPolicy?: string
+    [key: string]: any
+  }
+  /** 任务内节点级自主编排：模式、决策记录与版本（LLM 不可用时为 DETERMINISTIC） */
+  orchestration?: TaskPlanOrchestration
+  layerPlan?: TaskPlanLayerPlan
+  revision?: number
+  revisions?: TaskPlanRevision[]
+  note?: string
+}
+
+export interface TaskPlanOrchestrationDecision {
+  at?: string
+  afterNode: string
+  action?: string
+  nextNode?: string | null
+  deterministicNext?: string | null
+  allowedNext?: string[]
+  source?: 'LLM' | 'DETERMINISTIC' | string
+  reason?: string
+  sourcePreference?: string
+  fromSource?: string
+  toSource?: string | null
+  errorCode?: string
+  errorMessage?: string
+  fallbackReason?: string | null
+  promptVersion?: string
+  model?: string | null
+  elapsedMs?: number
+  [key: string]: any
+}
+
+export interface TaskPlanOrchestration {
+  mode?: string
+  promptVersion?: string
+  note?: string
+  decisions?: TaskPlanOrchestrationDecision[]
+  [key: string]: any
 }
 
 export interface LayerMeta {

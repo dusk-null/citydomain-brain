@@ -23,7 +23,20 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
-      chunkSizeWarningLimit: 1600,
+      chunkSizeWarningLimit: 700,
+      rollupOptions: {
+        output: {
+          // 第三方大库独立分包：业务代码变更不会令其缓存失效，配合按需加载减少首屏体积
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined
+            if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts'
+            if (id.includes('/vue/') || id.includes('/@vue/') || id.includes('vue-router') || id.includes('pinia')) {
+              return 'vendor-vue'
+            }
+            return 'vendor'
+          },
+        },
+      },
     },
   }
 })

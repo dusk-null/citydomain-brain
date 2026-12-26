@@ -60,3 +60,22 @@ def test_validation_error_returns_invalid_request_envelope(client):
     assert body["code"] == "INVALID_REQUEST"
     assert body["details"]["errors"]
     assert body["requestId"]
+
+
+def test_large_json_response_is_gzip_compressed(client):
+    r = client.get("/openapi.json", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers.get("content-encoding") == "gzip"
+    assert r.json()["info"]["title"]
+
+
+def test_sse_stream_is_not_gzip_compressed(client):
+    from tests.conftest import create_task, draw_region, wait_task
+
+    region = draw_region(client)
+    task_id = create_task(client, region)
+    wait_task(client, task_id)
+    r = client.get(f"/api/v1/tasks/{task_id}/events", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    assert "content-encoding" not in r.headers

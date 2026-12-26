@@ -14,6 +14,7 @@ from app.agent.graph.builder import build_workflow
 from app.agent.llm import ExplanationGenerator, RequestParser
 from app.agent.map_location_intent import MapLocationIntentClassifier
 from app.agent.registry.capabilities import build_default_registry
+from app.agent.short_term_memory import ConversationSummarizer
 from app.agent.skills.region_skills import build_default_skill_registry
 from app.agent.tool_loop import AgentToolLoop
 from app.application.agent_chat_service import AgentChatService
@@ -38,6 +39,7 @@ from app.infrastructure.executor import TaskExecutor
 from app.infrastructure.sqlite_store import SqliteStore
 from app.infrastructure.store import InMemoryStore
 from app.providers.amap.client import AmapProvider
+from app.providers.elevation.client import ElevationProvider
 from app.providers.mock.provider import MockDataProvider
 from app.providers.osm.client import OsmProvider
 
@@ -66,17 +68,18 @@ class Container:
         self.amap = AmapProvider(settings)
         self.osm = OsmProvider(settings)
         self.mock = MockDataProvider()
+        self.elevation = ElevationProvider(settings)
 
         # ---- Application 用例服务 -------------------------------------------------
         self.applications = ApplicationRegistry()
         self.capabilities = build_default_registry()
         self.region_service = RegionService(self.store, self.amap)
-        self.map_data = MapDataService(settings, self.amap, self.osm, self.mock)
+        self.map_data = MapDataService(settings, self.amap, self.osm, self.mock, self.elevation)
         self.normalizer = SpatialNormalizer()
         self.task_service = TaskService(settings, self.store, self.applications, self.publisher)
 
         # ---- Agent 组件（由容器组装；不持有具体 Store/Provider 引用） ----------------
-        self.parser = RequestParser(settings)
+        self.parser = RequestParser(settings, applications=self.applications)
         self.explainer = ExplanationGenerator(settings)
         # 所有 Agent 工作流共享的解析与参数治理（不重复实现）
         self.request_parsing = RequestParsingService(self.parser)
@@ -100,7 +103,10 @@ class Container:
             explainer=self.explainer,
         )
         self.skills = build_default_skill_registry()
-        self.agent_session = AgentSessionService(self.store)
+        self.short_term_summarizer = ConversationSummarizer(settings)
+        self.agent_session = AgentSessionService(
+            self.store, settings=settings, summarizer=self.short_term_summarizer
+        )
         self.agent_query = AgentQueryService(task_store=self.store, session_store=self.store)
         self.map_location = MapLocationService(places=self.amap, region_store=self.store)
         self.agent_tool_loop = AgentToolLoop(

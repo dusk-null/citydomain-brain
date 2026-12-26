@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import time
 import uuid
 from dataclasses import dataclass
@@ -10,6 +11,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.application.agent_draft_fingerprint import draft_fingerprint
+from app.application.agent_short_term import (
+    DEFAULT_KEEP_RECENT_MESSAGES,
+    DEFAULT_SUMMARY_MAX_CHARS,
+    DEFAULT_TRIGGER_MESSAGES,
+    MAX_STORED_HISTORY_MESSAGES,
+    clean_message_content,
+    deterministic_summary,
+)
 from app.application.pending_location import (
     CANCELLED,
     EXPIRED,
@@ -24,6 +33,8 @@ from app.application.pending_location import (
 )
 from app.application.ports import AgentSessionStorePort
 from app.domain.events import utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -43,8 +54,16 @@ class PendingMapClaim:
 
 
 class AgentSessionService:
-    def __init__(self, session_store: AgentSessionStorePort) -> None:
+    def __init__(
+        self,
+        session_store: AgentSessionStorePort,
+        *,
+        settings: Any = None,
+        summarizer: Any = None,
+    ) -> None:
         self.session_store = session_store
+        self.settings = settings
+        self.summarizer = summarizer
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         stored = self.session_store.get_agent_session(session_id)
@@ -80,6 +99,8 @@ class AgentSessionService:
                     "turnAuditLog": audit_log,
                     # 最近对话历史（只用于 LLM 对话入口理解上下文；不参与区域/参数真相）
                     "chatHistory": copy.deepcopy(previous.get("chatHistory") or []),
+                    # 短期记忆滚动摘要（由会话历史压缩而来；只读上下文，不是权威状态）
+                    "chatSummary": copy.deepcopy(previous.get("chatSummary")),
                     # 服务端签发的待确认状态：LLM 工具/历史上下文不可见，也不能写入此字段
                     "pendingConfirmation": copy.deepcopy(pending_confirmation) if pending_confirmation else None,
                     # 通用待用户补充的交互（目前为 MAP_LOCATION_DISAMBIGUATION）。
@@ -90,18 +111,105 @@ class AgentSessionService:
 
         self.session_store.mutate_agent_session(session_id, mutate)
 
+    # ------------------------------------------------------------ short-term memory
+    def _short_term_enabled(self) -> bool:
+        return bool(getattr(self.settings, "agent_short_term_enabled", True))
+
+    def _setting_int(self, name: str, default: int, *, minimum: int = 1) -> int:
+        raw = getattr(self.settings, name, default) if self.settings is not None else default
+        try:
+            return max(minimum, int(raw))
+        except (TypeError, ValueError):
+            return max(minimum, int(default))
+
+    def _summarize_history(self, previous_summary: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        """LLM 摘要优先，失败/不可用回退确定性摘要；返回可作为 chatSummary 的元数据。"""
+        limit = self._setting_int("agent_short_term_summary_max_chars", DEFAULT_SUMMARY_MAX_CHARS, minimum=80)
+        summarizer = self.summarizer
+        if summarizer is not None and bool(getattr(summarizer, "available", False)):
+            try:
+                result = summarizer.summarize(previous_summary=previous_summary, messages=messages, max_chars=limit)
+                text = clean_message_content((result or {}).get("text"), max_chars=limit)
+                if text:
+                    return {
+                        "text": text,
+                        "source": str((result or {}).get("source") or "LLM"),
+                        "model": (result or {}).get("model"),
+                        "tokenUsage": dict((result or {}).get("tokenUsage") or {}),
+                        "fallbackUsed": bool((result or {}).get("fallbackUsed")),
+                        "promptVersion": (result or {}).get("promptVersion"),
+                    }
+                raise ValueError("摘要器返回空摘要")
+            except Exception as exc:  # noqa: BLE001 - 摘要失败不能阻断对话
+                logger.warning("short-term summary LLM failed; using deterministic fallback: %s: %s", type(exc).__name__, exc)
+                return {
+                    "text": deterministic_summary(previous_summary, messages, max_chars=limit),
+                    "source": "DETERMINISTIC_FALLBACK",
+                    "model": None,
+                    "tokenUsage": {},
+                    "fallbackReason": f"{type(exc).__name__}: {str(exc)[:160]}",
+                }
+        return {
+            "text": deterministic_summary(previous_summary, messages, max_chars=limit),
+            "source": "DETERMINISTIC",
+            "model": None,
+            "tokenUsage": {},
+        }
+
+    def _maybe_compact_chat_history(self, session_id: str) -> None:
+        """历史达到阈值时：滚动摘要旧消息，只保留最近原文；LLM 调用发生在存储锁之外。"""
+        if not self._short_term_enabled():
+            return
+        session = self.get_session(session_id)
+        history = session.get("chatHistory")
+        if not isinstance(history, list) or not history:
+            return
+        trigger = self._setting_int("agent_short_term_trigger_messages", DEFAULT_TRIGGER_MESSAGES, minimum=4)
+        keep = self._setting_int("agent_short_term_keep_recent_messages", DEFAULT_KEEP_RECENT_MESSAGES, minimum=1)
+        if len(history) < trigger:
+            return
+        keep = min(keep, max(1, len(history) - 1))
+        to_summarize = copy.deepcopy(history[:-keep])
+        if not to_summarize:
+            return
+        previous = session.get("chatSummary") if isinstance(session.get("chatSummary"), dict) else {}
+        previous_text = str(previous.get("text") or "")
+        summary = self._summarize_history(previous_text, to_summarize)
+        summary["summarizedMessageCount"] = int(previous.get("summarizedMessageCount") or 0) + len(to_summarize)
+        summary["updatedAt"] = utc_now_iso()
+
+        def mutate(current: dict[str, Any]) -> None:
+            current_history = list(current.get("chatHistory") or [])
+            # 只在历史前缀未被并发改动时压缩；否则留给下一次追加重试，避免丢消息
+            if len(current_history) < len(history) or current_history[: len(history)] != history:
+                return
+            current["chatSummary"] = copy.deepcopy(summary)
+            current["chatHistory"] = current_history[len(to_summarize) :]
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+
     def append_chat_history(self, session_id: str, user_message: str, assistant_message: str) -> None:
-        """记录最近 12 条闲聊/元问题消息；仅用于对话理解，不改变区域/参数/任务状态。"""
+        """追加对话历史并在达到阈值时滚动摘要；仅用于对话理解，不改变区域/参数/任务状态。"""
+        user_text = clean_message_content(user_message)
+        assistant_text = clean_message_content(assistant_message)
+        if not user_text and not assistant_text:
+            return
+        enabled = self._short_term_enabled()
 
         def mutate(session: dict[str, Any]) -> None:
             history = list(session.get("chatHistory") or [])
-            if (user_message or "").strip():
-                history.append({"role": "user", "content": user_message.strip()[:4000]})
-            if (assistant_message or "").strip():
-                history.append({"role": "assistant", "content": assistant_message.strip()[:4000]})
-            session["chatHistory"] = history[-12:]
+            if user_text:
+                history.append({"role": "user", "content": user_text})
+            if assistant_text:
+                history.append({"role": "assistant", "content": assistant_text})
+            if enabled:
+                session["chatHistory"] = history[-MAX_STORED_HISTORY_MESSAGES:]
+            else:
+                session["chatHistory"] = history[-12:]
 
         self.session_store.mutate_agent_session(session_id, mutate)
+        if enabled:
+            self._maybe_compact_chat_history(session_id)
 
     def get_session_audit(self, session_id: str) -> dict[str, Any]:
         session = self.get_session(session_id)
@@ -112,6 +220,61 @@ class AgentSessionService:
             "turnCount": int(session.get("turnCount", 0)),
             "lastTaskId": session.get("lastTaskId"),
             "turns": turns,
+        }
+
+    def save_turn_audit(self, session_id: str, turn_audit: dict[str, Any] | None) -> None:
+        """补充/合并某一回合审计（例如 Agent 工具循环的 plan/replans 附加到已保存的 turnAudit）。"""
+        if not isinstance(turn_audit, dict) or not turn_audit.get("turnId"):
+            return
+        turn_id = str(turn_audit.get("turnId"))
+
+        def mutate(session: dict[str, Any]) -> None:
+            log = list(session.get("turnAuditLog") or [])
+            replaced = False
+            for index in range(len(log) - 1, -1, -1):
+                item = log[index]
+                if isinstance(item, dict) and str(item.get("turnId") or "") == turn_id:
+                    merged = dict(item)
+                    merged.update(copy.deepcopy(turn_audit))
+                    log[index] = merged
+                    replaced = True
+                    break
+            if not replaced:
+                log = [*log[-49:], copy.deepcopy(turn_audit)]
+            session["turnAuditLog"] = log
+
+        self.session_store.mutate_agent_session(session_id, mutate)
+
+    def get_session_history(self, session_id: str, *, limit: int = 20) -> dict[str, Any]:
+        """按 sessionId 返回最近对话记录与最近一回合审计（用于工作台刷新后回填对话与 L4 计划卡）。"""
+        session = self.get_session(session_id)
+        raw_history = session.get("chatHistory") if isinstance(session.get("chatHistory"), list) else []
+        messages: list[dict[str, str]] = []
+        for item in raw_history:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            content = str(item.get("content") or "")
+            if role not in ("user", "assistant", "system") or not content.strip():
+                continue
+            messages.append({"role": role, "content": content})
+        capped = max(1, min(int(limit), 50))
+        total = len(messages)
+        messages = messages[-capped:]
+        turns = session.get("turnAuditLog") if isinstance(session.get("turnAuditLog"), list) else []
+        latest_turn_audit = turns[-1] if turns and isinstance(turns[-1], dict) else None
+        return {
+            "sessionId": session_id,
+            "hasSession": bool(session),
+            "messages": messages,
+            "messageCount": len(messages),
+            "totalMessages": total,
+            "truncated": total > len(messages),
+            "latestTurnAudit": copy.deepcopy(latest_turn_audit),
+            "turnCount": int(session.get("turnCount", 0)),
+            "lastTaskId": session.get("lastTaskId"),
+            "updatedAt": session.get("updatedAt"),
+            "chatSummary": session.get("chatSummary"),
         }
 
     def get_draft(self, session_id: str) -> dict[str, Any]:

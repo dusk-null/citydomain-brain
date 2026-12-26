@@ -7,6 +7,7 @@ import logging
 import uuid
 from typing import Any
 
+from app.application.layer_builder import REMOVED_LAYER_IDS
 from app.application.ports import EventPublisherPort, TaskStorePort
 from app.core.exceptions import AppError
 from app.domain.enums import TERMINAL_STATUSES, DataMode, TaskStatus, can_transition
@@ -14,6 +15,20 @@ from app.domain.events import utc_now_iso
 from app.domain.task import ClarificationFieldModel, ClarificationState, TaskRecord
 
 logger = logging.getLogger(__name__)
+
+
+def _task_param(task: TaskRecord, name: str) -> tuple[Any, str | None]:
+    raw = (task.parameters or {}).get(name)
+    if isinstance(raw, dict):
+        value = raw.get("effectiveValue", raw.get("value"))
+        source = raw.get("source")
+    elif raw is not None:
+        value = getattr(raw, "effectiveValue", getattr(raw, "value", None))
+        source = getattr(raw, "source", None)
+    else:
+        value = None
+        source = None
+    return value, (getattr(source, "value", source) if source is not None else None)
 
 
 class TaskService:
@@ -29,6 +44,9 @@ class TaskService:
         self.applications = applications
         self.publisher = publisher
         self.executor: Any = None  # 容器初始化后注入，避免循环依赖
+        # User-facing history is ephemeral: only analyses created in this process/run
+        # (and, for the UI, the current browser conversation) are listed.
+        self._history_epoch = utc_now_iso()
 
     # ---------------------------------------------------------------- create
     def create_task(
@@ -114,6 +132,79 @@ class TaskService:
         if task is None:
             raise AppError("TASK_NOT_FOUND", f"任务不存在或已过期：{task_id}", {"taskId": task_id}, 404)
         return task
+
+    def list_task_history(self, *, limit: int = 20, offset: int = 0, session_id: str | None = None) -> dict[str, Any]:
+        """Ephemeral history: only tasks from this backend run and optionally one browser session."""
+        epoch = self._history_epoch
+        all_tasks = [
+            item
+            for item in self.store.list_tasks()
+            if (item.createdAt or "") >= epoch and (not session_id or item.sessionId == session_id)
+        ]
+        all_tasks.sort(key=lambda item: item.createdAt or "", reverse=True)
+        total = len(all_tasks)
+        items: list[dict[str, Any]] = []
+        for task in all_tasks[offset : offset + limit]:
+            region = self.store.get_region(task.regionId)
+            result = self.store.get_result(task.taskId) if task.status == TaskStatus.COMPLETED else None
+            metrics = (result or {}).get("metrics") or {}
+            coverage = metrics.get("coverage") or {}
+            demand = metrics.get("demandProxy") or {}
+            walking = metrics.get("walkingAccessibility") or {}
+            region_type_raw = getattr(region, "regionType", "")
+            region_type = str(getattr(region_type_raw, "value", region_type_raw) or "")
+            region_name = (
+                (getattr(region, "name", None) or getattr(region, "formattedAddress", None))
+                if region is not None
+                else None
+            )
+            if not region_name:
+                region_name = "地图绘制区域" if region_type == "USER_DRAWING" else "所选分析区域"
+
+            requested_count, count_source = _task_param(task, "newFacilityCount")
+            threshold, _threshold_source = _task_param(task, "serviceThresholdMeters")
+            prompt = (task.userPrompt or "").strip()
+            display_prompt = prompt if prompt and prompt != "使用当前选中的区域" else f"分析{region_name}的药店情况"
+            error_code = None
+            error_message = None
+            if task.error is not None:
+                error_code = getattr(task.error, "code", None) or (task.error.get("code") if isinstance(task.error, dict) else None)
+                error_message = getattr(task.error, "message", None) or (task.error.get("message") if isinstance(task.error, dict) else None)
+            effective_mode = task.effectiveDataMode.value if task.effectiveDataMode is not None else None
+            items.append(
+                {
+                    "taskId": task.taskId,
+                    "sessionId": task.sessionId,
+                    "status": task.status.value,
+                    "applicationType": task.applicationType,
+                    "createdAt": task.createdAt,
+                    "finishedAt": task.finishedAt,
+                    "requestedDataMode": task.requestedDataMode.value,
+                    "effectiveDataMode": effective_mode,
+                    "regionId": task.regionId,
+                    "regionName": region_name,
+                    "regionType": region_type,
+                    "regionGeometryType": getattr(region, "geometryType", None),
+                    "regionAreaSquareMeters": getattr(region, "areaSquareMeters", None),
+                    "regionVertexCount": getattr(region, "vertexCount", None),
+                    "userPrompt": prompt,
+                    "displayPrompt": display_prompt,
+                    "requestedNewFacilityCount": requested_count,
+                    "requestedNewFacilityCountSource": count_source,
+                    "serviceThresholdMeters": threshold,
+                    "suggestedFacilityCount": (result or {}).get("suggestedFacilityCount"),
+                    "suggestedFacilityCountSource": (result or {}).get("suggestedFacilityCountSource"),
+                    "candidateCount": (result or {}).get("candidateCount"),
+                    "selectedFacilityCount": (result or {}).get("selectedFacilityCount"),
+                    "areaCoverageRatio": coverage.get("areaCoverageRatio"),
+                    "demandBaselineCoverageRatio": demand.get("baselineCoverageRatio"),
+                    "walkingBaselineCoverageRatio": walking.get("baselineNetworkCoverageRatio"),
+                    "hasResult": result is not None,
+                    "errorCode": error_code,
+                    "errorMessage": error_message,
+                }
+            )
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     def get_task(self, task_id: str) -> TaskRecord:
         return self.require_task(task_id)
@@ -271,11 +362,22 @@ class TaskService:
         entries = self.store.get_audit_log(task_id)
         return {"taskId": task_id, "entries": entries, "count": len(entries)}
 
+    def export_report(self, task_id: str, fmt: str | None = "md") -> dict[str, Any]:
+        """按格式导出任务报告（md/docx/pdf/json）；结果未就绪时抛 RESULT_NOT_READY。"""
+        from app.application.report_export import export_task_report
+
+        task = self.require_task(task_id)
+        result = self.get_result(task_id)
+        candidates = self.store.get_candidates(task_id)
+        return export_task_report(task, result, fmt, candidates=candidates)
+
     def list_layers(self, task_id: str) -> dict[str, Any]:
         task = self.require_task(task_id)
         payloads = self.store.get_layer_payloads(task_id)
         items: list[dict[str, Any]] = []
         for layer_id, layer in payloads.items():
+            if layer_id in REMOVED_LAYER_IDS:
+                continue
             meta = {k: copy.deepcopy(v) for k, v in layer.items() if k != "geojson"}
             meta["url"] = f"/api/v1/tasks/{task_id}/layers/{layer_id}"
             items.append(meta)
@@ -283,7 +385,7 @@ class TaskService:
 
     def get_layer(self, task_id: str, layer_id: str) -> dict[str, Any]:
         self.require_task(task_id)
-        layer = self.store.get_layer(task_id, layer_id)
+        layer = None if layer_id in REMOVED_LAYER_IDS else self.store.get_layer(task_id, layer_id)
         if layer is None:
             raise AppError(
                 "LAYER_NOT_FOUND",

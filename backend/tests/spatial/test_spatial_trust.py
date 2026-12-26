@@ -188,3 +188,23 @@ def test_coverage_union_does_not_double_count_duplicates_and_respects_hole():
     hole_metric, _ = project_to_metric(Polygon(hole), one.metric_epsg)
     assert one.coverage_metric.intersection(hole_metric).area == pytest.approx(0.0, abs=1e-6)
     assert one.area_coverage_ratio < 1.0
+
+
+def test_normalizer_keeps_walking_crossings_points_and_clips_outside_region():
+    inside = {"type": "Feature", "geometry": {"type": "Point", "coordinates": [113.91, 22.51]}, "properties": {"crossing": "traffic_signals"}}
+    outside = {"type": "Feature", "geometry": {"type": "Point", "coordinates": [114.20, 23.20]}, "properties": {"crossing": "zebra"}}
+    crossings = _dataset("WALKING_CROSSING", "OSM", [inside, outside])
+    normalized = SpatialNormalizer().normalize_all({"walking_crossings": crossings}, _poly(113.90, 22.50, 0.03, 0.03))["walking_crossings"]
+    assert normalized.feature_count == 1
+    assert normalized.geojson["features"][0]["geometry"]["type"] == "Point"
+    assert normalized.geojson["features"][0]["properties"]["crossing"] == "traffic_signals"
+    assert normalized.meta["removedByClip"] == 1
+
+    barrier_feature = {
+        "type": "Feature",
+        "geometry": {"type": "LineString", "coordinates": [[113.91, 22.505], [113.91, 22.515]]},
+        "properties": {"kind": "railway", "railway": "rail"},
+    }
+    barriers = _dataset("WALKING_BARRIER", "OSM", [barrier_feature])
+    normalized_barriers = SpatialNormalizer().normalize_all({"walking_barriers": barriers}, _poly(113.90, 22.50, 0.03, 0.03))["walking_barriers"]
+    assert normalized_barriers.feature_count == 1 and normalized_barriers.geojson["features"][0]["geometry"]["type"] == "LineString"

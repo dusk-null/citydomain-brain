@@ -1,8 +1,12 @@
-import { apiPost } from './http'
+import { apiGet, apiPost } from './http'
 import type { CoordinateSystem, GeoJSONGeometry, RegionRecord, RegionType } from './types'
 
 export function createDrawing(geometry: GeoJSONGeometry, coordinateSystem: CoordinateSystem): Promise<RegionRecord> {
   return apiPost<RegionRecord>('/regions/drawing', { geometry, coordinateSystem })
+}
+
+export function getRegion(regionId: string): Promise<RegionRecord> {
+  return apiGet<RegionRecord>(`/regions/${encodeURIComponent(regionId)}/detail`)
 }
 
 export const REGION_TYPE_LABEL: Record<RegionType, string> = {

@@ -28,6 +28,7 @@ def make_settings(**overrides: Any) -> Settings:
         "data_mode": "MOCK",
         "osm_enabled": True,
         "osm_online_fallback_enabled": False,
+        "osm_disk_cache_enabled": False,
         "network_diagnostics_enabled": False,
         "task_max_workers": 1,
         "database_url": "memory",
@@ -35,6 +36,8 @@ def make_settings(**overrides: Any) -> Settings:
         "sse_poll_interval_seconds": 0.02,
         "sse_heartbeat_seconds": 1.0,
         "mclp_time_limit_seconds": 1.0,
+        "walking_dem_enabled": False,
+        "walking_realtime_traffic_enabled": False,
         "cors_origins": "*",
     }
     base.update(overrides)

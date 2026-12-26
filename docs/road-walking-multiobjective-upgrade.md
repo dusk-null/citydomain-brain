@@ -166,6 +166,12 @@ $$
 固定步速 1.25 m/s = 4.5 km/h，只用于相对比较；不包含坡度、过街等待、拥堵、
 个人差异或实时导航。`None` 表示未吸附/跨分量不可达，绝不填0或改写成直线距离。
 
+> 注（2026-12-25 升级）：本节描述的是 2.0.0 版基础阻抗。现行步行网络为 3.1.0：
+> 已将台阶/路面/坡度系数与 `highway=crossing` 过街等待纳入阻抗，支持轮椅可达模式，
+> 并对 ≤ 阈值的连通分量间隙做虚拟桥接、超阈值按原因披露不可达；
+> 坡度支持 DEM 采样，实时路况可选接入高德交通态势（机动车口径代理并显式披露）。
+> 详见 [walking-impedance-v3.2-and-standalone-solvers.md](walking-impedance-v3.2-and-standalone-solvers.md) 与 [walking-dem-and-realtime-traffic.md](walking-dem-and-realtime-traffic.md)。
+
 ### 3.2 需求覆盖矩阵
 
 现状需求加权覆盖率：
@@ -438,8 +444,7 @@ limitations: 明确说明真实步行路网不可用，主优化显式欧氏降�
   与其他推荐点路网距离/重叠；
 - `CandidateList`：区分单点评分、候选池、实际选中、建议数量；
 - `WhatIfTable`：按 `analysisMode` 显示路网覆盖率、平均/最差出行距离、重叠；
-- 地图新增 `walking_blind_spots` 与 `walking_after_coverage` 图层，并保留候选/选中/
-  现存药店/需求代理/现状欧氏服务区图层；所有坐标来自后端 GeoJSON，前端不生成推荐坐标。
+- （历史记录）地图曾新增 `walking_blind_spots` 与 `walking_after_coverage` 图层；2026-12-25 已按产品要求与 `demand_proxy` 一并移除，当前仅保留 `walking_slopes` 图层。所有坐标来自后端 GeoJSON，前端不生成推荐坐标。
 
 ## 7. 测试覆盖（新增/更新）
 

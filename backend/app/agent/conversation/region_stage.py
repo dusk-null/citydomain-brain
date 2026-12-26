@@ -50,7 +50,6 @@ class ConversationRegionResolver:
         }
         skill_calls: list[dict[str, Any]] = list(state.get("skill_calls") or [])
         warnings: list[str] = list(state.get("warnings") or [])
-
         def call_skill(name: str, raw_input: dict[str, Any]) -> SkillResult:
             result = self.skills.execute(name, raw_input, services=self.application, preconditions=preconditions)
             skill_calls.append(result.to_dict())
@@ -87,14 +86,31 @@ class ConversationRegionResolver:
         draft_update = state.get("draft_update_intent") or {}
         radius_update = draft_update.get("regionRadiusMeters") if isinstance(draft_update, dict) else None
         if radius_update is not None:
-            target_region_id = base_region_id or state.get("context_region_id") or ""
-            result = call_skill(
-                "region.resize_buffer",
-                {"regionId": target_region_id, "radiusMeters": float(radius_update)},
-            )
-            output = finish(result)
-            output["region_intent"] = intent.model_dump(mode="json")
-            return output
+            if base_region_id:
+                target_region_id = base_region_id or state.get("context_region_id") or ""
+                result = call_skill(
+                    "region.resize_buffer",
+                    {"regionId": target_region_id, "radiusMeters": float(radius_update)},
+                )
+                output = finish(result)
+                output["region_intent"] = intent.model_dump(mode="json")
+                return output
+            if intent.type == "ADDRESS_BUFFER" and intent.address:
+                # First follow-up radius after “分析某地址” was waiting for its analysis
+                # range: resolve that buffered address now (do not treat as service radius).
+                result = call_skill(
+                    "region.resolve_address_buffer",
+                    {
+                        "address": intent.address,
+                        "city": intent.city or None,
+                        "radiusMeters": float(radius_update),
+                    },
+                )
+                output = finish(result)
+                output["region_intent"] = intent.model_dump(mode="json")
+                return output
+            # USER_LOCATION without a prior regionId continues into its normal branch below,
+            # using intent.radiusMeters filled by the contextual draft update.
 
         if intent.type == "USER_LOCATION":
             def location_error(code: str, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -163,7 +179,7 @@ class ConversationRegionResolver:
                     "region_resolved": None,
                     "region_error": {
                         "code": "REGION_RADIUS_REQUIRED",
-                        "message": "已识别你的当前位置，还需要分析范围半径，例如“我当前位置附近 1 公里”或“离我 500 米内的药店”。",
+                        "message": "已识别当前位置。请补充分析范围半径，直接回复“1公里”或“500米”即可。",
                     },
                     "region_reused": False,
                     "region_skill": None,
@@ -247,10 +263,10 @@ class ConversationRegionResolver:
             if radius is None:
                 return {
                     "region_resolved": None,
-                    "region_error": {
-                        "code": "REGION_RADIUS_REQUIRED",
-                        "message": f"已识别地址“{address}”，还需要分析范围半径。请补充，例如“{address}附近 3 公里”。",
-                    },
+                "region_error": {
+                    "code": "REGION_RADIUS_REQUIRED",
+                    "message": f"已识别地址“{address}”。请补充分析范围半径，直接回复“3公里”或“500米”即可。",
+                },
                     "region_reused": False,
                     "region_skill": None,
                     "skill_calls": skill_calls,

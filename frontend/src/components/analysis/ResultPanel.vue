@@ -1,22 +1,29 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 
 import { useMapStore } from '@/stores/map'
 import { useTaskStore } from '@/stores/task'
 import { formatNumber, formatTime } from '@/utils/format'
+import { downloadTaskReport, type ReportExportFormat } from '@/api/tasks'
+import { apiErrorMessage } from '@/api/http'
 
-import AnalysisChart from './AnalysisChart.vue'
 import CandidateDetail from './CandidateDetail.vue'
 import CandidateList from './CandidateList.vue'
 import DataQualityNotice from './DataQualityNotice.vue'
 import MetricSummary from './MetricSummary.vue'
+import TaskPlanCard from './TaskPlanCard.vue'
 import WhatIfTable from './WhatIfTable.vue'
+
+// ECharts 及其图表组件仅在结果图表出现时加载，避免拖慢首屏
+const AnalysisChart = defineAsyncComponent(() => import('./AnalysisChart.vue'))
 
 type TabKey = 'summary' | 'candidates' | 'whatif' | 'quality'
 
 const taskStore = useTaskStore()
 const mapStore = useMapStore()
 const activeTab = ref<TabKey>('summary')
+const exporting = ref<ReportExportFormat | null>(null)
+const exportError = ref<string | null>(null)
 
 const task = computed(() => taskStore.task)
 const result = computed(() => taskStore.result)
@@ -47,6 +54,26 @@ const suggestedCount = computed(() =>
 )
 const walking = computed(() => result.value?.metrics.walkingAccessibility)
 const walkingMode = computed(() => result.value?.optimization?.analysisMode === 'WALKING_NETWORK' && Boolean(walking.value?.available))
+const slopeQuality = computed(() => (walking.value?.dataQuality ?? {}) as Record<string, any>)
+const slopeSourceText = computed(() => {
+  const counts = (walking.value?.slopeSourceCounts ?? slopeQuality.value.slopeSourceCounts ?? {}) as Record<string, number>
+  const dem = Number(walking.value?.demSampledEdgeCount ?? counts.DEM_SAMPLED ?? 0)
+  const tagged = Number(counts.TAGGED ?? slopeQuality.value.inclineTaggedEdgeCount ?? 0)
+  const flat = Number(counts.FLAT ?? 0)
+  return `DEM ${dem} 条 / incline 标签 ${tagged} 条 / 平地 ${flat} 条`
+})
+const demStatusText = computed(() => {
+  const status = String(walking.value?.demStatus ?? slopeQuality.value.demStatus ?? 'NOT_AVAILABLE')
+  const sampled = Number(slopeQuality.value.demSampledEdgeCount ?? walking.value?.demSampledEdgeCount ?? 0)
+  const eligible = Number(slopeQuality.value.demEligibleEdgeCount ?? sampled)
+  if (eligible <= 0) return status
+  const pts = `${Number(slopeQuality.value.demReturnedPointCount ?? 0)}/${Number(slopeQuality.value.demRequestedPointCount ?? 0)}`
+  return `${status}（${sampled}/${eligible} 条，高程点 ${pts}）`
+})
+const maxSlopeText = computed(() => {
+  const best = Math.max(Number(slopeQuality.value.inclineMaxPercent ?? 0), Number(slopeQuality.value.demMaxSampledPercent ?? 0))
+  return best > 0 ? `${best.toFixed(1)}%` : '—'
+})
 
 watch(
   () => taskStore.taskId,
@@ -65,6 +92,27 @@ watch(
 async function retry() {
   await taskStore.reloadTask()
 }
+
+async function exportReport(format: ReportExportFormat): Promise<void> {
+  if (!result.value || exporting.value) return
+  exporting.value = format
+  exportError.value = null
+  try {
+    const { blob, filename } = await downloadTaskReport(result.value.taskId, format)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    exportError.value = apiErrorMessage(error)
+  } finally {
+    exporting.value = null
+  }
+}
 </script>
 
 <template>
@@ -81,6 +129,19 @@ async function retry() {
           <span class="mono">{{ result.taskId }}</span>
           <span>生成于 {{ formatTime(result.generatedAt) }}</span>
           <span class="rp-param-badge">建议新增 {{ suggestedCount }} 家 · 半径 {{ formatNumber(result.metrics.coverage.thresholdMeters, 0) }} m</span>
+        </div>
+        <div class="rp-export" aria-label="导出报告">
+          <span class="rp-export-label">导出报告</span>
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="exporting !== null" data-testid="export-md" @click="exportReport('md')">
+            {{ exporting === 'md' ? '导出中…' : 'Markdown' }}
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="exporting !== null" data-testid="export-docx" @click="exportReport('docx')">
+            {{ exporting === 'docx' ? '导出中…' : 'Word' }}
+          </button>
+          <button class="btn btn-ghost btn-sm" type="button" :disabled="exporting !== null" data-testid="export-pdf" @click="exportReport('pdf')">
+            {{ exporting === 'pdf' ? '导出中…' : 'PDF' }}
+          </button>
+          <span v-if="exportError" class="rp-export-error" role="alert">{{ exportError }}</span>
         </div>
       </header>
 
@@ -139,6 +200,9 @@ async function retry() {
               <div><span>最差出行距离</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.baselineWorstTravelMeters ?? 0), 0) }} → {{ formatNumber(Number(walking?.selectedEvaluation?.afterWorstTravelMeters ?? 0), 0) }} m</b></div>
               <div><span>与既有服务重叠</span><b>{{ formatNumber(Number(walking?.selectedEvaluation?.overlapWithExistingRatio ?? 0) * 100, 1) }}%</b></div>
               <div><span>候选间路网距离均值</span><b>{{ walking?.selectedEvaluation?.pairwiseRoadDistanceMetersMean === null ? '跨分量不可达/不足两对' : `${formatNumber(Number(walking?.selectedEvaluation?.pairwiseRoadDistanceMetersMean), 0)} m` }}</b></div>
+              <div><span>坡度来源</span><b>{{ slopeSourceText }}</b></div>
+              <div><span>DEM 坡度采样</span><b>{{ demStatusText }}</b></div>
+              <div><span>最大推算坡度</span><b>{{ maxSlopeText }}</b></div>
             </div>
             <p class="field-hint">目标阶段：{{ (result.optimization?.objectiveStages ?? []).join(' → ') }}。数据质量限制与未吸附点均保留在指标中，不以直线距离替代缺失步行距离。</p>
             <ul v-if="walking?.warnings?.length" class="reason-list"><li v-for="(w, i) in walking.warnings" :key="i">{{ w }}</li></ul>
@@ -163,6 +227,8 @@ async function retry() {
               </template>
             </div>
           </section>
+
+          <TaskPlanCard v-if="result.taskPlan" :plan="result.taskPlan" />
 
           <section v-if="taskStore.error || taskStore.loadingResult" class="soft-note">
             <span v-if="taskStore.loadingResult"><span class="spinner"></span> 正在刷新结果…</span>
@@ -286,7 +352,7 @@ async function retry() {
           <li><b>数据与口径：</b>数据来源、坐标转换链、质量检查、算法版本、许可署名与限制披露。</li>
         </ul>
         <div class="rp-empty-tip">
-          提示：直接在左侧对话框说出区域和需求（如“分析南山区药店覆盖，推荐 3 家，服务半径 800 米”），Agent 会解析区域并在地图定位、回显参数；点击「开始分析」或回复“开始分析”确认后才会创建任务。没有后端密钥时，可用 <b>MOCK</b> 模式体验完整流程（全程明确标注模拟数据）。
+        提示：直接在左侧对话框说出区域和需求（如“分析南山区药店覆盖，推荐 3 家，服务半径 800 米”），Agent 会解析区域并在地图定位、回显参数；点击「开始分析」或回复“开始分析”确认后才会创建任务。
         </div>
       </div>
     </template>
@@ -328,6 +394,27 @@ async function retry() {
   margin-top: 4px;
   font-size: 10.5px;
   color: var(--muted);
+}
+.rp-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+}
+.rp-export-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.rp-export .btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+.rp-export-error {
+  font-size: 10px;
+  color: var(--danger);
 }
 .rp-param-badge {
   background: #f1f5f9;

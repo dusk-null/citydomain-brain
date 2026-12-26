@@ -9,6 +9,7 @@
  * - 光标读数的 GCJ-02 坐标在界面转回 WGS84 展示，与结果口径一致。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 
 import type { LayerPayload } from '@/api/types'
 import { useAgentStore } from '@/stores/agent'
@@ -18,6 +19,11 @@ import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
 import { gcj02ToWgs84, wgs84ToGcj02 } from '@/utils/amapCoords'
 import { errorMessage, loadAmapJsApi } from '@/utils/amapLoader'
+import { DEFAULT_MAP_LOCATION } from '@/utils/mapDefaults'
+import { polygonHasArea } from '@/utils/mapDrawing'
+import { slopeColor, slopeTooltip } from '@/utils/slope'
+
+import { useMapLayers } from '@/composables/useMapLayers'
 
 import LayerControl from './LayerControl.vue'
 
@@ -25,15 +31,22 @@ const props = defineProps<{ amapKey: string; securityCode: string }>()
 const emit = defineEmits<{ (e: 'fallback', reason: string): void }>()
 
 const mapStore = useMapStore()
+const router = useRouter()
 const geolocationStore = useGeolocationStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
 const agentStore = useAgentStore()
+const { visibleLayers, legendItems, preferredBbox } = useMapLayers()
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
 const ready = ref(false)
 const userLocated = ref(false)
+const initialLocationPending = ref(false)
+const defaultViewShown = ref(false)
+const mapContextMenu = ref<{ x: number; y: number; action: 'cancel-drawing' | 'clear-selection' } | null>(null)
+const drawNotice = ref<string | null>(null)
+let drawNoticeTimer: number | null = null
 const userAccuracy = ref(0)
 const mouseToolReady = ref(false)
 const renderedLayerIds = ref<string[]>([])
@@ -54,111 +67,6 @@ let resizeObserver: ResizeObserver | null = null
 const overlayGroups = new Map<string, any[]>()
 const builtRefs = new Map<string, { payload: LayerPayload; selectedId: string | null }>()
 
-// --------------------------------------------------------------- layer data
-const ORDER = [
-  'region',
-  'coverage',
-  'uncovered_areas',
-  'roads',
-  'waterways',
-  'bridges',
-  'candidate_service_areas',
-  'demand_proxy',
-  'walking_blind_spots',
-  'walking_after_coverage',
-  'facilities',
-  'candidates',
-]
-
-const syntheticRegionLayer = computed<LayerPayload | null>(() => {
-  const region = regionStore.current
-  if (!region) return null
-  if (taskStore.layerPayloads.region) return null
-  return {
-    layerId: 'region',
-    layerType: 'region',
-    title: '当前分析区域',
-    source: region.sourceProvider,
-    featureCount: 1,
-    coordinateSystem: 'WGS84',
-    coordinateSemantic: 'GeoJSON [longitude, latitude]，WGS84（EPSG:4326）',
-    qualityStatus: region.repairOperations.length ? 'DEGRADED' : 'GOOD',
-    warnings: region.warnings,
-    dataMode: taskStore.effectiveMode ?? 'REAL',
-    updatedAt: region.createdAt,
-    url: '',
-    geojson: {
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          geometry: region.geometry,
-          properties: {
-            name: region.name || region.formattedAddress || '当前分析区域',
-            areaSquareMeters: region.areaSquareMeters,
-            regionId: region.regionId,
-          },
-        },
-      ],
-    },
-  }
-})
-
-const visibleLayers = computed<LayerPayload[]>(() => {
-  const map = new Map<string, LayerPayload>()
-  const synthetic = syntheticRegionLayer.value
-  if (synthetic) map.set('region', synthetic)
-  for (const [id, payload] of Object.entries(taskStore.layerPayloads)) map.set(id, payload)
-  const orderedIds = [
-    ...ORDER.filter((id) => map.has(id)),
-    ...Object.keys(taskStore.layerPayloads).filter((id) => !ORDER.includes(id)),
-  ]
-  return orderedIds
-    .map((id) => map.get(id))
-    .filter((layer): layer is LayerPayload => Boolean(layer))
-    .filter((layer) => mapStore.isVisible(layer.layerId) && (layer.geojson?.features?.length ?? 0) > 0)
-})
-
-function syncVisibleLayerLoads(): void {
-  for (const meta of taskStore.layersMeta) {
-    if (mapStore.isVisible(meta.layerId)) void taskStore.ensureLayer(meta.layerId)
-  }
-}
-
-watch(
-  () => `${taskStore.taskId ?? ''}:${taskStore.layersMeta.map((m) => m.layerId).join(',')}`,
-  () => syncVisibleLayerLoads(),
-  { immediate: true },
-)
-watch(
-  () => Object.keys(mapStore.visible).map((key) => `${key}:${mapStore.visible[key]}`).join(','),
-  () => syncVisibleLayerLoads(),
-)
-
-const visibleLayerIds = computed(() => new Set(visibleLayers.value.map((layer) => layer.layerId)))
-
-const legendCatalog = [
-  { layerId: 'region', label: '分析区域边界', shape: 'polygon', color: '#0f172a' },
-  { layerId: 'coverage', label: '现有服务覆盖区（欧氏）', shape: 'polygon', color: '#2563eb' },
-  { layerId: 'uncovered_areas', label: '服务薄弱 / 未覆盖区', shape: 'polygon', color: '#ea580c' },
-  { layerId: 'facilities', label: '现有药店 POI', shape: 'dot', color: '#dc2626' },
-  { layerId: 'candidate_service_areas', label: '推荐候选点服务范围', shape: 'polygon', color: '#10b981' },
-  { layerId: 'demand_proxy', label: '需求代理网格（非人口）', shape: 'dot', color: '#6366f1' },
-  { layerId: 'roads', label: '道路', shape: 'line', color: '#94a3b8' },
-  { layerId: 'waterways', label: '水系', shape: 'line', color: '#38bdf8' },
-  { layerId: 'bridges', label: '桥梁 / 隧道', shape: 'line', color: '#7c3aed' },
-]
-const legendItems = computed(() => {
-  const items: Array<{ label: string; shape: string; color: string }> = legendCatalog
-    .filter((item) => visibleLayerIds.value.has(item.layerId))
-    .map((item) => ({ label: item.label, shape: item.shape, color: item.color }))
-  if (visibleLayerIds.value.has('candidates')) {
-    items.push({ label: 'MCLP 选中候选（数字为标记序号）', shape: 'ring', color: '#059669' })
-    items.push({ label: '未入选候选（右侧列表查看/点击高亮）', shape: 'dot', color: '#f59e0b' })
-  }
-  return items
-})
-
 // --------------------------------------------------------------- map engine
 const Z_INDEX: Record<string, number> = {
   region: 10,
@@ -167,8 +75,8 @@ const Z_INDEX: Record<string, number> = {
   waterways: 35,
   roads: 40,
   bridges: 50,
+  walking_slopes: 46,
   candidate_service_areas: 60,
-  demand_proxy: 70,
   facilities: 80,
   candidates: 90,
 }
@@ -184,6 +92,7 @@ const LINE_STYLE: Record<string, Record<string, any>> = {
   roads: { strokeColor: '#94a3b8', strokeWeight: 1.1, strokeOpacity: 0.85 },
   waterways: { strokeColor: '#38bdf8', strokeWeight: 1.6, strokeOpacity: 0.9 },
   bridges: { strokeColor: '#7c3aed', strokeWeight: 2.2, strokeOpacity: 0.9 },
+  walking_slopes: { strokeColor: '#eab308', strokeWeight: 2.4, strokeOpacity: 0.95 },
 }
 
 function gcjPath(ring: any[]): [number, number][] {
@@ -208,18 +117,25 @@ function buildLayerOverlays(layer: LayerPayload, selectedCandidateId: string | n
       }
     } else if (geometry.type === 'LineString' || geometry.type === 'MultiLineString') {
       const lines: any[] = geometry.type === 'LineString' ? [geometry.coordinates] : geometry.coordinates
-      const style = LINE_STYLE[layerId] ?? LINE_STYLE.roads
+      const baseStyle = LINE_STYLE[layerId] ?? LINE_STYLE.roads
+      const style =
+        layerId === 'walking_slopes'
+          ? { ...baseStyle, strokeColor: slopeColor(String(featureProps.slopeBucket || 'FLAT')) }
+          : baseStyle
       for (const coordinates of lines) {
         if (!Array.isArray(coordinates)) continue
-        overlays.push(
-          new amapApi.Polyline({
-            path: gcjPath(coordinates),
-            zIndex,
-            clickable: false,
-            showDir: false,
-            ...style,
-          }),
-        )
+        const polyline = new amapApi.Polyline({
+          path: gcjPath(coordinates),
+          zIndex,
+          clickable: layerId === 'walking_slopes',
+          showDir: false,
+          ...style,
+        })
+        if (layerId === 'walking_slopes') {
+          polyline.on('mouseover', (event: any) => showPolylineTooltip(event, featureProps))
+          polyline.on('mouseout', hideTooltip)
+        }
+        overlays.push(polyline)
       }
     } else if (geometry.type === 'Point') {
       const coords = geometry.coordinates
@@ -259,45 +175,6 @@ function buildLayerOverlays(layer: LayerPayload, selectedCandidateId: string | n
           mapStore.setLayerVisible('candidates', true)
         })
         overlays.push(marker)
-      } else if (layerId === 'demand_proxy') {
-        overlays.push(
-          new amapApi.CircleMarker({
-            center: [gLng, gLat],
-            radius: 2.1,
-            fillColor: '#6366f1',
-            fillOpacity: 0.42,
-            strokeWeight: 0,
-            zIndex,
-            clickable: false,
-            bubble: false,
-          }),
-        )
-      } else if (layerId === 'walking_blind_spots') {
-        overlays.push(
-          new amapApi.CircleMarker({
-            center: [gLng, gLat],
-            radius: 3.2,
-            fillColor: '#ef4444',
-            fillOpacity: 0.8,
-            strokeWeight: 0,
-            zIndex,
-            clickable: false,
-            bubble: false,
-          }),
-        )
-      } else if (layerId === 'walking_after_coverage') {
-        overlays.push(
-          new amapApi.CircleMarker({
-            center: [gLng, gLat],
-            radius: featureProps.newlyCovered ? 3.8 : 2.2,
-            fillColor: featureProps.newlyCovered ? '#10b981' : '#94a3b8',
-            fillOpacity: featureProps.newlyCovered ? 0.9 : 0.4,
-            strokeWeight: 0,
-            zIndex,
-            clickable: false,
-            bubble: false,
-          }),
-        )
       } else {
         overlays.push(
           new amapApi.CircleMarker({
@@ -435,6 +312,32 @@ function showMarkerTooltip(marker: any, layerId: string, featureProps: Record<st
   }
 }
 
+function showPolylineTooltip(event: any, featureProps: Record<string, any>): void {
+  if (!mapInstance || !containerRef.value) return
+  const width = containerRef.value.clientWidth || 800
+  const height = containerRef.value.clientHeight || 600
+  let px = 0
+  let py = 0
+  try {
+    const lnglat = event?.lnglat
+    if (lnglat) {
+      const pixel = mapInstance.lngLatToContainer(lnglat)
+      px = Number(typeof pixel.getX === 'function' ? pixel.getX() : pixel.x) || 0
+      py = Number(typeof pixel.getY === 'function' ? pixel.getY() : pixel.y) || 0
+    }
+  } catch {
+    px = 0
+    py = 0
+  }
+  const tooltip = slopeTooltip(featureProps)
+  hoverTooltip.value = {
+    x: Math.min(width - 238, Math.max(8, px + 14)),
+    y: Math.min(height - 126, Math.max(8, py + 14)),
+    title: tooltip.title,
+    lines: tooltip.lines,
+  }
+}
+
 // ------------------------------------------------------------ drawing (MouseTool)
 function applyDrawMode(mode: string): void {
   if (!mouseTool) return
@@ -512,6 +415,7 @@ function pathToRing(path: any): [number, number][] {
 function onMouseToolDraw(event: any): void {
   const drawn = event?.obj
   if (!drawn) return
+  const drawingMode = mapStore.drawMode
   let points: [number, number][] = []
   try {
     const path = typeof drawn.getPath === 'function' ? drawn.getPath() : null
@@ -530,7 +434,8 @@ function onMouseToolDraw(event: any): void {
     /* ignore */
   }
   if (points.length < 2) {
-    mapStore.setDrawMode('browse')
+    showDrawNotice(drawingMode === 'rectangle' ? '矩形太小：请按住左键拖拽出更大的矩形。' : '多边形至少需要 3 个点，请重新绘制。')
+    applyDrawMode(drawingMode)
     return
   }
   // 兼容部分 MouseTool 矩形返回两个对角点的情况：补齐为闭合矩形 Polygon
@@ -548,16 +453,32 @@ function onMouseToolDraw(event: any): void {
     ]
   }
   if (points.length < 3) {
-    mapStore.setDrawMode('browse')
+    showDrawNotice(drawingMode === 'rectangle' ? '矩形太小：请按住左键拖拽出更大的矩形。' : '多边形至少需要 3 个不共线的点，请重新绘制。')
+    applyDrawMode(drawingMode)
     return
   }
   const [firstLng, firstLat] = points[0]!
   const [lastLng, lastLat] = points[points.length - 1]!
   if (firstLng !== lastLng || firstLat !== lastLat) points.push([firstLng, firstLat])
   const ring = points.map(([lng, lat]) => [Number(lng.toFixed(8)), Number(lat.toFixed(8))])
+  if (!polygonHasArea(ring)) {
+    showDrawNotice(drawingMode === 'rectangle' ? '矩形太小或未拖拽：请按住左键拖拽出有效矩形。' : '多边形无效：至少需要 3 个不重合且不共线的点。')
+    applyDrawMode(drawingMode)
+    return
+  }
+  drawNotice.value = null
   mapStore.setDrawMode('browse')
   // MouseTool 输出为高德 GCJ-02；显式声明 coordinateSystem 为 GCJ02，由后端执行专用偏移转换
   void regionStore.resolveDrawing({ type: 'Polygon', coordinates: [ring] }, 'GCJ02')
+}
+
+function showDrawNotice(text: string): void {
+  drawNotice.value = text
+  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
+  drawNoticeTimer = window.setTimeout(() => {
+    drawNotice.value = null
+    drawNoticeTimer = null
+  }, 4000)
 }
 
 function cancelDrawing(): void {
@@ -574,22 +495,64 @@ function pickMode(mode: 'browse' | 'rectangle' | 'polygon'): void {
   mapStore.setDrawMode(mode)
 }
 
-function onMapContextMenu(): void {
+function showMapContextMenu(event: MouseEvent, action: 'cancel-drawing' | 'clear-selection'): void {
+  const rect = rootRef.value?.getBoundingClientRect()
+  if (!rect) return
+  mapContextMenu.value = {
+    action,
+    x: Math.max(4, Math.min(event.clientX - rect.left, Math.max(4, rect.width - 92))),
+    y: Math.max(4, Math.min(event.clientY - rect.top, Math.max(4, rect.height - 48))),
+  }
+}
+
+function onMapContextMenu(event: MouseEvent): void {
   if (mapStore.drawMode !== 'browse') {
-    cancelDrawing()
+    showMapContextMenu(event, 'cancel-drawing')
     return
   }
   if (agentStore.parsing || agentStore.starting) return
-  if (!regionStore.current && !agentStore.draft?.regionResolved) return
+  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
+  if (!regionStore.current && !agentStore.draft?.regionResolved && !taskFinished) return
+  showMapContextMenu(event, 'clear-selection')
+}
+
+function clearSelectionFromContext(): void {
   hideTooltip()
   regionStore.clear()
   mapStore.selectCandidate(null)
   agentStore.clearRegionSelection()
+  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
+  if (taskFinished) {
+    // Completed result layers/task must also be cleared; otherwise right-click looks
+    // like a no-op because the old result remains rendered over the workspace.
+    taskStore.resetAll()
+    if (router.currentRoute.value.name === 'task') void router.replace({ name: 'workspace' })
+  }
+}
+
+function onContextMenuAction(): void {
+  const action = mapContextMenu.value?.action
+  mapContextMenu.value = null
+  if (action === 'cancel-drawing') cancelDrawing()
+  else if (action === 'clear-selection') clearSelectionFromContext()
+}
+
+function onGlobalPointerDown(event: PointerEvent): void {
+  if (mapContextMenu.value && !(event.target as Element | null)?.closest?.('.map-context-menu')) {
+    mapContextMenu.value = null
+  }
 }
 
 function onWindowKeyDown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+  if (mapContextMenu.value) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      mapContextMenu.value = null
+    }
+    return
+  }
   if (mapStore.drawMode !== 'browse' && event.key === 'Escape') {
     event.preventDefault()
     cancelDrawing()
@@ -597,14 +560,6 @@ function onWindowKeyDown(event: KeyboardEvent): void {
 }
 
 // ------------------------------------------------------------ view / fit / zoom
-function preferredBbox(): [number, number, number, number] | null {
-  const resultBbox = taskStore.result?.region?.bbox
-  if (resultBbox && resultBbox.length === 4) return resultBbox
-  const current = regionStore.current?.bbox
-  if (current && current.length === 4) return current
-  return null
-}
-
 function fitToContent(): void {
   const bbox = preferredBbox()
   if (!bbox || !mapInstance || !amapApi) return
@@ -687,27 +642,50 @@ function applyLocatedPosition(lng: number, lat: number, accuracyMeters: number):
  * 仅使用浏览器原生 API（WGS84 → GCJ02 后显示）；禁止使用高德定位插件/IP 定位，
  * 避免桌面端在浏览器定位失败时用 IP 粗位置冒充设备位置。失败由 geolocationStore 给出明确错误。
  */
-function locateInitialPosition(): void {
-  if (
+function hasInitialMapContext(): boolean {
+  return Boolean(
     regionStore.current ||
-    taskStore.result ||
-    mapStore.focusLocation ||
-    (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
-  ) return
-  bestUserAccuracy = Number.POSITIVE_INFINITY
-  void geolocationStore.ensurePosition(10000).then((location) => {
-    if (
-      !location ||
-      unmounted ||
-      regionStore.current ||
       taskStore.result ||
+      taskStore.taskId ||
+      taskStore.loading ||
+      taskStore.loadingResult ||
       mapStore.focusLocation ||
-      (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS')
-    ) return
+      (geolocationStore.selectedLocation && geolocationStore.selectedLocation.source !== 'BROWSER_GPS'),
+  )
+}
+
+function showDefaultBeijingView(): void {
+  if (!mapInstance) return
+  const [lng, lat] = wgs84ToGcj02(DEFAULT_MAP_LOCATION.longitude, DEFAULT_MAP_LOCATION.latitude)
+  try {
+    mapInstance.setZoomAndCenter(11.5, [lng, lat])
+  } catch {
+    /* ignore */
+  }
+  zoomLevel.value = 11.5
+  defaultViewShown.value = true
+}
+
+async function locateInitialPosition(): Promise<void> {
+  // Always request browser location permission on initial entry/refresh. Restored
+  // explicit region/task/focus context still wins after the permission result.
+  initialLocationPending.value = true
+  bestUserAccuracy = Number.POSITIVE_INFINITY
+  try {
+    const location = await geolocationStore.ensurePosition(10000)
+    if (unmounted) return
+    if (!location) {
+      if (!hasInitialMapContext()) showDefaultBeijingView()
+      return
+    }
+    if (hasInitialMapContext()) return
     geolocationStore.selectBrowserGps(location, { onlyIfNoSelection: true })
     const [lng, lat] = wgs84ToGcj02(location.longitude, location.latitude)
     applyLocatedPosition(lng, lat, location.accuracy)
-  })
+    defaultViewShown.value = false
+  } finally {
+    initialLocationPending.value = false
+  }
 }
 
 function applyFocusLocation(): void {
@@ -794,15 +772,6 @@ const cursorText = computed(() => {
   return `光标 WGS84：${Math.abs(lng).toFixed(5)}°${lng >= 0 ? 'E' : 'W'}，${Math.abs(lat).toFixed(5)}°${lat >= 0 ? 'N' : 'S'}`
 })
 
-const showEmpty = computed(
-  () =>
-    !regionStore.current &&
-    taskStore.layersMeta.length === 0 &&
-    !taskStore.loading &&
-    !taskStore.result &&
-    !userLocated.value &&
-    mapStore.drawMode === 'browse',
-)
 const showMapLoading = computed(() => taskStore.loading || (taskStore.loadingResult && !taskStore.result && !regionStore.current))
 
 watch(
@@ -843,10 +812,11 @@ async function initMap(): Promise<void> {
   if (unmounted) return
   if (!containerRef.value) throw new Error('高德地图容器尚未挂载')
   amapApi = api
+  const [defaultLng, defaultLat] = wgs84ToGcj02(DEFAULT_MAP_LOCATION.longitude, DEFAULT_MAP_LOCATION.latitude)
   mapInstance = new api.Map(containerRef.value, {
     viewMode: '2D',
-    zoom: 14.5,
-    center: [113.93, 22.54],
+    zoom: 11.5,
+    center: [defaultLng, defaultLat],
     mapStyle: 'amap://styles/whitesmoke',
     resizeEnable: true,
     showLabel: true,
@@ -855,7 +825,7 @@ async function initMap(): Promise<void> {
   mapInstance.on('mouseout', onMapMouseOut)
   mapInstance.on('zoomend', onZoomEnd)
   try {
-    zoomLevel.value = Number(mapInstance.getZoom()) || 14.5
+    zoomLevel.value = Number(mapInstance.getZoom()) || 11.5
   } catch {
     /* ignore */
   }
@@ -876,6 +846,7 @@ async function initMap(): Promise<void> {
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeyDown)
+  window.addEventListener('pointerdown', onGlobalPointerDown)
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
     resizeObserver = new ResizeObserver(() => {
       try {
@@ -894,6 +865,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unmounted = true
   window.removeEventListener('keydown', onWindowKeyDown)
+  window.removeEventListener('pointerdown', onGlobalPointerDown)
+  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
   resizeObserver?.disconnect()
   resizeObserver = null
   overlayGroups.clear()
@@ -939,9 +912,10 @@ onBeforeUnmount(() => {
     :class="[`draw-${mapStore.drawMode}`]"
     :data-ready="ready ? 'true' : 'false'"
     :data-geolocated="userLocated ? 'true' : 'false'"
+    :data-default-location="defaultViewShown ? 'beijing' : ''"
     :data-user-accuracy="userAccuracy ? Math.round(userAccuracy) : ''"
     :data-rendered-layers="renderedLayerIds.join(',')"
-    @contextmenu.prevent="onMapContextMenu"
+    @contextmenu.prevent="onMapContextMenu($event)"
   >
     <div ref="containerRef" class="amap-container" aria-label="高德地图 JS API 2.0 底图（GCJ-02 显示）"></div>
 
@@ -952,30 +926,29 @@ onBeforeUnmount(() => {
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3v7l2.2-2 2 4.5 2-.9-2-4.4h3L6 3Z" stroke-linejoin="round" /></svg>
           浏览
         </button>
-        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'rectangle' }" type="button" title="绘制矩形区域（高德 MouseTool）" @click="pickMode('rectangle')">
+        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'rectangle' }" type="button" title="绘制矩形区域（高德 MouseTool）；右键取消绘制" @click="pickMode('rectangle')">
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="5" width="13" height="10" rx="1" /></svg>
           矩形
         </button>
-        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'polygon' }" type="button" title="逐点绘制多边形区域（高德 MouseTool）" @click="pickMode('polygon')">
+        <button class="tool-btn" :class="{ active: mapStore.drawMode === 'polygon' }" type="button" title="逐点绘制多边形区域（高德 MouseTool）；右键取消绘制" @click="pickMode('polygon')">
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 14 6 5l8-1 3 7-6 5-7-2Z" /></svg>
           多边形
         </button>
       </div>
       <template v-if="mapStore.drawMode === 'polygon'">
         <span class="tool-divider"></span>
-        <span class="tool-hint">{{ mouseToolReady ? '单击添加顶点，双击结束（至少 3 点）' : '绘制工具加载中…' }}</span>
-        <button class="btn btn-sm btn-ghost" type="button" @click="cancelDrawing">取消</button>
+        <span class="tool-hint">{{ mouseToolReady ? '单击添加顶点，双击结束（至少 3 点）；右键取消绘制' : '绘制工具加载中…' }}</span>
       </template>
       <template v-else-if="mapStore.drawMode === 'rectangle'">
         <span class="tool-divider"></span>
-        <span class="tool-hint">{{ mouseToolReady ? '按住左键拖拽矩形，释放完成' : '绘制工具加载中…' }}</span>
-        <button class="btn btn-sm btn-ghost" type="button" @click="cancelDrawing">取消</button>
+        <span class="tool-hint">{{ mouseToolReady ? '按住左键拖拽矩形，释放完成；右键取消绘制' : '绘制工具加载中…' }}</span>
       </template>
       <template v-else>
         <span class="tool-divider"></span>
         <button class="btn btn-sm btn-ghost" type="button" title="适应到当前区域范围" @click="fitToContent">适应范围</button>
       </template>
     </div>
+    <div v-if="drawNotice" class="draw-notice" role="status" data-testid="draw-notice">{{ drawNotice }}</div>
 
     <LayerControl />
 
@@ -1012,25 +985,29 @@ onBeforeUnmount(() => {
       <div class="tooltip-title">{{ hoverTooltip.title }}</div>
       <div v-for="(line, index) in hoverTooltip.lines" :key="index" class="tooltip-line">{{ line }}</div>
     </div>
+    <div
+      v-if="mapContextMenu"
+      class="map-context-menu card"
+      role="menu"
+      data-testid="map-context-menu"
+      :style="{ left: `${mapContextMenu.x}px`, top: `${mapContextMenu.y}px` }"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <button type="button" role="menuitem" class="map-context-item" data-testid="map-cancel-action" @click="onContextMenuAction">取消</button>
+    </div>
 
     <!-- 空状态 / 加载状态 -->
-    <div v-if="showEmpty" class="map-empty">
-      <div class="empty-panel card">
-        <div class="empty-icon">
-          <svg viewBox="0 0 32 32" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 9.5 12 5l8 3.5L28 5v17.5L20 27l-8-3.5L4 27V9.5ZM12 5v18.5M20 8.5V27" /></svg>
-        </div>
-        <strong>选择或绘制一个分析区域</strong>
-        <p>在左侧对话框直接说出区域和需求，Agent 会解析在地图上定位；也可用左上角矩形 / 多边形工具圈选区域；圈选后右键地图可取消选中。</p>
-        <ul>
-          <li>高德 JS API 2.0 底图使用 GCJ-02；业务图层从内部 WGS84 专用纠偏后叠加显示</li>
-          <li>绘制区域以 GCJ-02 提交，由后端再次执行专用偏移转换，不做 to_crs 代替</li>
-          <li>分析完成后按图层懒加载 GeoJSON，并标注数据口径与限制</li>
-        </ul>
-      </div>
+    <div v-if="initialLocationPending" class="map-initial-loading" data-testid="map-initial-loading" role="status">
+      <span class="spinner"></span>
+      <span>正在请求当前位置…</span>
     </div>
-    <div v-else-if="showMapLoading || (!ready && !showEmpty)" class="map-loading">
+    <div v-else-if="showMapLoading || !ready" class="map-loading">
       <span class="spinner"></span>
       <span>{{ !ready ? '正在初始化高德地图 JS API 2.0…' : taskStore.loading ? '正在查询任务…' : '正在加载任务结果与图层…' }}</span>
+    </div>
+    <div v-if="defaultViewShown" class="map-default-hint" data-testid="map-default-location" role="status">
+      未获得定位权限，默认地图位置：北京
     </div>
     <div v-if="taskStore.result && !mapStore.isVisible('coverage') && !mapStore.isVisible('facilities') && !mapStore.isVisible('candidates')" class="map-hidden-hint">
       核心结果图层均已隐藏，可在右上角「图层控制」中重新勾选。
@@ -1091,6 +1068,70 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
+.map-initial-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: #f4f7fb;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.map-context-menu {
+  position: absolute;
+  z-index: 300;
+  min-width: 72px;
+  padding: 4px;
+  border-radius: 7px;
+  box-shadow: var(--shadow);
+}
+.map-context-item {
+  display: block;
+  width: 100%;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.map-context-item:hover {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.draw-notice {
+  position: absolute;
+  left: 12px;
+  top: 52px;
+  z-index: 30;
+  max-width: 320px;
+  padding: 6px 11px;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 11px;
+  box-shadow: var(--shadow-sm);
+}
+.map-default-hint {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 16;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #cbd5e1;
+  color: #475569;
+  font-size: 11px;
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
 .map-root {
   position: relative;
   width: 100%;

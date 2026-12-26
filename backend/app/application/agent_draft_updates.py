@@ -120,6 +120,16 @@ def _buffer_region(draft: dict[str, Any]) -> bool:
     )
 
 
+def _awaiting_region_radius(draft: dict[str, Any]) -> bool:
+    """An address/current-location draft exists but is waiting for its range radius."""
+    intent = draft.get("regionIntent") if isinstance(draft.get("regionIntent"), dict) else {}
+    return bool(
+        not draft.get("regionId")
+        and intent.get("type") in ("ADDRESS_BUFFER", "USER_LOCATION")
+        and intent.get("radiusMeters") is None
+    )
+
+
 def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> DraftUpdateIntent | None:
     """Return a structured edit only when there is an existing draft and the whole message
     is a draft edit/cancellation (plus optional trailing “并确认”, which is deliberately
@@ -139,6 +149,8 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
     if not text:
         return None
     buffer = _buffer_region(previous_draft)
+    awaiting_radius = _awaiting_region_radius(previous_draft)
+    range_context = buffer or awaiting_radius
     clauses = _split_clauses(text)
     if not clauses:
         return None
@@ -158,12 +170,17 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
         if _SERVICE_KEYWORD_RE.search(clean):
             if distance is None:
                 missing_value = True
+            elif awaiting_radius:
+                # The active blocking question is “what is the analysis range radius?”.
+                # A direct reply such as “服务半径1km” answers that pending question; it
+                # must not only set the pharmacy threshold and leave the region unresolved.
+                region_radius = distance
             else:
                 service_threshold = distance
             continue
         corrective_distance = _corrective_distance(clean)
         if corrective_distance is not None:
-            if buffer:
+            if range_context:
                 region_radius = corrective_distance
             else:
                 service_threshold = corrective_distance
@@ -171,7 +188,7 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
         if _REGION_KEYWORD_RE.search(clean):
             if distance is None:
                 missing_value = True
-            elif buffer:
+            elif range_context:
                 region_radius = distance
             else:
                 invalid_region_buffer = True
@@ -180,7 +197,7 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
         # this is a draft edit, not a stateless initial request. Context decides whether
         # it resizes the buffer region or the service threshold parameter.
         bare_distance = re.fullmatch(
-            r"\s*(?:那|那就|就|改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为|取)?\s*"
+            r"\s*(?:那|那就|就|附近|周边|周围|改成|改为|换成|换为|调成|调为|调整为|调整成|设置成|设为|到|变成|变为|取)?\s*"
             r"(\d+(?:\.\d+)?)\s*(公里|千米|km|KM|Km|米|m|M)\s*(?:范围)?(?:以内|内)?\s*(?:吧|啊|呀|了)?\s*[。.!！?？]*",
             clean,
         )
@@ -190,7 +207,7 @@ def detect_draft_update(message: str, previous_draft: dict[str, Any] | None) -> 
                 value *= 1000.0
             if value <= 0:
                 missing_value = True
-            elif buffer:
+            elif range_context:
                 region_radius = value
             else:
                 service_threshold = value

@@ -108,7 +108,7 @@ const lastResult = (results) => results.at(-1)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(4000)
   ok('refresh restores BROWSER_GPS selected context', (await selectedStatus(page)).includes('当前选定位置：我的真实位置') && (await selectedStatus(page)).includes('位置来源：浏览器定位'))
-  ok('refresh restores current analysis region without a new GPS call', (await page.locator('.station-region').innerText()).includes('我的真实位置附近 2000 米') && (await geoLogs(page)).filter((entry) => entry.type === 'call').length === 0)
+  ok('refresh requests location permission again without overwriting restored region', (await page.locator('.station-region').innerText()).includes('我的真实位置附近 2000 米') && (await geoLogs(page)).filter((entry) => entry.type === 'call').length === 1)
   await context.close()
 }
 

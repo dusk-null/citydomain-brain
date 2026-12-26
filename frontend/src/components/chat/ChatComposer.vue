@@ -42,6 +42,13 @@ async function send(): Promise<void> {
   if (isStartCommand(text)) {
     prompt.value = ''
     chat.addUser(text)
+    if (agent.pendingDrawingRegion) {
+      // Drawing only creates a pending region. This explicit confirmation is the
+      // first point where the draft is prepared and analysis may be created.
+      const taskId = await agent.confirmPendingDrawing()
+      if (taskId) await router.push({ name: 'task', params: { taskId } })
+      return
+    }
     if (!agent.draft?.regionResolved) {
       chat.addAssistant('还没有可确认的分析区域。请先告诉我要分析的区域，例如“南山区”“深圳大学附近 3 公里”，或先在地图上绘制区域。', 'info')
       return
@@ -56,11 +63,6 @@ async function send(): Promise<void> {
   const ok = await agent.parsePrompt(text)
   if (ok) {
     prompt.value = ''
-    // 阶段 17：后端对未指定新增数量的分析请求自动评估并已创建任务 → 自动进入任务页（无需手动确认）
-    const autoTaskId = agent.draft?.startedTaskId
-    if (autoTaskId) {
-      await router.push({ name: 'task', params: { taskId: autoTaskId } })
-    }
   }
 }
 

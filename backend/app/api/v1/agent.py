@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import container_of
@@ -41,6 +41,12 @@ def list_agent_skills(request: Request) -> dict:
 def get_session_audit(session_id: str, request: Request) -> dict:
     """阶段 7：会话回合审计（内存 MVP）：最近 50 轮的 parseSource/LLM 元数据/预算/任务结果；不是任务审计日志。"""
     return ok(request, container_of(request).agent_chat.get_session_audit(session_id))
+
+
+@router.get("/sessions/{session_id}/history")
+def get_session_history(session_id: str, request: Request, limit: int = Query(20, ge=1, le=50)) -> dict:
+    """工作台刷新恢复：最近对话消息 + 最近一回合审计（含 L4 plan/replans）；无会话返回空消息列表。"""
+    return ok(request, container_of(request).agent_chat.get_session_history(session_id, limit=limit))
 
 
 @router.post("/chat/stream")

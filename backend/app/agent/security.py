@@ -39,13 +39,18 @@ def screen_tool_output(tool_name: str, content: str) -> tuple[str, bool, list[st
 # LLM 输出、工具参数、confirm=true 字段或历史摘要中推断授权。
 # ---------------------------------------------------------------------------
 
-WRITE_ACTIONS: frozenset[str] = frozenset({"cancel_task", "retry_task", "remember_preference", "export_report"})
+WRITE_ACTIONS: frozenset[str] = frozenset({"cancel_task", "retry_task", "remember_preference", "export_report", "sandbox_execute"})
 
 _ACTION_KEYWORDS: dict[str, re.Pattern[str]] = {
     "cancel_task": re.compile(r"取消|终止|停掉|关掉|放弃|停止|\bcancel\b|\babort\b|\bstop\b", re.IGNORECASE),
     "retry_task": re.compile(r"重试|重新执行|重新跑|重新分析|再跑|再试|\bretry\b|\brerun\b|\bre-?run\b", re.IGNORECASE),
     "remember_preference": re.compile(r"记住|记下来|记下|保存.{0,8}偏好|设置.{0,8}偏好|以后默认|以后都默认|默认用|\bremember\b|\bsave.{0,16}pref", re.IGNORECASE),
     "export_report": re.compile(r"导出|下载.{0,8}报告|保存.{0,8}报告|生成.{0,8}报告|\bexport\b", re.IGNORECASE),
+    "sandbox_execute": re.compile(
+        r"沙箱|运行代码|执行代码|跑.{0,4}代码|运行脚本|执行脚本|运行\s*python|用\s*python|python\s*(算|计算|脚本|跑|执行)"
+        r"|代码.{0,4}(计算|算一下|处理|统计)|\bpython\b|\bsandbox\b|\brun.{0,8}(code|python|script)\b",
+        re.IGNORECASE,
+    ),
 }
 
 _CLAUSE_SPLIT = re.compile(r"[，,。.;；\n]+")
@@ -66,6 +71,7 @@ TOOL_WRITE_ACTIONS: dict[str, str] = {
     "retry_task": "retry_task",
     "remember_user_preference": "remember_preference",
     "export_analysis_report": "export_report",
+    "run_code_sandbox": "sandbox_execute",
 }
 
 

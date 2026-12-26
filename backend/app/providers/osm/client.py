@@ -1,22 +1,25 @@
 """OSM Provider：不再依赖本地 PBF 文件，所有区域均实时从 Overpass API 拉取真实道路/水系/桥隧（OSM API 0.6 仅作备用）。
 
 默认公开 Overpass 镜像 overpass.openstreetmap.fr 可实时查询任意区域；
-原始 OSM 坐标为 WGS84，结果按 bbox 在进程内短时缓存（仅内存、不落盘，遵守 ODbL 署名要求）。
+原始 OSM 坐标为 WGS84，结果按 bbox 缓存：进程内短期 TTL + 可选磁盘缓存（默认开启，重启/多实例复用，仍遵守 ODbL 署名要求）。
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
-from app.core.config import Settings
+from app.core.config import BACKEND_DIR, Settings
 from app.core.exceptions import AppError
 from app.domain.dataset import UnifiedDataset, make_dataset_id
 from app.domain.events import utc_now_iso
 from app.domain.provenance import OSM_API_MAP_FALLBACK, OSM_LIVE_UNAVAILABLE, OSM_OVERPASS_LIVE, build_provenance
+from app.providers.osm.disk_cache import OsmDiskCache
 from app.spatial.geometry.multipolygon import assemble_water_relation
 
 logger = logging.getLogger(__name__)
@@ -113,6 +116,15 @@ class OsmProvider:
         self.cache_max_entries = max(1, int(getattr(settings, "osm_cache_max_entries", 32)))
         self._online_cache: dict[tuple[float, float, float, float], tuple[float, dict[str, UnifiedDataset]]] = {}
         self._lock = threading.Lock()
+        self.disk_cache: OsmDiskCache | None = None
+        if bool(getattr(settings, "osm_disk_cache_enabled", True)) and self.cache_ttl_seconds > 0:
+            raw_dir = str(getattr(settings, "osm_disk_cache_dir", "") or "").strip()
+            cache_dir = Path(raw_dir) if raw_dir else BACKEND_DIR / "data" / "cache" / "osm"
+            try:
+                self.disk_cache = OsmDiskCache(cache_dir, ttl_seconds=self.cache_ttl_seconds, max_entries=self.cache_max_entries)
+            except OSError as exc:
+                logger.warning("OSM 磁盘缓存初始化失败，仅使用内存缓存：%s", exc)
+                self.disk_cache = None
 
     def available(self) -> bool:
         return bool(self.enabled and self.online_enabled)
@@ -128,23 +140,7 @@ class OsmProvider:
                 503,
             )
 
-    def _cache_get(self, cache_key: tuple[float, float, float, float]) -> dict[str, UnifiedDataset] | None:
-        if self.cache_ttl_seconds <= 0:
-            return None
-        now = time.monotonic()
-        with self._lock:
-            cached = self._online_cache.get(cache_key)
-            if cached is None:
-                return None
-            stored_at, result = cached
-            if now - stored_at > self.cache_ttl_seconds:
-                self._online_cache.pop(cache_key, None)
-                return None
-            return result
-
-    def _cache_set(self, cache_key: tuple[float, float, float, float], result: dict[str, UnifiedDataset]) -> None:
-        if self.cache_ttl_seconds <= 0:
-            return
+    def _memory_put(self, cache_key: tuple[float, float, float, float], result: dict[str, UnifiedDataset]) -> None:
         now = time.monotonic()
         with self._lock:
             self._online_cache.pop(cache_key, None)
@@ -152,6 +148,32 @@ class OsmProvider:
             while len(self._online_cache) > self.cache_max_entries:
                 oldest = next(iter(self._online_cache))
                 self._online_cache.pop(oldest, None)
+
+    def _cache_get(self, cache_key: tuple[float, float, float, float]) -> dict[str, UnifiedDataset] | None:
+        if self.cache_ttl_seconds <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            cached = self._online_cache.get(cache_key)
+            if cached is not None:
+                stored_at, result = cached
+                if now - stored_at <= self.cache_ttl_seconds:
+                    return result
+                self._online_cache.pop(cache_key, None)
+        # 进程内未命中时回退到磁盘缓存（跨重启/多实例复用同一 bbox 的 Overpass 响应）
+        if self.disk_cache is not None:
+            restored = self.disk_cache.get(cache_key)
+            if restored is not None:
+                self._memory_put(cache_key, restored)
+                return restored
+        return None
+
+    def _cache_set(self, cache_key: tuple[float, float, float, float], result: dict[str, UnifiedDataset]) -> None:
+        if self.cache_ttl_seconds <= 0:
+            return
+        self._memory_put(cache_key, result)
+        if self.disk_cache is not None:
+            self.disk_cache.set(cache_key, result)
 
     def fetch_bundle(self, bbox_wgs84: tuple[float, float, float, float]) -> dict[str, UnifiedDataset]:
         """实时拉取真实 OSM 道路/水系/桥隧（Overpass 优先，OSM API 0.6 备用；不读取本地 PBF）。"""
@@ -226,6 +248,168 @@ class OsmProvider:
             ),
         }
 
+    # ------------------------------------------------------- facility realtime fallback
+    def fetch_facilities(
+        self,
+        bbox_wgs84: tuple[float, float, float, float],
+        *,
+        osm_key: str = "amenity",
+        osm_value: str = "pharmacy",
+        dataset_type: str = "PHARMACY_POI",
+        facility_label: str = "药店",
+    ) -> UnifiedDataset:
+        """OSM Overpass 备用真实设施数据源（行业配置 ``osmFallback`` 驱动；无结果/失败时由上层显式切换）。
+
+        - 查询 ``[osm_key=osm_value]`` 的 node/way/relation（way/relation 取 ``out center`` 中心点）；
+        - 失败抛 AppError（由调用方记录并继续抛出原始可行动失败，不降级为模拟数据）；
+        - 返回数据集 ``dataset_type``（默认 PHARMACY_POI），meta 标注 ``retrievalMethod=OSM_OVERPASS_<TYPE>``。
+        """
+        if not self.enabled:
+            raise AppError("DATA_PROVIDER_ERROR", "OSM 数据源已禁用（OSM_ENABLED=false）", {"provider": "OSM"}, 503)
+        if not self.overpass_enabled:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                "OSM Overpass 已禁用（OSM_OVERPASS_ENABLED=false），无法使用设施备用源",
+                {"provider": "OSM_OVERPASS"},
+                503,
+            )
+        if not re.fullmatch(r"[A-Za-z0-9_:]+", str(osm_key)) or not re.fullmatch(r"[A-Za-z0-9_:.\- ]+", str(osm_value)):
+            raise AppError("DATA_PROVIDER_ERROR", "OSM 备用查询标签非法", {"osmKey": osm_key, "osmValue": osm_value}, 400)
+        import requests
+
+        min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox_wgs84)
+        if not (min_lon < max_lon and min_lat < max_lat):
+            raise AppError("DATA_PROVIDER_ERROR", "OSM 备用设施查询 bbox 非法", {"bbox": list(bbox_wgs84)}, 400)
+        area_deg2 = (max_lon - min_lon) * (max_lat - min_lat)
+        if area_deg2 > self.online_max_bbox_area:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"分析区域 bbox 过大（{area_deg2:.4f} 平方度），超出 Overpass 备用设施查询限制 {self.online_max_bbox_area} 平方度",
+                {"provider": "OSM_OVERPASS", "areaDegrees2": area_deg2, "maxAreaDegrees2": self.online_max_bbox_area},
+                status_code=422,
+            )
+        retrieval_method = "OSM_OVERPASS_" + (str(dataset_type or "FACILITY").replace("_POI", "") or "FACILITY")
+        query = (
+            f"[out:json][timeout:{max(5, int(self.overpass_timeout))}];\n"
+            "(\n"
+            f'  nwr["{osm_key}"="{osm_value}"]({min_lat},{min_lon},{max_lat},{max_lon});\n'
+            ");\n"
+            "out center;\n"
+        )
+        payload: dict[str, Any] | None = None
+        last_error: Exception | None = None
+        for attempt in range(1, self.overpass_max_attempts + 1):
+            try:
+                response = requests.post(
+                    self.overpass_api_url,
+                    data={"data": query},
+                    timeout=self.overpass_timeout,
+                    headers={"User-Agent": "CityDomainBrain/3.0 (OSM Overpass facility fallback)"},
+                )
+                if response.status_code != 200:
+                    raise AppError(
+                        "DATA_PROVIDER_ERROR",
+                        f"Overpass API HTTP {response.status_code}",
+                        {"provider": "OSM_OVERPASS", "status": response.status_code, "url": self.overpass_api_url},
+                        503,
+                    )
+                payload = response.json()
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                logger.warning("OSM 备用设施查询失败 attempt=%s/%s：%s: %s", attempt, self.overpass_max_attempts, type(exc).__name__, exc)
+                if attempt < self.overpass_max_attempts:
+                    time.sleep(min(2.0, 0.5 * attempt))
+        if payload is None:
+            raise AppError(
+                "DATA_PROVIDER_ERROR",
+                f"Overpass 备用设施查询失败（已重试 {self.overpass_max_attempts} 次）：{type(last_error).__name__}: {last_error}",
+                {"provider": "OSM_OVERPASS", "url": self.overpass_api_url},
+                status_code=503,
+            ) from last_error
+        elements = payload.get("elements") if isinstance(payload, dict) else None
+        if not isinstance(elements, list):
+            elements = []
+        features: list[dict[str, Any]] = []
+        seen: set[tuple[float, float]] = set()
+        for element in elements:
+            if not isinstance(element, dict):
+                continue
+            tags = element.get("tags") or {}
+            lat = element.get("lat")
+            lon = element.get("lon")
+            if lat is None or lon is None:
+                center = element.get("center") or {}
+                if isinstance(center, dict):
+                    lat, lon = center.get("lat"), center.get("lon")
+            try:
+                lat_f, lon_f = float(lat), float(lon)
+            except (TypeError, ValueError):
+                continue
+            if not (-180 <= lon_f <= 180 and -90 <= lat_f <= 90):
+                continue
+            key = (round(lon_f, 6), round(lat_f, 6))
+            if key in seen:
+                continue
+            seen.add(key)
+            name = str(tags.get("name") or "").strip() or f"未命名{facility_label}"
+            street = " ".join(
+                part
+                for part in (str(tags.get("addr:street") or "").strip(), str(tags.get("addr:housenumber") or "").strip())
+                if part
+            )
+            address = " ".join(part for part in (str(tags.get("addr:city") or "").strip(), street) if part).strip() or None
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [round(lon_f, 6), round(lat_f, 6)]},
+                    "properties": {
+                        "name": name,
+                        "address": address,
+                        "facilityLabel": facility_label,
+                        "osmKey": osm_key,
+                        "osmValue": osm_value,
+                        "osmType": element.get("type"),
+                        "osmId": element.get("id"),
+                        "source": retrieval_method,
+                    },
+                }
+            )
+        fetched_at = utc_now_iso()
+        provenance = build_provenance(
+            data_source="OSM",
+            retrieval_method=retrieval_method,
+            retrieval_status="AVAILABLE" if features else "EMPTY",
+            fetched_at=fetched_at,
+            completeness="UNKNOWN" if features else "UNAVAILABLE",
+            degradation_reason=None if features else f"Overpass 未返回区域内 {osm_key}={osm_value} 要素",
+        )
+        return self._dataset(
+            dataset_type=dataset_type,
+            features=features,
+            empty_warning=f"OSM Overpass 备用查询未返回区域内{facility_label}（{osm_key}={osm_value}）",
+            empty_quality="INSUFFICIENT",
+            extra={
+                "retrievalMethod": retrieval_method,
+                "provenance": provenance,
+                "facilityLabel": facility_label,
+                "osmQuery": {osm_key: osm_value},
+                "bbox": [min_lon, min_lat, max_lon, max_lat],
+                "sampleNote": f"OSM {facility_label} POI 来自开放街图志愿者贡献，覆盖完整性与高德 POI 不同",
+            },
+            raw_reference=f"OSM Overpass 实时查询（nwr[{osm_key}={osm_value}] out center）",
+        )
+
+    def fetch_pharmacies(self, bbox_wgs84: tuple[float, float, float, float]) -> UnifiedDataset:
+        """向后兼容入口：等价于 fetch_facilities(amenity=pharmacy, dataset_type=PHARMACY_POI)。"""
+        return self.fetch_facilities(
+            bbox_wgs84,
+            osm_key="amenity",
+            osm_value="pharmacy",
+            dataset_type="PHARMACY_POI",
+            facility_label="药店",
+        )
+
     # ------------------------------------------------------- Overpass realtime fallback
     def _fetch_overpass_bundle(self, bbox: tuple[float, float, float, float]) -> dict[str, UnifiedDataset]:
         """OSM 实时 Overpass API 查询：实时拉取真实道路/水系/桥隧（水系含 way 与 multipolygon relation）。"""
@@ -260,6 +444,7 @@ class OsmProvider:
             f"  way[\"tunnel\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"railway\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  way[\"barrier\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
+            f"  node[\"highway\"=\"crossing\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  relation[\"natural\"=\"water\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             f"  relation[\"landuse\"=\"reservoir\"]({min_lat},{min_lon},{max_lat},{max_lon});\n"
             ");\n"
@@ -300,6 +485,7 @@ class OsmProvider:
         water_features: list[dict[str, Any]] = []
         bridge_features: list[dict[str, Any]] = []
         barrier_features: list[dict[str, Any]] = []
+        crossing_features: list[dict[str, Any]] = []
         fetched_at = utc_now_iso()
         water_issues: list[str] = []
         water_relation_count = 0
@@ -344,6 +530,32 @@ class OsmProvider:
                     }
                 )
                 parsed_relation_count += 1
+                continue
+            if element_type == "node":
+                crossing_tag = tags.get("crossing")
+                if str(tags.get("highway") or "").strip().lower() != "crossing" and crossing_tag is None:
+                    continue
+                try:
+                    node_lat, node_lon = float(element.get("lat")), float(element.get("lon"))
+                except (TypeError, ValueError):
+                    continue
+                crossing_features.append(
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [node_lon, node_lat]},
+                        "properties": {
+                            **{
+                                key: tags.get(key)
+                                for key in ("crossing", "crossing:signal", "traffic_signals", "tactile_paving", "wheelchair", "foot", "name")
+                                if tags.get(key) is not None
+                            },
+                            "highway": "crossing",
+                            "kind": "walking_crossing",
+                            "osmType": "node",
+                            "osmId": element.get("id"),
+                        },
+                    }
+                )
                 continue
             if element_type != "way":
                 continue
@@ -548,6 +760,14 @@ class OsmProvider:
                 dataset_type="WALKING_BARRIER",
                 features=barrier_features,
                 empty_warning="Overpass 实时查询未发现 railway/barrier 线性障碍：铁路/围栏穿越无法验证",
+                empty_quality="DEGRADED",
+                extra={"retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat]},
+                raw_reference=retrieval,
+            ),
+            "crossings": self._dataset(
+                dataset_type="WALKING_CROSSING",
+                features=crossing_features,
+                empty_warning="Overpass 实时查询未返回过街节点（highway=crossing）：未计过街等待，实际过街延误未建模",
                 empty_quality="DEGRADED",
                 extra={"retrievalMethod": OSM_OVERPASS_LIVE, "bbox": [min_lon, min_lat, max_lon, max_lat]},
                 raw_reference=retrieval,

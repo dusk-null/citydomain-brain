@@ -5,7 +5,7 @@ import { useAgentStore } from '@/stores/agent'
 import { useChatStore } from '@/stores/chat'
 
 import AgentClarificationCard from './AgentClarificationCard.vue'
-import AgentTaskCard from './AgentTaskCard.vue'
+import PendingDrawingCard from './PendingDrawingCard.vue'
 import RegionConfirmCard from './RegionConfirmCard.vue'
 
 const chat = useChatStore()
@@ -49,9 +49,9 @@ watch(
       <div class="record-body"><span class="spinner"></span> {{ agent.streamStage }}</div>
     </div>
 
-    <RegionConfirmCard v-if="agent.draft?.regionResolved" />
-    <AgentClarificationCard v-if="agent.clarifications.length" />
-    <AgentTaskCard v-if="agent.latestTask" />
+    <RegionConfirmCard v-if="agent.draft?.regionResolved && !agent.pendingDrawingRegion" />
+    <AgentClarificationCard v-if="agent.clarifications.length && !agent.pendingDrawingRegion" />
+    <PendingDrawingCard />
   </section>
 </template>
 

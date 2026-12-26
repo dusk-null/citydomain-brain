@@ -22,6 +22,30 @@ from app.application.services import ApplicationServices
 from app.domain.parsing import ParsedRequest, RegionIntent, extract_implicit_location_range, has_explicit_service_radius
 
 
+def _radius_semantics_note(region: Any, parameters: Any, *, facility_label: str = "药店") -> str | None:
+    """当 500 米/1 公里等只被用作分析范围半径、服务半径仍为默认值时，显式说明两者区别。"""
+    if not isinstance(region, dict) or region.get("radiusMeters") is None:
+        return None
+    threshold = parameters.get("serviceThresholdMeters") if isinstance(parameters, dict) else None
+    if not isinstance(threshold, dict) or threshold.get("validationStatus") != "VALID":
+        return None
+    if threshold.get("source") != "APPLICATION_DEFAULT":
+        return None
+    try:
+        region_text = f"{float(region.get('radiusMeters')):g}"
+    except (TypeError, ValueError):
+        region_text = str(region.get("radiusMeters"))
+    try:
+        threshold_text = f"{float(threshold.get('effectiveValue')):g}"
+    except (TypeError, ValueError):
+        threshold_text = str(threshold.get("effectiveValue"))
+    label = (facility_label or "药店").strip() or "药店"
+    return (
+        f"半径说明：分析范围半径 {region_text} 米（决定地图分析边界）；"
+        f"{label}服务半径当前为行业默认值 {threshold_text} 米，如需调整请说“服务半径 {threshold_text} 米”。"
+    )
+
+
 class ConversationNodes:
     def __init__(
         self,
@@ -41,6 +65,16 @@ class ConversationNodes:
     def skills(self) -> SkillRegistry:
         return self._skills
 
+    def _default_application_type(self) -> str:
+        return self.application.applications.default_type()
+
+    def _supported_summary(self) -> str:
+        return self.application.applications.supported_summary()
+
+    def _strategy_for(self, state: AgentConversationState) -> Any:
+        app_type = str(state.get("application_type") or "").strip() or self._default_application_type()
+        return self.application.applications.get(app_type)
+
     # ------------------------------------------------------------ parse_intent
     def parse_intent(self, state: AgentConversationState) -> dict[str, Any]:
         check_time_budget(state)
@@ -51,7 +85,7 @@ class ConversationNodes:
                 "parse_source": "CONFIRMATION",
                 "parse_warning": None,
                 "parsed_intent": {
-                    "applicationType": "PHARMACY",
+                    "applicationType": state.get("application_type") or self._default_application_type(),
                     "goal": "COVERAGE_ONLY",
                     "newFacilityCount": None,
                     "serviceThresholdMeters": None,
@@ -79,7 +113,8 @@ class ConversationNodes:
             }
         prompt = (state.get("user_message") or "").strip()
         if not prompt:
-            reply = "请输入你的分析需求，例如“分析深圳市南山区药店覆盖，推荐 3 家，服务半径 800 米”。"
+            label = self.application.applications.default().facilityLabel
+            reply = f"请输入你的分析需求，例如“分析深圳市南山区{label}覆盖，推荐 3 家，服务半径 800 米”。"
             return {
                 "supported": False,
                 "parse_source": "RULE",
@@ -108,9 +143,10 @@ class ConversationNodes:
             elif state.get("base_region_id"):
                 # Same immutable region; resolver's NONE branch reuses the server region.
                 region_intent = {"type": "NONE"}
+            draft_app_type = str(state.get("application_type") or "").strip() or self._default_application_type()
             parsed_model = ParsedRequest.model_validate(
                 {
-                    "applicationType": "PHARMACY",
+                    "applicationType": draft_app_type,
                     "goal": "UNKNOWN",
                     "newFacilityCount": draft_update.get("newFacilityCount"),
                     "serviceThresholdMeters": draft_update.get("serviceThresholdMeters"),
@@ -151,9 +187,10 @@ class ConversationNodes:
                 "region_reused": False,
                 "region_skill": None,
                 "supported": True,
-                "application_type": "PHARMACY",
+                "application_type": draft_app_type,
             }
-        parse_result = self.request_parsing.parse(prompt, "PHARMACY")
+        default_type = self._default_application_type()
+        parse_result = self.request_parsing.parse(prompt, default_type)
         # Token 预算：LLM 返回后立即校验；超限则不采用该结果（不进入区域/参数/任务创建）
         usage = parse_result.token_usage
         check_token_budget(usage, int(getattr(self.application.settings, "agent_max_tokens_per_turn", 0)))
@@ -177,6 +214,10 @@ class ConversationNodes:
                     )
                 }
             )
+        supported_types = set(self.application.applications.supported())
+        if parsed.applicationType != "UNSUPPORTED" and parsed.applicationType not in supported_types:
+            # 未提及设施类型/返回未知行业时采用默认行业；其他未注册类型按默认行业处理，保持既有宽松回退
+            parsed = parsed.model_copy(update={"applicationType": default_type})
         parsed_intent_dump = parsed.model_dump(mode="json")
         region_intent_dump = parsed.regionIntent.model_dump(mode="json")
         warnings = _merge_warnings(list(parse_result.warnings))
@@ -193,8 +234,12 @@ class ConversationNodes:
             "region_skill": None,
         }
         if parsed.applicationType == "UNSUPPORTED":
-            reason = parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景。"
-            reply = f"暂时无法分析该需求：{reason} 你可以改为描述药店（PHARMACY）的覆盖或选址需求。"
+            default_strategy = self.application.applications.get(default_type)
+            reason = parsed.unsupportedReason or f"当前版本仅支持{self._supported_summary()}场景。"
+            reply = (
+                f"暂时无法分析该需求：{reason} "
+                f"你可以改为描述{default_strategy.facilityLabel}（{default_strategy.applicationType}）的覆盖或选址需求。"
+            )
             base.update(
                 {
                     "supported": False,
@@ -210,7 +255,7 @@ class ConversationNodes:
                 }
             )
             return base
-        base.update({"supported": True, "application_type": "PHARMACY"})
+        base.update({"supported": True, "application_type": parsed.applicationType})
         return base
 
     # ------------------------------------------------------ extract_parameters
@@ -218,7 +263,7 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("supported") is False:
             return {}
-        strategy = self.application.applications.get("PHARMACY")
+        strategy = self._strategy_for(state)
         parsed_model = ParsedRequest.model_validate(state.get("parsed_intent") or {})
         extracted = self.parameter_governance.extract_new_parameters(
             strategy,
@@ -238,7 +283,7 @@ class ConversationNodes:
         check_time_budget(state)
         if state.get("supported") is False:
             return {}
-        strategy = self.application.applications.get("PHARMACY")
+        strategy = self._strategy_for(state)
         extracted = state.get("extracted_parameters") or {}
         explicit_inputs, parsed_inputs, auto_inputs = self.parameter_governance.build_inputs(
             strategy,
@@ -274,7 +319,8 @@ class ConversationNodes:
         clarifications = state.get("clarifications") or []
         region = state.get("region_resolved")
         region_error = state.get("region_error")
-        strategy = self.application.applications.get("PHARMACY")
+        strategy = self._strategy_for(state)
+        facility_label = strategy.facilityLabel
         validation_errors = validate_governed_parameters(strategy, parameters, require_all=False)
         validation_passed = not validation_errors and not clarifications
         needs_region = region is None
@@ -282,29 +328,38 @@ class ConversationNodes:
         region_intent = state.get("region_intent") or {}
         reused = bool(state.get("region_reused")) or (region is not None and region_intent.get("type") == "NONE")
 
-        parts: list[str] = []
-        if region is not None:
-            parts.append(format_region_reply(region, reused=reused))
-        elif region_error:
-            parts.append(f"区域解析未完成：{str(region_error.get('message') or '区域解析失败').rstrip('。；; ')}。")
-        params_sentence = format_params_sentence(parameters)
-        if params_sentence:
-            parts.append(params_sentence)
-        auto_messages = [
-            str(item.get("validationMessage")).strip()
-            for name, item in parameters.items()
-            if name != "newFacilityCount"
-            and isinstance(item, dict)
-            and item.get("source") == "AUTO_ESTIMATED"
-            and item.get("validationMessage")
-        ]
-        if auto_messages:
-            parts.append("自动评估依据：" + auto_messages[0].rstrip("。") + "。")
-        if clarifications:
-            parts.append(format_clarification_sentence(clarifications))
-        elif can_confirm:
-            parts.append("请核对区域与参数后，点击「开始分析」确认；只有服务端验证确认状态后才会创建并执行分析任务。")
-        reply = "".join(parts)
+        if region is None and region_error:
+            # Region/radius is the blocking question: keep the assistant reply short and
+            # actionable. Parameters, AUTO rationale and long caveats stay in the API/audit
+            # and can be shown after a valid region exists.
+            reply = str(region_error.get("message") or "请补充分析区域。").rstrip("。；; ") + "。"
+            if clarifications:
+                reply += format_clarification_sentence(clarifications, facility_label=facility_label)
+        else:
+            parts: list[str] = []
+            if region is not None:
+                parts.append(format_region_reply(region, reused=reused, facility_label=facility_label))
+            params_sentence = format_params_sentence(parameters, facility_label=facility_label)
+            if params_sentence:
+                parts.append(params_sentence)
+            radius_note = _radius_semantics_note(region, parameters, facility_label=facility_label)
+            if radius_note:
+                parts.append(radius_note)
+            auto_messages = [
+                str(item.get("validationMessage")).strip()
+                for name, item in parameters.items()
+                if name != "newFacilityCount"
+                and isinstance(item, dict)
+                and item.get("source") == "AUTO_ESTIMATED"
+                and item.get("validationMessage")
+            ]
+            if auto_messages:
+                parts.append("自动评估依据：" + auto_messages[0].rstrip("。") + "。")
+            if clarifications:
+                parts.append(format_clarification_sentence(clarifications, facility_label=facility_label))
+            elif can_confirm:
+                parts.append("请核对区域与参数后，点击「开始分析」确认；只有服务端验证确认状态后才会创建并执行分析任务。")
+            reply = "".join(parts)
 
         ui_events: list[dict[str, Any]] = []
         if region is not None:
@@ -363,7 +418,9 @@ class ConversationNodes:
             if item.get("source") == "APPLICATION_DEFAULT":
                 continue
             saved_parameters[name] = {"value": item.get("value"), "source": item.get("source")}
+        app_type = str(state.get("application_type") or strategy.applicationType)
         draft = {
+            "applicationType": app_type,
             "regionId": region.get("regionId") if region is not None else None,
             "regionIntent": region_intent,
             # Server-authoritative region snapshot for later draft edits/LLM context;
@@ -494,11 +551,14 @@ class ConversationNodes:
             elif item.get("source") == "AUTO_ESTIMATED":
                 auto_parameters[name] = item.get("effectiveValue")
             # APPLICATION_DEFAULT 不发送，由 TaskService/Strategy 按当前行业配置重新填默认值
+        strategy = self._strategy_for(state)
         skill_input = {
             "sessionId": state.get("session_id"),
             "regionId": region.get("regionId"),
-            "applicationType": "PHARMACY",
-            "userPrompt": state.get("task_prompt") or state.get("user_message") or "分析当前区域药店覆盖情况",
+            "applicationType": strategy.applicationType,
+            "userPrompt": state.get("task_prompt")
+            or state.get("user_message")
+            or f"分析当前区域{strategy.facilityLabel}覆盖情况",
             "dataMode": state.get("requested_data_mode"),
             "confirmed": True,
             "analysisConfig": analysis_config,

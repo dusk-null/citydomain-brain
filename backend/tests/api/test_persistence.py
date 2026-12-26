@@ -233,3 +233,37 @@ def test_agent_long_term_memory_persists_in_sqlite_across_restart(tmp_path):
         memory = c2.app.state.container.store.get_agent_memory("anon_user_memory_persist")
         assert memory["preferences"]["serviceThresholdMeters"]["value"] == "1000"
         assert c2.app.state.container.store.get_agent_memory("other_user") == {}
+
+
+def _run_two_concurrent_writers(store_a: SqliteStore, store_b: SqliteStore, session_id: str) -> list[Exception]:
+    barrier = threading.Barrier(2)
+    errors: list[Exception] = []
+
+    def write(store: SqliteStore, label: str) -> None:
+        barrier.wait(timeout=10)
+        try:
+            store.mutate_agent_session(session_id, lambda session: session.setdefault("writers", []).append(label))
+        except Exception as exc:  # 收集线程异常，交给主线程断言
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=write, args=(store_a, "a")),
+        threading.Thread(target=write, args=(store_b, "b")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    return errors
+
+
+def test_sqlite_wal_concurrent_first_writes_do_not_fail_with_readonly(tmp_path):
+    """回归：Windows + WAL 下最后连接关闭会删 -wal/-shm，两个新实例同时首次写曾立即报 readonly。"""
+    url = _db_url(tmp_path)
+    for round_index in range(5):
+        store_a = SqliteStore(url)
+        store_b = SqliteStore(url)
+        session_id = f"wal_race_{round_index}"
+        store_a.mutate_agent_session(session_id, lambda session: session.setdefault("writers", []).append("seed"))
+        assert _run_two_concurrent_writers(store_a, store_b, session_id) == []
+        assert sorted(store_a.get_agent_session(session_id)["writers"]) == ["a", "b", "seed"]

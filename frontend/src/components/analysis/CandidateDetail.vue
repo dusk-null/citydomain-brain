@@ -93,7 +93,7 @@ function clearSelection() {
             {{ other.otherCandidateIndex }}：路网距离 {{ other.roadDistanceMeters === null ? '跨分量/不可达（未伪造）' : `${formatNumber(other.roadDistanceMeters, 0)} m` }}，需求覆盖 Jaccard 重叠 {{ other.demandCoverageJaccard ?? '—' }}；
           </span>
         </p>
-        <p class="cd-hint">路网距离为 OSM 步行道路图边吸附后的最短路 + 两端吸附连接距离；固定步速 1.25 m/s 估算时间，不是实时导航。组合目标按路网覆盖 → 加权平均距离 → 最差距离 → 服务重叠分层优化，不按固定距离阈值人为分散。</p>
+        <p class="cd-hint">路网距离为 OSM 步行道路图边吸附后的阻抗最短路 + 两端吸附连接距离；阻抗含过街等待/台阶/路面/坡度（OSM incline 标签或 DEM 高程）折算，启用时叠加高德车行路况代理系数（非实时步行人流），按基准步速 1.25 m/s 估算时间，不是实时导航。组合目标按路网覆盖 → 加权平均距离 → 最差距离 → 服务重叠分层优化，不按固定距离阈值人为分散。</p>
       </template>
       <p class="cd-hint">“单独新增”覆盖是单点上限，不代表组合净增；组合真实边际与重叠见上。需求为代理估计，候选不是可建设用地，推荐必须实地踏勘。</p>
     </section>

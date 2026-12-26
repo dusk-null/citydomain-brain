@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.agent.common import merge_warnings as _merge_warnings
+from app.agent.graph.orchestrator import arrange_layers, record_revision
 from app.agent.graph.state import AnalysisState
 from app.agent.post_validation import POST_VALIDATION_VERSION, validate_outputs
 from app.application.layer_builder import build_layers
@@ -96,7 +97,7 @@ class FinalizationNodesMixin:
         evidence = state.get("evidence") or ws.evidence or {}
         report = state.get("report") or {}
         explanation = dict(state.get("explanation") or {})
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         template_summary = build_report_bundle(evidence)["summary"] if evidence else ""
         validation = validate_outputs(
             evidence=evidence,
@@ -164,9 +165,30 @@ class FinalizationNodesMixin:
         task_id = state["task_id"]
         self._enter(task_id, "PERSISTING_RESULT")
         ws = self._ws(task_id)
-        strategy = self.applications.get(state.get("application_type", "PHARMACY"))
+        strategy = self.applications.get(state.get("application_type") or self.applications.default_type())
         effective_mode = state.get("effective_data_mode", "REAL")
-        layers = build_layers(ws, effective_mode=effective_mode)
+        layers = build_layers(ws, effective_mode=effective_mode, facility_label=strategy.facilityLabel)
+        task_plan = state.get("task_plan") if isinstance(state.get("task_plan"), dict) else ws.task_plan
+        if isinstance(task_plan, dict):
+            # 任务内动态编排：按实际生成的图层动态排序并记录 layerOrder / omitted
+            layers = arrange_layers(task_plan, layers)
+            ws.task_plan = task_plan
+            layer_plan = task_plan.get("layerPlan") or {}
+            revision = record_revision(
+                task_plan,
+                node="persist_result",
+                kind="LAYER_PLAN",
+                reason="按实际可用数据动态确定图层生成顺序并省略缺失数据层",
+                layerOrder=list(layer_plan.get("layerOrder") or []),
+                omitted=list(layer_plan.get("omitted") or []),
+            )
+            # 图层顺序修订记录在 task_plan.revisions + task_plan_revised 事件 + result.taskPlan，
+            # 不追加到 audit log（audit 末尾保持 llm_explanation → deterministic_validation 契约）。
+            self.publisher.publish(
+                task_id,
+                "task_plan_revised",
+                {"revision": revision, "layerPlan": layer_plan, "taskPlanRevision": task_plan.get("revision")},
+            )
         ws.layers = layers
         evidence = state.get("evidence") or ws.evidence
         generated_at = utc_now_iso()
@@ -199,6 +221,7 @@ class FinalizationNodesMixin:
             "selectedFacilityCount": evidence.get("selectedFacilityCount", 0) if evidence else 0,
             "candidateAudit": evidence.get("candidateAudit", {}) if evidence else {},
             "postValidation": state.get("post_validation") or {},
+            "taskPlan": task_plan if isinstance(task_plan, dict) else None,
             "audit": {
                 "entries": self.store.get_audit_log(task_id),
                 "count": len(self.store.get_audit_log(task_id)),

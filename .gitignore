@@ -35,3 +35,6 @@ Thumbs.db
 *.log
 e2e-failure.png
 real-view-failure.png
+
+# WorkBuddy workspace memory
+.workbuddy/

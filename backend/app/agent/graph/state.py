@@ -28,6 +28,12 @@ class AnalysisState(TypedDict, total=False):
     awaiting_clarification: bool
 
     algorithm_plan: dict[str, Any]
+    task_plan: dict[str, Any]
+    # 节点级自主编排：最近执行节点、已完成节点、中枢选出的下一节点、运行期提示（如数据源偏好）
+    last_executed_node: str
+    completed_nodes: list[str]
+    orchestration_next: str | None
+    orchestration_hints: dict[str, Any]
     region_resolved: dict[str, Any]
     dataset_refs: list[str]
 

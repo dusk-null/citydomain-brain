@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from starlette.middleware.gzip import GZipMiddleware
 
 from app import __version__
 from app.api.security import ApiSecurityMiddleware, MetricsRegistry, render_prometheus
@@ -53,6 +54,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         allow_headers=["*"],
         expose_headers=["X-Request-Id"],
     )
+    # 响应压缩：图层 JSON 单行可达数 MB；Starlette 默认排除 text/event-stream，SSE 流式不受影响
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(ApiSecurityMiddleware, settings=settings, metrics=metrics)
     register_exception_handlers(app)

@@ -65,8 +65,9 @@ await page.waitForTimeout(2500)
 ok('rectangle drawing updates region', !(await page.locator('.station-region').innerText()).includes('未选择'))
 await page.locator('.map-toolbar .tool-btn', { hasText: '多边形' }).click()
 await page.locator('.map-root.draw-polygon').waitFor()
-await page.locator('.map-toolbar button', { hasText: '取消' }).first().click()
-ok('cancel drawing returns to browse', await page.locator('.map-root.draw-browse').count() === 1)
+await svg.dispatchEvent('contextmenu', { bubbles: true, button: 2 })
+await page.locator('[data-testid="map-cancel-action"]').click()
+ok('right-click menu cancel returns to browse', await page.locator('.map-root.draw-browse').count() === 1)
 await page.locator('.map-toolbar .tool-btn', { hasText: '多边形' }).click()
 for (const [x, y] of [
   [0.43, 0.36],
@@ -95,7 +96,7 @@ ok('primary optimization mode is explicit', resultData?.optimization?.analysisMo
 const walkingMode = resultData?.optimization?.analysisMode === 'WALKING_NETWORK'
 if (walkingMode) {
   ok('walking primary exposes snap/coverage/travel evidence', resultData?.metrics?.walkingAccessibility?.available === true && Number.isFinite(resultData.metrics.walkingAccessibility.baselineNetworkCoverageRatio) && Boolean(resultData.metrics.walkingAccessibility.selectedEvaluation))
-  ok('walking UI summary and blind-spot layer are shown', (await page.locator('.result-panel').innerText()).includes('真实步行路网多目标评价') && (await page.locator('.layer-control').innerText()).includes('步行路网服务盲区'))
+  ok('walking UI summary is shown and removed proxy layers are absent', (await page.locator('.result-panel').innerText()).includes('真实步行路网多目标评价') && !(await page.locator('.layer-control').innerText()).includes('步行路网服务盲区'))
 } else {
   ok('Euclidean fallback is explicitly disclosed', String(resultData?.metrics?.walkingAccessibility?.warnings || []).includes('降级') || JSON.stringify(resultData?.limitations || []).includes('降级'))
 }
@@ -140,11 +141,7 @@ await page.locator('.result-panel .rp-tabs').waitFor({ timeout: 30000 })
 ok('result reloads after page refresh', (await page.locator('.result-panel .rp-title').innerText()).length > 0)
 ok('layer rendered hook remains after refresh', (await rendered()).split(',').includes('candidates'))
 
-// Panel collapse + viewport matrix
-await page.locator('.station-toggle').first().click()
-ok('left panel collapses', !(await page.locator('.left-pane').isVisible()))
-await page.locator('.station-toggle').first().click()
-ok('left panel expands', await page.locator('.left-pane').isVisible())
+// Viewport matrix
 for (const viewport of [
   { width: 1920, height: 1080 },
   { width: 1440, height: 900 },

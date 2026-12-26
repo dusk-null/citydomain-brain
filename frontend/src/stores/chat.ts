@@ -46,11 +46,32 @@ export const useChatStore = defineStore('chat', () => {
     push('assistant', content, 'error')
   }
 
+  /** 刷新后回填服务端保存的最近对话；无历史时保持欢迎消息。 */
+  function restore(history: Array<{ role: string; content: string }>): void {
+    const now = nowIso()
+    const restored: ChatMessage[] = []
+    for (const item of history ?? []) {
+      if (!item || typeof item.content !== 'string' || !item.content.trim()) continue
+      if (item.role !== 'user' && item.role !== 'assistant' && item.role !== 'system') continue
+      sequence += 1
+      restored.push({
+        id: `restored_${sequence}`,
+        role: item.role,
+        content: item.content,
+        kind: item.role === 'system' ? 'info' : 'normal',
+        timestamp: now,
+      })
+    }
+    messages.value = restored.length
+      ? restored
+      : [{ id: 'welcome', role: 'assistant', content: WELCOME, kind: 'normal', timestamp: now }]
+  }
+
   function clear(): void {
     messages.value = [
       { id: 'welcome', role: 'assistant', content: WELCOME, kind: 'normal', timestamp: nowIso() },
     ]
   }
 
-  return { messages, addUser, addAssistant, addSystem, addError, clear }
+  return { messages, addUser, addAssistant, addSystem, addError, restore, clear }
 })

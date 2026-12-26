@@ -183,6 +183,13 @@ class OsmEnvironmentPort(Protocol):
 
 
 @runtime_checkable
+class ElevationSamplingPort(Protocol):
+    """DEM 批量高程采样能力（公共高程接口；失败返回 None，由上层显式降级披露）。"""
+
+    def sample_many(self, points_wgs84: list[tuple[float, float]]) -> list[float | None]: ...
+
+
+@runtime_checkable
 class MockMapDataPort(Protocol):
     """显式 MOCK 数据生成能力；只在 requestedMode=MOCK 时由 Application 调用。"""
 
@@ -229,6 +236,21 @@ class ConversationalGatePort(Protocol):
     llm_available: bool
 
     def decide(self, prompt: str, history: list[dict[str, str]] | None = None) -> tuple[Any, dict[str, Any]]: ...
+
+
+@runtime_checkable
+class ShortTermSummarizerPort(Protocol):
+    """短期记忆滚动摘要器（Agent 层 LLM 实现；不可用时由应用层确定性摘要兜底）。"""
+
+    available: bool
+
+    def summarize(
+        self,
+        *,
+        previous_summary: str,
+        messages: list[dict[str, Any]],
+        max_chars: int,
+    ) -> dict[str, Any]: ...
 
 
 @runtime_checkable
@@ -288,6 +310,7 @@ __all__ = [
     "ParseOutcomePort",
     "ExplanationPort",
     "ConversationalGatePort",
+    "ShortTermSummarizerPort",
     "AgentConversationWorkflowPort",
     "AgentLoopOutcomePort",
     "AgentToolLoopPort",

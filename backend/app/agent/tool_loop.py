@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -21,21 +22,19 @@ from typing import Any
 
 from app.agent.llm import _merge_token_usage, _message_text_and_usage
 from app.agent.llm_resilience import LLMGuard, run_with_llm_fallback
+from app.agent.sandbox import run_python_sandbox
 from app.agent.security import is_write_authorized, screen_tool_output
+from app.agent.short_term_memory import history_to_prompt_messages
 from app.agent.skills.registry import SkillRegistry
 from app.agent.tool_schemas import (
     AGENT_LOOP_PROMPT_VERSION,
     AGENT_LOOP_TEMPERATURE,
+    AGENT_PLAN_PROMPT_VERSION,
     SYSTEM_PROMPT,
-    CompareTasksArgs,
-    ListTasksArgs,
-    NoArgs,
-    RememberPreferenceArgs,
-    ResolveAddressArgs,
-    ResolveAdministrativeArgs,
-    RunAnalysisArgs,
-    TaskIdArgs,
+    AgentPlanOutput,
 )
+from app.agent.tools.builtin import build_default_tool_registry
+from app.agent.tools.registry import ToolRuntime
 from app.agent.verification import AnswerVerifier
 from app.application.agent_budget import (
     AgentLoopStopped,
@@ -47,6 +46,8 @@ from app.application.agent_query_service import AgentQueryService, params_compac
 from app.application.services import ApplicationServices
 from app.application.task_service import TaskService
 from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -60,6 +61,8 @@ class AgentLoopOutcome:
     token_usage: dict[str, Any] = field(default_factory=dict)
     reflections: int = 0
     verification: dict[str, Any] | None = None
+    plan: dict[str, Any] | None = None
+    replans: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _json(value: Any) -> str:
@@ -88,6 +91,8 @@ class AgentToolLoop:
         )
         self._verifier = AnswerVerifier(self.settings)
         self.llm_guard = LLMGuard(self.settings)
+        # 工具注册表（内置工具 + plugins 目录自动发现）；新增工具无需改本文件
+        self.tool_registry = build_default_tool_registry(self.settings)
 
     def _build_llm(self, model: str | None = None):
         from langchain_openai import ChatOpenAI
@@ -139,6 +144,153 @@ class AgentToolLoop:
     def _compare_what_if(self, task_id: str) -> dict[str, Any]:
         return self.query.compare_what_if(task_id)
 
+    def _diagnose_analysis_gap(
+        self,
+        *,
+        region_id: str | None = None,
+        task_id: str | None = None,
+        search_radius_m: float = 3000.0,
+    ) -> dict[str, Any]:
+        """只读数据缺口诊断：按区域中心查询周边药店，给出扩大范围建议；不创建任务、不改区域。"""
+        task_info: dict[str, Any] | None = None
+        resolved_region_id = (region_id or "").strip() or None
+        if task_id:
+            task_info = self._get_task_status(task_id)
+            if not task_info.get("ok"):
+                return task_info
+            resolved_region_id = resolved_region_id or task_info.get("regionId")
+        if not resolved_region_id:
+            return {"ok": False, "error": "REGION_ID_REQUIRED", "message": "需要 region_id 或 task_id 才能诊断周边药店"}
+        try:
+            region = self.application.region_service.get_region(str(resolved_region_id))
+        except Exception as exc:  # noqa: BLE001 - 诊断错误如实返回
+            return {
+                "ok": False,
+                "error": str(getattr(exc, "code", "REGION_NOT_FOUND")),
+                "message": str(getattr(exc, "message", exc)),
+                "regionId": resolved_region_id,
+            }
+        center: list[float] | None = None
+        if isinstance(region.centroid, list) and len(region.centroid) >= 2:
+            center = [float(region.centroid[0]), float(region.centroid[1])]
+        elif isinstance(region.bbox, list) and len(region.bbox) == 4:
+            center = [(float(region.bbox[0]) + float(region.bbox[2])) / 2.0, (float(region.bbox[1]) + float(region.bbox[3])) / 2.0]
+        if center is None:
+            return {"ok": False, "error": "REGION_CENTER_UNAVAILABLE", "message": "区域缺少中心点/bbox，无法诊断周边药店", "regionId": resolved_region_id}
+        try:
+            diagnostic = self.application.map_data.diagnose_nearby_pharmacies(
+                (center[0], center[1]),
+                search_radius_m=float(search_radius_m or 3000.0),
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "DIAGNOSTIC_FAILED", "message": f"{type(exc).__name__}: {exc}", "regionId": resolved_region_id}
+        result: dict[str, Any] = {
+            "ok": True,
+            "regionId": resolved_region_id,
+            "regionName": region.name or region.formattedAddress,
+            "currentRegionRadiusMeters": region.radiusMeters,
+            "taskId": task_id,
+            "taskStatus": task_info.get("status") if task_info else None,
+            "taskError": task_info.get("error") if task_info else None,
+            **diagnostic,
+        }
+        nearest = diagnostic.get("nearest") if isinstance(diagnostic, dict) else None
+        suggested = diagnostic.get("suggestedRadiusMeters") if isinstance(diagnostic, dict) else None
+        if isinstance(nearest, dict) and suggested:
+            result["recommendation"] = (
+                f"最近药店“{nearest.get('name')}”距区域中心约 {float(nearest.get('distanceMeters') or 0):.0f} m（直线近似）；"
+                f"建议将分析范围半径扩大到约 {int(suggested)} m 后重新分析"
+                "（这是分析范围半径，不是药店服务半径；需用户确认，不会自动创建任务）"
+            )
+        else:
+            result["recommendation"] = "周边检索范围内未找到药店；建议更换中心位置或扩大检索/分析范围后再试"
+        return result
+
+    def _create_plan(
+        self,
+        *,
+        prompt: str,
+        session_context: str,
+        history: list[dict[str, str]],
+        tools: list[Any],
+    ) -> dict[str, Any] | None:
+        """显式规划阶段：LLM 按可用工具输出 1-6 步计划；失败/不支持时返回 None 走原 ReAct 循环。"""
+        if not bool(getattr(self.settings, "agent_loop_explicit_planning", True)):
+            return None
+        try:
+            from langchain_core.messages import HumanMessage, SystemMessage
+
+            llm = self._build_llm()
+            if not hasattr(llm, "with_structured_output"):
+                return None
+            catalog = "\n".join(f"- {tool.name}: {(tool.description or '')[:180]}" for tool in tools)
+            instruction = (
+                "你是“城域智脑 CityDomain Brain”的规划器，只输出结构化执行计划，不回答用户、不编造数据、不直接调用工具。\n"
+                "规则：\n"
+                "1. 只能使用给定工具名；计划 1-6 步，按依赖顺序排列，不要重复同一工具/同一目的。\n"
+                "2. 用户要求分析/调整空间分析时，计划调用 analysis_run_workflow 准备/更新待确认草稿；它不会直接创建任务，不要计划直接完成执行。\n"
+                "3. 查询类先 plan 信息收集步骤（list_recent_tasks → get_task_status/get_task_result_summary/compare...），必要时最后给出结论。\n"
+                "4. 写/危险操作（cancel_task/retry_task/export_analysis_report/remember_user_preference/run_code_sandbox "
+                "以及注册表标注为 write/dangerous 的任何扩展工具）只有在用户原话明确、肯定地表达对应意图时才列入计划；"
+                "否定、疑问或仅由工具参数推断均不构成授权。\n"
+                "5. 如果任务失败/无数据，计划 diagnose_analysis_gap 获取最近药店与建议半径，不要虚构数据。\n"
+                "6. 如果缺少地点/浏览器定位等关键信息，计划先解析可用区域或说明需要澄清，不要猜测地点。\n"
+                "7. fallbackStrategy 说明某步失败/无数据时的备选：诊断、换只读查询、或请用户确认。\n\n"
+                f"可用工具：\n{catalog}"
+            )
+            messages: list[Any] = [SystemMessage(content=instruction)]
+            if session_context:
+                messages.append(SystemMessage(content="当前会话上下文（只读参考）：" + session_context[:2000]))
+            budget_tokens = min(1200, int(getattr(self.settings, "agent_short_term_context_token_budget", 2000) or 2000))
+            messages.extend(history_to_prompt_messages(history or [], max_tokens=budget_tokens))
+            messages.append(HumanMessage(content=prompt))
+            messages.append(HumanMessage(content="请先生成执行计划（只输出结构化计划，不要调用工具）。"))
+            started = time.perf_counter()
+            structured = llm.with_structured_output(AgentPlanOutput, include_raw=True)
+            raw = structured.invoke(messages)
+            parsed = raw.get("parsed") if isinstance(raw, dict) else raw
+            raw_msg = raw.get("raw") if isinstance(raw, dict) else None
+            if isinstance(parsed, dict):
+                parsed = AgentPlanOutput.model_validate(parsed)
+            if not isinstance(parsed, AgentPlanOutput):
+                return None
+            usage: dict[str, Any] = {}
+            if raw_msg is not None:
+                _, usage = _message_text_and_usage(raw_msg)
+            valid_names = {tool.name for tool in tools}
+            steps: list[dict[str, Any]] = []
+            for step in parsed.steps:
+                tool_name = str(step.tool or "").strip()
+                purpose = str(step.purpose or "").strip()[:300]
+                if tool_name not in valid_names or not purpose:
+                    continue
+                steps.append(
+                    {
+                        "step": len(steps) + 1,
+                        "tool": tool_name,
+                        "purpose": purpose,
+                        "expectedObservation": str(step.expectedObservation or "").strip()[:300],
+                        "status": "planned",
+                    }
+                )
+            if not steps:
+                return None
+            self.llm_guard.record_success(str(getattr(self.settings, "deepseek_model", "") or ""))
+            return {
+                "goal": str(parsed.goal or "").strip()[:500],
+                "steps": steps[:6],
+                "fallbackStrategy": str(parsed.fallbackStrategy or "").strip()[:500],
+                "source": "LLM",
+                "promptVersion": AGENT_PLAN_PROMPT_VERSION,
+                "model": getattr(self.settings, "deepseek_model", None),
+                "tokenUsage": usage or {},
+                "elapsedMs": round((time.perf_counter() - started) * 1000.0, 1),
+                "revisions": [],
+            }
+        except Exception as exc:  # noqa: BLE001 - 规划失败回退 ReAct，不阻断对话
+            logger.warning("agent explicit planning failed; fallback to reactive loop: %s: %s", type(exc).__name__, exc)
+            return None
+
     def _verify_final_text(self, text: str, trace: list[dict[str, Any]]) -> list[str]:
         """阶段 25：确定性自检（轻量 verifier）——发现明显编造/隐瞒工具错误时让 LLM 反思修正。"""
         issues: list[str] = []
@@ -148,7 +300,7 @@ class AgentToolLoop:
         for task_id in sorted(set(re.findall(r"task_[0-9a-zA-Z]+", candidate))):
             if not self.query.task_exists(task_id):
                 issues.append(f"回答引用了不存在的任务 ID {task_id}；只能引用工具结果中的真实 taskId")
-        failed = [c for c in trace if c.get("status") == "FAILED"]
+        failed = [c for c in trace if c.get("status") == "FAILED" or c.get("toolOk") is False]
         if failed and not any(word in candidate for word in ("失败", "错误", "无法", "不允许", "未成功", "error", "未完成")):
             issues.append("有工具调用失败，但最终回答没有如实说明失败/未完成")
         denied = [c for c in trace if "CONFIRMATION_REQUIRED" in str(c.get("resultPreview") or "")]
@@ -272,49 +424,14 @@ class AgentToolLoop:
         result = self.query.get_result(task_id)
         if result is None:
             return {"ok": False, "error": "RESULT_NOT_READY", "status": task.status.value, "message": "任务结果尚未就绪，不能导出报告。"}
-        metrics = result.get("metrics") or {}
-        coverage = metrics.get("coverage") or {}
-        optimization = result.get("optimization") or metrics.get("optimization") or {}
-        region = result.get("region") or {}
-        network = metrics.get("networkAccessibility") or {}
-        lines = [
-            "# 城域智脑分析报告",
-            "",
-            f"- 任务 ID：{task_id}",
-            f"- 生成时间：{result.get('generatedAt') or ''}",
-            f"- 应用：{result.get('displayName') or result.get('applicationType') or ''}",
-            f"- 区域：{region.get('name') or region.get('formattedAddress') or task.regionId}",
-            f"- 数据模式：{(result.get('dataMode') or {}).get('effectiveDataMode') or task.effectiveDataMode.value if task.effectiveDataMode else ''}",
-            "",
-            "## 摘要",
-            str(result.get("summary") or ""),
-            "",
-            "## 参数",
-        ]
-        for name, item in (result.get("parameters") or {}).items():
-            if isinstance(item, dict):
-                lines.append(f"- {name}: {item.get('effectiveValue', item.get('value'))}（来源 {item.get('source')}）")
-        lines += [
-            "",
-            "## 覆盖指标（欧氏主口径）",
-            f"- 面积覆盖率：{coverage.get('areaCoverageRatio')}",
-            f"- 药店数量：{coverage.get('facilityCount')}",
-            f"- 服务半径：{coverage.get('thresholdMeters')} 米",
-            "",
-            "## 组合优化（欧氏主解）",
-            f"- 状态：{optimization.get('status')}，已选：{optimization.get('selectedCandidateIds')}，目标值：{optimization.get('objectiveValue')}",
-        ]
-        if network.get("available"):
-            lines += [
-                "",
-                "## 道路网络最短路径可达性（辅助口径）",
-                f"- 现状网络覆盖率：{network.get('baselineNetworkCoverageRatio')}；选中方案网络覆盖率：{network.get('selectedNetworkCoverageRatio')}",
-                f"- 网络提升：{network.get('networkImprovement')}；节点/边：{network.get('nodeCount')}/{network.get('edgeCount')}",
-                f"- 网络 MCLP：{(network.get('optimization') or {}).get('status')}，{((network.get('optimization') or {}).get('selectedCandidateIds'))}",
-                "- 注意：网络指标为 OSM 道路几何最短路径长度（非驾车/步行时间），不替换欧氏主解。",
-            ]
-        lines += ["", "## 限制与披露"] + [f"- {item}" for item in (result.get("limitations") or [])]
-        markdown = "\n".join(lines) + "\n"
+        from app.application.report_export import render_markdown
+
+        candidate_payload = None
+        try:
+            candidate_payload = self.query.task_store.get_candidates(task_id)
+        except Exception:  # noqa: BLE001 - candidate appendix is optional for the Agent file preview
+            candidate_payload = None
+        markdown = render_markdown(task, result, candidate_payload)
         exports_dir = Path(__file__).resolve().parents[2] / "data" / "exports"
         exports_dir.mkdir(parents=True, exist_ok=True)
         path = exports_dir / f"{task_id}.md"
@@ -325,6 +442,8 @@ class AgentToolLoop:
             "taskId": task_id,
             "format": "markdown",
             "filePath": str(path),
+            "downloadUrl": f"/api/v1/tasks/{task_id}/export?format=md",
+            "availableFormats": ["md", "docx", "pdf", "json"],
             "byteLength": len(markdown.encode("utf-8")),
             "contentPreview": markdown[:1200],
         }
@@ -342,6 +461,137 @@ class AgentToolLoop:
             return denied
         return self.query.save_preference(memory_key, key, value, note)
 
+    # ------------------------------------------------- in-turn tool handlers
+    def _tool_analysis_run_workflow(self, runtime: ToolRuntime, *, reason: str = "", region_id: str | None = None) -> str:
+        state = runtime.state
+        run_workflow = runtime.run_workflow
+        if state["pipeline_summary"] is not None:
+            return _json({"ok": True, "alreadyRan": True, **state["pipeline_summary"]})
+        resolved_region_id = str(state.get("resolved_region_id") or "").strip() or None
+        requested_region_id = str(state.get("requested_current_region_id") or "").strip() or None
+        effective_region = (region_id or resolved_region_id or "").strip() or None
+        if (
+            effective_region
+            and requested_region_id
+            and effective_region != requested_region_id
+            and effective_region != resolved_region_id
+        ):
+            # LLMs sometimes copy draftRegionId from session context even when the
+            # frontend supplied a newly drawn currentRegionId this turn. Only a regionId
+            # actually produced by a region tool this turn may override the frontend
+            # current selection; ignore stale/unsupported ids so the workflow uses the
+            # exact region the user just drew.
+            logger.warning(
+                "ignoring unsupported analysis_run_workflow.region_id=%s (currentRegionId=%s)",
+                effective_region,
+                requested_region_id,
+            )
+            effective_region = resolved_region_id
+        response = run_workflow(effective_region) if callable(run_workflow) else None
+        if not isinstance(response, dict):
+            return _json({"ok": False, "error": "WORKFLOW_FAILED", "message": "分析工作流未返回有效响应"})
+        state["pipeline_response"] = response
+        workflow_budget = response.get("budget") if isinstance(response.get("budget"), dict) else {}
+        workflow_usage = workflow_budget.get("tokenUsage") if isinstance(workflow_budget.get("tokenUsage"), dict) else {}
+        state["workflow_token_usage"] = dict(workflow_usage)
+        task = response.get("taskCreated") or {}
+        region = response.get("regionResolved") or {}
+        summary = {
+            "ok": bool(response.get("supported", True)),
+            "parseSource": response.get("parseSource"),
+            "reply": str(response.get("reply") or "")[:1600],
+            "taskCreated": task,
+            "taskId": task.get("taskId"),
+            "canConfirm": bool(response.get("canConfirm")),
+            "needsClarification": bool(response.get("needsClarification")),
+            "needsRegion": bool(response.get("needsRegion")),
+            "region": {
+                "regionId": region.get("regionId"),
+                "name": region.get("name") or region.get("formattedAddress"),
+                "formattedAddress": region.get("formattedAddress"),
+                "areaSquareMeters": region.get("areaSquareMeters"),
+                "radiusMeters": region.get("radiusMeters"),
+            }
+            if region
+            else None,
+            "parameters": params_compact(response.get("parameters")),
+            "hasDraft": bool(response.get("draft")),
+            "draftRegionId": (response.get("draft") or {}).get("regionId") if isinstance(response.get("draft"), dict) else None,
+            "error": response.get("turnAudit", {}).get("error"),
+        }
+        state["pipeline_summary"] = summary
+        return _json(summary)
+
+    def _tool_resolve_administrative(self, runtime: ToolRuntime, *, name: str, city: str | None = None, level: str = "DISTRICT") -> str:
+        out = self._resolve_administrative(name, city, level)
+        if out.get("ok"):
+            runtime.state["resolved_region_id"] = out.get("regionId")
+        return _json(out)
+
+    def _tool_resolve_address(self, runtime: ToolRuntime, *, address: str, radius_m: float, city: str | None = None) -> str:
+        out = self._resolve_address(address, radius_m, city)
+        if out.get("ok"):
+            runtime.state["resolved_region_id"] = out.get("regionId")
+        return _json(out)
+
+    def _tool_list_recent_tasks(self, runtime: ToolRuntime, *, limit: int = 5) -> str:
+        return _json(self._list_recent_tasks(limit))
+
+    def _tool_get_task_status(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._get_task_status(task_id))
+
+    def _tool_get_task_result_summary(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._result_summary(task_id))
+
+    def _tool_compare_tasks(self, runtime: ToolRuntime, *, task_ids: list[str]) -> str:
+        return _json(self._compare_tasks(task_ids))
+
+    def _tool_compare_what_if(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._compare_what_if(task_id))
+
+    def _tool_diagnose_analysis_gap(
+        self,
+        runtime: ToolRuntime,
+        *,
+        region_id: str | None = None,
+        task_id: str | None = None,
+        search_radius_m: float = 3000.0,
+    ) -> str:
+        return _json(self._diagnose_analysis_gap(region_id=region_id, task_id=task_id, search_radius_m=search_radius_m))
+
+    def _tool_cancel_task(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._cancel_task(task_id, runtime.prompt))
+
+    def _tool_retry_task(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._retry_task(task_id, runtime.prompt))
+
+    def _tool_export_report(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._export_report(task_id, runtime.prompt))
+
+    def _tool_task_audit_summary(self, runtime: ToolRuntime, *, task_id: str) -> str:
+        return _json(self._task_audit_summary(task_id))
+
+    def _tool_remember_preference(self, runtime: ToolRuntime, *, key: str, value: str, note: str = "") -> str:
+        return _json(self._remember_preference(runtime.memory_key, key, value, note, runtime.prompt))
+
+    def _tool_recall_preferences(self, runtime: ToolRuntime) -> str:
+        return _json(self._recall_preferences(runtime.memory_key))
+
+    def _tool_run_code_sandbox(
+        self,
+        runtime: ToolRuntime,
+        *,
+        code: str,
+        data: dict[str, Any] | None = None,
+        timeout_seconds: float = 5.0,
+    ) -> str:
+        denied = self._permission_gate(prompt=runtime.prompt, action_key="sandbox_execute", action="运行隔离代码沙箱")
+        if denied is not None:
+            return _json(denied)
+        result = run_python_sandbox(code, data=data, timeout_seconds=timeout_seconds)
+        result["action"] = "run_code_sandbox"
+        return _json(result)
+
     # ------------------------------------------------------------------ loop
     def run(
         self,
@@ -354,14 +604,14 @@ class AgentToolLoop:
         budget_state: dict[str, Any] | None = None,
         cancel_check: Callable[[], None] | None = None,
     ) -> AgentLoopOutcome | None:
-        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-        from langchain_core.tools import StructuredTool
+        from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
         state: dict[str, Any] = {"pipeline_response": None, "pipeline_summary": None, "resolved_region_id": None, "tool_evidence": [], "used_fallback": False}
         trace: list[dict[str, Any]] = []
         executed_tools = 0
         max_steps = max(1, int(getattr(self.settings, "agent_loop_max_steps", 6)))
-        max_tool_calls = max(1, int(getattr(self.settings, "agent_max_tool_calls", 4)))
+        max_tool_calls = max(1, int(getattr(self.settings, "agent_max_tool_calls", 6)))
+        max_replans = max(0, int(getattr(self.settings, "agent_loop_max_replans", 2)))
         timeout_seconds = max(0.05, float(getattr(self.settings, "agent_turn_timeout_seconds", 60.0)))
         max_tokens = max(0, int(getattr(self.settings, "agent_max_tokens_per_turn", 8000)))
         if budget_state is None:
@@ -377,6 +627,7 @@ class AgentToolLoop:
                 started_monotonic = float(budget_state.get("turn_started_monotonic") or time.monotonic())
                 budget_state["deadline_monotonic"] = started_monotonic + timeout_seconds
         token_usage: dict[str, Any] = dict(budget_state.get("token_usage") or {})
+        state["requested_current_region_id"] = str(budget_state.get("current_region_id") or "").strip()
 
         def ensure_budget() -> None:
             check_cancel(cancel_check)
@@ -390,172 +641,52 @@ class AgentToolLoop:
                 token_usage = merged
             budget_state["token_usage"] = dict(token_usage)
 
-        def workflow_tool(reason: str = "", region_id: str | None = None) -> str:
-            if state["pipeline_summary"] is not None:
-                return _json({"ok": True, "alreadyRan": True, **state["pipeline_summary"]})
-            effective_region = (region_id or state.get("resolved_region_id") or "").strip() or None
-            response = run_workflow(effective_region)
-            if not isinstance(response, dict):
-                return _json({"ok": False, "error": "WORKFLOW_FAILED", "message": "分析工作流未返回有效响应"})
-            state["pipeline_response"] = response
-            workflow_budget = response.get("budget") if isinstance(response.get("budget"), dict) else {}
-            workflow_usage = workflow_budget.get("tokenUsage") if isinstance(workflow_budget.get("tokenUsage"), dict) else {}
-            state["workflow_token_usage"] = dict(workflow_usage)
-            task = response.get("taskCreated") or {}
-            region = response.get("regionResolved") or {}
-            summary = {
-                "ok": bool(response.get("supported", True)),
-                "parseSource": response.get("parseSource"),
-                "reply": str(response.get("reply") or "")[:1600],
-                "taskCreated": task,
-                "taskId": task.get("taskId"),
-                "canConfirm": bool(response.get("canConfirm")),
-                "needsClarification": bool(response.get("needsClarification")),
-                "needsRegion": bool(response.get("needsRegion")),
-                "region": {
-                    "regionId": region.get("regionId"),
-                    "name": region.get("name") or region.get("formattedAddress"),
-                    "formattedAddress": region.get("formattedAddress"),
-                    "areaSquareMeters": region.get("areaSquareMeters"),
-                    "radiusMeters": region.get("radiusMeters"),
-                } if region else None,
-                "parameters": params_compact(response.get("parameters")),
-                "hasDraft": bool(response.get("draft")),
-                "draftRegionId": (response.get("draft") or {}).get("regionId") if isinstance(response.get("draft"), dict) else None,
-                "error": response.get("turnAudit", {}).get("error"),
-            }
-            state["pipeline_summary"] = summary
-            return _json(summary)
-
-        def resolve_administrative_tool(name: str, city: str | None = None, level: str = "DISTRICT") -> str:
-            out = self._resolve_administrative(name, city, level)
-            if out.get("ok"):
-                state["resolved_region_id"] = out.get("regionId")
-            return _json(out)
-
-        def resolve_address_tool(address: str, radius_m: float, city: str | None = None) -> str:
-            out = self._resolve_address(address, radius_m, city)
-            if out.get("ok"):
-                state["resolved_region_id"] = out.get("regionId")
-            return _json(out)
-
-        def cancel_tool(task_id: str) -> str:
-            return _json(self._cancel_task(task_id, prompt))
-
-        def retry_tool(task_id: str) -> str:
-            return _json(self._retry_task(task_id, prompt))
-
-        def export_tool(task_id: str) -> str:
-            return _json(self._export_report(task_id, prompt))
-
-        def audit_tool(task_id: str) -> str:
-            return _json(self._task_audit_summary(task_id))
-
-        def recall_preferences_tool() -> str:
-            return _json(self._recall_preferences(memory_key))
-
-        def remember_preference_tool(key: str, value: str, note: str = "") -> str:
-            return _json(self._remember_preference(memory_key, key, value, note, prompt))
-
-        tools = [
-            StructuredTool.from_function(
-                func=workflow_tool,
-                name="analysis_run_workflow",
-                description="准备/更新待确认的药店分析草稿（区域解析、参数治理、AUTO_ESTIMATED 自动评估）；不会直接创建任务，用户需在确认卡明确确认。用户要求分析/修改分析时调用一次。",
-                args_schema=RunAnalysisArgs,
-            ),
-            StructuredTool.from_function(
-                func=resolve_administrative_tool,
-                name="region_resolve_administrative",
-                description="直接调用白名单 Skill region.resolve_administrative 解析行政区边界；返回 regionId/面积/中心。",
-                args_schema=ResolveAdministrativeArgs,
-            ),
-            StructuredTool.from_function(
-                func=resolve_address_tool,
-                name="region_resolve_address_buffer",
-                description="直接调用白名单 Skill region.resolve_address_buffer 解析地址/地标+半径的缓冲区；返回 regionId/面积/半径。",
-                args_schema=ResolveAddressArgs,
-            ),
-            StructuredTool.from_function(
-                func=self._list_recent_tasks,
-                name="list_recent_tasks",
-                description="列出最近任务（taskId/状态/原始需求/时间）；不知道 taskId 时先调用。",
-                args_schema=ListTasksArgs,
-            ),
-            StructuredTool.from_function(
-                func=self._get_task_status,
-                name="get_task_status",
-                description="查询某个 taskId 的任务状态、当前阶段、错误、结果是否就绪。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=self._result_summary,
-                name="get_task_result_summary",
-                description="查询已完成任务的结果摘要：区域、参数、覆盖指标、优化状态、数据集、限制。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=self._compare_tasks,
-                name="compare_analysis_tasks",
-                description="读取 2–5 个任务的结果进行确定性对比。",
-                args_schema=CompareTasksArgs,
-            ),
-            StructuredTool.from_function(
-                func=self._compare_what_if,
-                name="compare_what_if_scenarios",
-                description="读取某任务已持久化的 What-if 场景（不同新增数量）比较覆盖提升。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=cancel_tool,
-                name="cancel_task",
-                description="取消运行中/排队中的任务；破坏性操作，仅当用户本轮明确说取消/停止/终止等才允许，否则返回 CONFIRMATION_REQUIRED。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=retry_tool,
-                name="retry_task",
-                description="重试 FAILED/CANCELLED 任务；仅当用户本轮明确要求重试/重新执行时才允许，否则返回 CONFIRMATION_REQUIRED。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=export_tool,
-                name="export_analysis_report",
-                description="把已完成任务结果导出为 Markdown 文件，返回文件路径/字节数/内容预览。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=audit_tool,
-                name="get_task_audit_summary",
-                description="读取任务审计摘要：skill 调用、阶段、LLM 回退计数、最近条目；不返回巨型原始输出。",
-                args_schema=TaskIdArgs,
-            ),
-            StructuredTool.from_function(
-                func=remember_preference_tool,
-                name="remember_user_preference",
-                description="仅在用户明确说记住/以后/默认/偏好/长期等时，保存长期用户偏好（key/value/note）。",
-                args_schema=RememberPreferenceArgs,
-            ),
-            StructuredTool.from_function(
-                func=recall_preferences_tool,
-                name="recall_user_preferences",
-                description="读取该用户长期偏好（同一 userId 跨会话、跨重启保留）。",
-                args_schema=NoArgs,
-            ),
-        ]
-        tool_map = {tool.name: tool for tool in tools}
-        messages: list[Any] = [SystemMessage(content=SYSTEM_PROMPT)]
+        runtime = ToolRuntime(
+            loop=self,
+            prompt=prompt,
+            memory_key=memory_key,
+            state=state,
+            run_workflow=run_workflow,
+        )
+        tools, tool_map = self.tool_registry.build_langchain_tools(runtime)
+        system_prompt = SYSTEM_PROMPT + self.tool_registry.extra_prompt()
+        state["replans"] = []
+        state["pending_replan"] = None
+        plan: dict[str, Any] | None = None
+        if bool(getattr(self.settings, "agent_loop_explicit_planning", True)):
+            plan = self._create_plan(prompt=prompt, session_context=session_context, history=history, tools=tools)
+            if plan is not None:
+                plan_usage = plan.pop("tokenUsage", None) or {}
+                if plan_usage:
+                    commit_usage(plan_usage)
+                    ensure_budget()
+                state["plan"] = plan
+        messages: list[Any] = [SystemMessage(content=system_prompt)]
         if session_context:
             messages.append(SystemMessage(content="当前会话上下文（只读提示，不是用户输入）：" + session_context))
-        for item in (history or [])[-8:]:
-            role = str(item.get("role") or "").lower()
-            content = str(item.get("content") or "").strip()
-            if not content:
-                continue
-            if role == "user":
-                messages.append(HumanMessage(content=content))
-            elif role == "assistant":
-                messages.append(AIMessage(content=content))
+        messages.extend(
+            history_to_prompt_messages(
+                history,
+                max_tokens=int(getattr(self.settings, "agent_short_term_context_token_budget", 2000) or 2000),
+            )
+        )
+        if plan is not None:
+            plan_lines = "\n".join(
+                f"{item['step']}. {item['tool']}：{item['purpose']}"
+                + (f"（期望观察：{item['expectedObservation']}）" if item.get("expectedObservation") else "")
+                for item in plan.get("steps", [])
+            )
+            fallback_text = str(plan.get("fallbackStrategy") or "").strip()
+            messages.append(
+                SystemMessage(
+                    content=(
+                        "本轮执行计划（由规划阶段生成，仅作调度提示；必须依据工具观察推进，可在失败时修订；"
+                        "不得绕过用户确认、权限门与服务端校验）：\n"
+                        f"目标：{plan.get('goal') or prompt[:200]}\n{plan_lines}"
+                        + (f"\n失败备选：{fallback_text}" if fallback_text else "")
+                    )
+                )
+            )
         messages.append(HumanMessage(content=prompt))
 
         steps = 0
@@ -567,7 +698,6 @@ class AgentToolLoop:
         try:
             for step_index in range(1, max_steps + 1):
                 ensure_budget()
-                started = time.perf_counter()
                 def invoke_ai(model: str, is_primary: bool):
                     llm = self._build_llm() if is_primary else self._build_llm(model)
                     return llm.bind_tools(tools).invoke(messages)
@@ -625,52 +755,131 @@ class AgentToolLoop:
                     name = str(call.get("name") or "")
                     args = call.get("args") if isinstance(call.get("args"), dict) else {}
                     call_id = str(call.get("id") or f"call_{step_index}_{len(trace) + 1}")
-                    if name not in tool_map:
+                    precheck: dict[str, str] | None = None
+                    pending = state.get("pending_replan")
+                    if isinstance(pending, dict):
+                        same_call = pending.get("tool") == name and pending.get("arguments") == args
+                        if same_call:
+                            precheck = {
+                                "error": "REPEATED_FAILED_CALL",
+                                "message": f"工具 {name} 上一步已失败（{pending.get('error')}）；不要重复同一调用，请修订计划、换只读诊断/参数，或如实说明。",
+                            }
+                        elif len(state["replans"]) >= max_replans:
+                            precheck = {
+                                "error": "REPLAN_BUDGET_EXCEEDED",
+                                "message": f"本轮重规划次数已达上限（{max_replans} 次）；请基于已有工具结果给出结论或说明还缺什么信息。",
+                            }
+                    replan_attempt: dict[str, Any] | None = None
+                    if precheck is None and isinstance(pending, dict):
+                        replan_attempt = {
+                            "afterStep": pending.get("step"),
+                            "failedTool": pending.get("tool"),
+                            "failedError": pending.get("error"),
+                            "toStep": step_index,
+                            "toTool": name,
+                            "arguments": args,
+                        }
+                    tool_started = time.perf_counter()
+                    if precheck is not None:
+                        content = _json({"ok": False, "error": precheck["error"], "message": precheck["message"]})
+                        status, error, preview = "FAILED", precheck["error"], content[:500]
+                        elapsed_ms = 0.0
+                    elif name not in tool_map:
                         content = _json({"ok": False, "error": "TOOL_NOT_REGISTERED", "message": f"未知工具：{name}"})
                         status, error, preview = "FAILED", "TOOL_NOT_REGISTERED", content[:500]
+                        elapsed_ms = 0.0
                     elif executed_tools >= max_tool_calls:
                         content = _json({"ok": False, "error": "TOOL_CALL_BUDGET_EXCEEDED", "message": f"已达到每轮最多 {max_tool_calls} 次工具调用限制，请基于已有信息回答或说明未完成。"})
                         status, error, preview = "FAILED", "TOOL_CALL_BUDGET_EXCEEDED", content[:500]
+                        elapsed_ms = 0.0
                     else:
                         executed_tools += 1
-                        tool_started = time.perf_counter()
-                        try:
-                            output = tool_map[name].invoke(args)
-                            content = output if isinstance(output, str) else _json(output)
+                        if replan_attempt is not None:
+                            replan_attempt["status"] = "ATTEMPTED"
+                            state["replans"].append(replan_attempt)
+                            plan_obj = state.get("plan")
+                            if isinstance(plan_obj, dict):
+                                plan_obj.setdefault("revisions", []).append(replan_attempt)
+                            state["pending_replan"] = None
+                        spec = self.tool_registry.get(name)
+                        gate_action = spec.gate_action if spec is not None else None
+                        denied = (
+                            self._permission_gate(prompt=prompt, action_key=gate_action, action=f"工具 {name}")
+                            if gate_action
+                            else None
+                        )
+                        if denied is not None:
+                            content = _json(denied)
                             status, error, preview = "SUCCESS", None, content[:800]
-                        except Exception as exc:  # noqa: BLE001 - 工具异常必须回灌给 LLM，不伪造成功
-                            content = _json({"ok": False, "error": "TOOL_EXECUTION_FAILED", "message": f"{type(exc).__name__}: {exc}"})
-                            status, error, preview = "FAILED", "TOOL_EXECUTION_FAILED", content[:500]
-                        elapsed_ms = round((time.perf_counter() - tool_started) * 1000.0, 2)
-                        trace.append({
-                            "step": step_index,
-                            "tool": name,
-                            "arguments": args,
-                            "status": status,
-                            "error": error,
-                            "elapsedMs": elapsed_ms,
-                            "resultPreview": preview,
-                        })
+                            elapsed_ms = 0.0
+                        else:
+                            try:
+                                output = tool_map[name].invoke(args)
+                                content = output if isinstance(output, str) else _json(output)
+                                status, error, preview = "SUCCESS", None, content[:800]
+                            except Exception as exc:  # noqa: BLE001 - 工具异常必须回灌给 LLM，不伪造成功
+                                content = _json({"ok": False, "error": "TOOL_EXECUTION_FAILED", "message": f"{type(exc).__name__}: {exc}"})
+                                status, error, preview = "FAILED", "TOOL_EXECUTION_FAILED", content[:500]
+                            elapsed_ms = round((time.perf_counter() - tool_started) * 1000.0, 2)
                     workflow_usage = state.pop("workflow_token_usage", None)
                     if isinstance(workflow_usage, dict) and workflow_usage:
                         commit_usage(workflow_usage)
                     ensure_budget()
-                    content, security_flags = self._screen_tool_content(name, content)
+                    raw_content = content
+                    tool_ok = status == "SUCCESS"
+                    tool_error = error
+                    if tool_ok and isinstance(raw_content, str):
+                        stripped = raw_content.strip()
+                        if stripped.startswith("{"):
+                            try:
+                                parsed_content = json.loads(stripped)
+                            except Exception:  # noqa: BLE001
+                                parsed_content = None
+                            if isinstance(parsed_content, dict) and parsed_content.get("ok") is False:
+                                tool_ok = False
+                                tool_error = str(parsed_content.get("error") or "TOOL_RETURNED_NOT_OK")
+                    content, security_flags = self._screen_tool_content(name, raw_content)
                     state["tool_evidence"].append({"tool": name, "arguments": args, "result": content[:6000]})
-                    if status == "FAILED" and (not trace or trace[-1].get("tool") != name or trace[-1].get("step") != step_index):
-                        trace.append({
+                    plan_obj = state.get("plan") if isinstance(state.get("plan"), dict) else None
+                    if plan_obj is not None and name in tool_map and precheck is None:
+                        for pstep in plan_obj.get("steps") or []:
+                            if pstep.get("tool") == name and pstep.get("status") == "planned":
+                                pstep["status"] = "done" if tool_ok else "failed"
+                                pstep["executedAtStep"] = step_index
+                                break
+                    trace_entry: dict[str, Any] = {
+                        "step": step_index,
+                        "tool": name,
+                        "arguments": args,
+                        "status": status,
+                        "error": error,
+                        "elapsedMs": elapsed_ms,
+                        "resultPreview": preview,
+                        "securityFlags": security_flags,
+                        "toolOk": tool_ok,
+                    }
+                    if not tool_ok and tool_error:
+                        trace_entry["toolError"] = tool_error
+                    trace.append(trace_entry)
+                    messages.append(ToolMessage(content=content, tool_call_id=call_id, name=name))
+                    if not tool_ok:
+                        state["pending_replan"] = {
                             "step": step_index,
                             "tool": name,
                             "arguments": args,
-                            "status": status,
-                            "error": error,
-                            "elapsedMs": round((time.perf_counter() - started) * 1000.0, 2),
-                            "resultPreview": preview,
-                            "securityFlags": security_flags,
-                        })
-                    elif trace:
-                        trace[-1]["securityFlags"] = security_flags
-                    messages.append(ToolMessage(content=content, tool_call_id=call_id, name=name))
+                            "error": tool_error,
+                        }
+                        plan_fallback = str(plan_obj.get("fallbackStrategy") or "").strip() if isinstance(plan_obj, dict) else ""
+                        messages.append(
+                            SystemMessage(
+                                content=(
+                                    f"上一步工具 {name} 失败或返回 ok=false（error={tool_error}）。请勿重复同一失败调用；"
+                                    "先诊断原因：可改用只读查询（get_task_status/get_task_result_summary/diagnose_analysis_gap）或修正参数，"
+                                    "必要时修订执行计划继续；若需要用户确认/补充信息或重规划预算已用尽，请如实说明原因与下一步。"
+                                    + (f"原计划失败备选：{plan_fallback}" if plan_fallback else "")
+                                )
+                            )
+                        )
             else:
                 # 达到最大步数仍有工具调用：不再继续，最终文本按空处理
                 final_text = final_text.strip()
@@ -680,6 +889,7 @@ class AgentToolLoop:
             exc.steps = steps
             raise
         except Exception as exc:  # noqa: BLE001
+            logger.warning("agent tool loop aborted; returning partial outcome: %s: %s", type(exc).__name__, exc, exc_info=True)
             return AgentLoopOutcome(
                 final_text="",
                 pipeline_response=state["pipeline_response"],
@@ -690,6 +900,8 @@ class AgentToolLoop:
                 token_usage=token_usage,
                 reflections=reflections,
                 verification=verification,
+                plan=state.get("plan"),
+                replans=list(state.get("replans") or []),
             )
 
         if not final_text and state["pipeline_response"] is not None:
@@ -709,6 +921,8 @@ class AgentToolLoop:
             token_usage=token_usage,
             reflections=reflections,
             verification=verification,
+            plan=state.get("plan"),
+            replans=list(state.get("replans") or []),
         )
 
 

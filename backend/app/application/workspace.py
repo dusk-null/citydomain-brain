@@ -36,3 +36,4 @@ class TaskWorkspace:
     report_bundle: dict[str, Any] | None = None
     layers: list[dict[str, Any]] = field(default_factory=list)
     result_payload: dict[str, Any] | None = None
+    task_plan: dict[str, Any] | None = None

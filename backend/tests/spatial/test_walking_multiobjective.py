@@ -221,6 +221,29 @@ def test_road_multiobjective_full_coverage_with_travel_improvement_is_allowed_bu
     assert no_gain.status == "NO_UNMET_DEMAND" and no_gain.selected_indices == []
 
 
+def test_auto_full_coverage_does_not_recommend_only_for_travel_time_improvement():
+    """AUTO budget + full coverage: distance micro-improvement is not a new coverage need."""
+    suppressed = _solve(
+        demand_weights=[1.0],
+        baseline_distances=[40.0],
+        candidate_distances=[[10.0]],
+        threshold_meters=100.0,
+        k=1,
+        allow_travel_only=False,
+    )
+    assert suppressed.status == "NO_UNMET_DEMAND"
+    assert suppressed.selected_indices == []
+    # Explicit user budgets keep the travel-distance optimization semantics.
+    explicit = _solve(
+        demand_weights=[1.0],
+        baseline_distances=[40.0],
+        candidate_distances=[[10.0]],
+        threshold_meters=100.0,
+        k=1,
+    )
+    assert explicit.status == "OPTIMAL" and explicit.selected_indices == [0]
+
+
 def test_road_multiobjective_statuses_do_not_treat_missing_distances_as_zero():
     no_candidate = _solve(demand_weights=[1.0], baseline_distances=[None], candidate_distances=[], threshold_meters=100.0, k=1)
     assert no_candidate.status == "NO_CANDIDATES"
@@ -279,3 +302,267 @@ def test_walking_candidate_seeds_are_on_road_inside_region_and_not_edge_midpoint
     if len(seeds) >= 2:
         min_pair = min(math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(seeds) for b in seeds[i + 1 :])
         assert min_pair > 20
+
+
+def _point_feature(lng, lat, **props):
+    return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lng, lat]}, "properties": props}
+
+
+def _two_segment_road(properties=None):
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {**_line([[113.90, 35.30], [113.91, 35.30], [113.92, 35.30]]), "properties": {"highway": "residential", **(properties or {})}},
+        ],
+    }
+
+
+def test_crossing_signal_wait_is_converted_to_impedance_and_partial_edge_uses_ratio():
+    epsg = 32650
+    crossing = {"type": "FeatureCollection", "features": [_point_feature(113.91, 35.30, highway="crossing", crossing="traffic_signals")]}
+    without = build_walking_network(_two_segment_road(), epsg)
+    with_crossing = build_walking_network(_two_segment_road(), epsg, crossings_geojson=crossing)
+    assert with_crossing.quality["crossingNodeCount"] == 1 and with_crossing.quality["crossingMatchedCount"] == 1
+    assert with_crossing.quality["crossingWaitSecondsApplied"] == pytest.approx(20.0)
+    assert with_crossing.quality["crossingPenaltyEdgeCount"] == 1
+    assert with_crossing.quality["realTimeTrafficModeled"] is False
+
+    facility = _metric_point(epsg, 113.90, 35.30)
+    demand = _metric_point(epsg, 113.92, 35.30)
+    base_access, base_matrix = compute_walking_accessibility(without, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    access, matrix = compute_walking_accessibility(with_crossing, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    extra_meters = 20.0 * 1.25  # 信号灯 20 s × 基准 1.25 m/s
+    assert matrix["baselineDistancesMeters"][0] == pytest.approx(base_matrix["baselineDistancesMeters"][0] + extra_meters, abs=0.05)
+    assert access["crossingWaitSecondsApplied"] == pytest.approx(20.0)
+    assert "嵌" in access["distanceBasis"] or "吸附" in access["distanceBasis"]
+
+    # 需求点位于含过街等待的边内部时，按沿边比例折算阻抗（不是直接加整段或只算几何位置）
+    segment_len = without.edge_lengths[0]
+    mid_demand = _metric_point(epsg, 113.905, 35.30)
+    _mid_access, mid_matrix = compute_walking_accessibility(with_crossing, demand_xy=[mid_demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    assert mid_matrix["baselineDistancesMeters"][0] == pytest.approx(0.5 * (segment_len + extra_meters), abs=0.05)
+
+
+def test_steps_incline_and_surface_tags_multiply_edge_impedance():
+    epsg = 32650
+    facility = _metric_point(epsg, 113.90, 35.30)
+    demand = _metric_point(epsg, 113.902, 35.30)
+
+    def distance_for(properties):
+        roads = {"type": "FeatureCollection", "features": [{**_line([[113.90, 35.30], [113.902, 35.30]]), "properties": {"highway": "footway", **properties}}]}
+        network = build_walking_network(roads, epsg)
+        _access, matrix = compute_walking_accessibility(network, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+        return float(matrix["baselineDistancesMeters"][0]), network
+
+    plain_distance, _plain = distance_for({})
+    steps_distance, steps_net = distance_for({"highway": "steps"})
+    assert steps_net.quality["stepsEdgeCount"] == 1
+    assert steps_distance == pytest.approx(plain_distance * 2.2, rel=0.01)
+
+    incline_distance, incline_net = distance_for({"incline": "10%"})
+    assert incline_net.quality["inclineTaggedEdgeCount"] == 1 and incline_net.quality["inclineMaxPercent"] == pytest.approx(10.0)
+    assert incline_distance == pytest.approx(plain_distance * 1.4, rel=0.01)
+
+    cobble_distance, cobble_net = distance_for({"surface": "cobblestone"})
+    assert cobble_net.quality["surfacePenalizedEdgeCount"] == 1
+    assert cobble_distance == pytest.approx(plain_distance * 1.35, rel=0.01)
+
+
+def test_wheelchair_accessible_mode_excludes_steps_and_restricted_ways():
+    epsg = 32650
+    roads = {
+        "type": "FeatureCollection",
+        "features": [
+            {**_line([[113.90, 35.30], [113.902, 35.30]]), "properties": {"highway": "residential"}},
+            {**_line([[113.902, 35.30], [113.904, 35.30]]), "properties": {"highway": "steps"}},
+            {**_line([[113.904, 35.30], [113.906, 35.30]]), "properties": {"highway": "footway", "wheelchair": "no"}},
+        ],
+    }
+    standard = build_walking_network(roads, epsg)
+    assert standard.quality["accessibilityMode"] == "STANDARD"
+    assert standard.quality["wheelchairRestrictedEdgeCount"] == 2 and standard.quality["eligibleWalkFeatureCount"] == 3
+    accessible = build_walking_network(roads, epsg, wheelchair_accessible=True)
+    assert accessible.quality["accessibilityMode"] == "WHEELCHAIR_ACCESSIBLE"
+    assert accessible.quality["eligibleWalkFeatureCount"] == 1
+    assert accessible.quality["excludedFeatures"].get("WHEELCHAIR_RESTRICTED") == 1
+    assert accessible.quality["excludedFeatures"].get("STEPS_WITHOUT_WHEELCHAIR_RAMP") == 1
+
+
+def _disconnected_roads():
+    # 两条平行道路，端点相距约 66.7 m（0.0006° 纬度），无任何共享节点
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {**_line([[113.90, 35.30], [113.904, 35.30]]), "properties": {"highway": "residential"}},
+            {**_line([[113.90, 35.3006], [113.904, 35.3006]]), "properties": {"highway": "residential"}},
+        ],
+    }
+
+
+def test_gap_bridge_repairs_disconnected_components_with_disclosure_and_reason():
+    epsg = 32650
+    facility = _metric_point(epsg, 113.901, 35.30)
+    demand = _metric_point(epsg, 113.901, 35.3006)
+
+    bridged = build_walking_network(_disconnected_roads(), epsg, gap_bridge_max_meters=100.0)
+    assert bridged.quality["componentCountBeforeGapBridge"] == 2
+    assert bridged.quality["componentCountAfterGapBridge"] == 1
+    assert bridged.quality["gapBridgeCount"] == 1
+    assert bridged.quality["gapBridgeMaxGapMeters"] == pytest.approx(66.7, abs=1.0)
+    assert bridged.quality["status"] == "DEGRADED"
+    assert any("虚拟连接" in w and "virtualGapBridge" in w for w in bridged.warnings)
+    access, matrix = compute_walking_accessibility(bridged, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=5000.0)
+    assert matrix["baselineDistancesMeters"][0] is not None and matrix["baselineDistancesMeters"][0] > 0
+    assert access["gapBridgeCount"] == 1 and access["remainingDisconnectedComponents"] == 1
+    assert access["demandRecords"][0]["unreachableReason"] is None
+
+    # 间隙超过阈值：不桥接，不允许用直线距离替代；明确给出跨分量原因与计数
+    unbridged = build_walking_network(_disconnected_roads(), epsg, gap_bridge_max_meters=30.0)
+    assert unbridged.quality["gapBridgeCount"] == 0 and unbridged.quality["componentCountAfterGapBridge"] == 2
+    access_u, matrix_u = compute_walking_accessibility(unbridged, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=5000.0)
+    assert matrix_u["baselineDistancesMeters"][0] is None
+    assert access_u["demandRecords"][0]["unreachableReason"] == "CROSS_COMPONENT_UNREACHABLE"
+    assert access_u["unreachableDemandByReason"] == {"CROSS_COMPONENT_UNREACHABLE": 1}
+    assert any("互不连通" in w for w in unbridged.warnings)
+
+
+def _straight_road(properties=None):
+    return {
+        "type": "FeatureCollection",
+        "features": [{**_line([[113.90, 35.30], [113.902, 35.30]]), "properties": {"highway": "residential", **(properties or {})}}],
+    }
+
+
+def test_dem_sampling_estimates_slope_for_untagged_edges_and_prefers_osm_tag():
+    epsg = 32650
+    calls: list[list[tuple[float, float]]] = []
+
+    def sampler(points):
+        calls.append(list(points))
+        return [100.0 if p[0] < 113.901 else 118.0 for p in points]
+
+    baseline = build_walking_network(_straight_road(), epsg)
+    assert baseline.quality["demStatus"] == "NOT_ENABLED"
+    assert baseline.quality["slopeSourceCounts"] == {"FLAT": 1}
+    assert any("未启用 DEM" in w for w in baseline.warnings)
+
+    dem = build_walking_network(_straight_road(), epsg, elevation_sampler=sampler, dem_min_edge_length_meters=20.0)
+    assert dem.quality["demStatus"] == "SAMPLED"
+    assert dem.quality["demSampledEdgeCount"] == 1 and dem.quality["demRejectedEdgeCount"] == 0
+    assert dem.quality["slopeSourceCounts"] == {"DEM_SAMPLED": 1}
+    assert dem.quality["inclineDataStatus"] == "DEM_SAMPLED"
+    assert dem.quality["demRequestedPointCount"] == 2 and dem.quality["demReturnedPointCount"] == 2
+    assert calls and len(calls[0]) == 2
+    u, v = dem.edge_nodes[0]
+    edge = dem.graph[u][v]
+    length = float(dem.edge_lengths[0])
+    assert edge["slopeSource"] == "DEM_SAMPLED" and edge["slopeDirection"] == "UP"
+    assert edge["slopePercent"] == pytest.approx(abs(18.0) / length * 100.0, rel=1e-3)
+    assert edge["slopeFactor"] == pytest.approx(1.0 + 4.0 * abs(18.0) / length, rel=1e-3)
+    # 阻抗增量 = 4 × |Δh| = 72 等效米
+    assert edge["weight"] == pytest.approx(length + 72.0, rel=1e-3)
+    facility = _metric_point(epsg, 113.90, 35.30)
+    demand = _metric_point(epsg, 113.902, 35.30)
+    access, matrix = compute_walking_accessibility(dem, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    assert matrix["baselineDistancesMeters"][0] == pytest.approx(length + 72.0, rel=1e-3)
+    assert access["demSampledEdgeCount"] == 1 and "DEM" in access["modelLimitations"][0]
+    assert not any("未启用 DEM" in w for w in dem.warnings)
+
+    # OSM incline 标签优先：已有标签的路段不调用 DEM 采样
+    def must_not_call(points):
+        raise AssertionError("tagged slope should not call DEM")
+
+    tagged = build_walking_network(_straight_road({"incline": "10%"}), epsg, elevation_sampler=must_not_call)
+    assert tagged.quality["slopeSourceCounts"] == {"TAGGED": 1}
+    assert tagged.quality["demStatus"] == "NO_ELIGIBLE_EDGE" and tagged.quality["demSampledEdgeCount"] == 0
+    assert tagged.quality["inclineDataStatus"] == "OSM_TAG_ONLY"
+
+    # 短于最小边长的路段不做 DEM 采样
+    short = build_walking_network(_straight_road(), epsg, elevation_sampler=must_not_call, dem_min_edge_length_meters=100000.0)
+    assert short.quality["demStatus"] == "NO_ELIGIBLE_EDGE" and short.quality["slopeSourceCounts"] == {"FLAT": 1}
+
+
+def test_dem_noise_failure_and_sample_limit_are_disclosed():
+    epsg = 32650
+
+    noisy = build_walking_network(_straight_road(), epsg, elevation_sampler=lambda points: [0.0, 500.0])
+    assert noisy.quality["demSampledEdgeCount"] == 0 and noisy.quality["demRejectedEdgeCount"] == 1
+    assert noisy.quality["demStatus"] == "UNAVAILABLE" and noisy.quality["status"] == "DEGRADED"
+    assert any("超过 35%" in w for w in noisy.warnings)
+    assert all(edge[2]["slopeSource"] == "FLAT" for edge in noisy.graph.edges(data=True))
+
+    def broken(points):
+        raise RuntimeError("dem offline")
+
+    failed = build_walking_network(_straight_road(), epsg, elevation_sampler=broken)
+    assert failed.quality["demStatus"] == "UNAVAILABLE"
+    assert "RuntimeError" in str(failed.quality["demError"])
+    assert any("DEM 高程采样失败" in w for w in failed.warnings)
+
+    limited = build_walking_network(_straight_road(), epsg, elevation_sampler=lambda points: [10.0] * len(points), dem_max_sample_points=1)
+    assert limited.quality["demStatus"] == "SAMPLE_LIMITED"
+    assert limited.quality["demSampleLimitReached"] is True
+    assert limited.quality["demSampledEdgeCount"] == 0 and limited.quality["status"] == "DEGRADED"
+    assert any("上限过低" in w for w in limited.warnings)
+
+
+def _traffic_snapshot(status: str, polyline: list[list[float]]) -> dict:
+    return {
+        "provider": "AMAP",
+        "method": "AMAP_TRAFFIC_STATUS_RECTANGLE",
+        "available": True,
+        "status": "AVAILABLE",
+        "observedAt": "2026-12-25T10:00:00Z",
+        "roadCount": 1,
+        "segmentCount": 1,
+        "warnings": [],
+        "roads": [{"name": "测试路", "status": status, "polyline": polyline}],
+    }
+
+
+def test_realtime_traffic_vehicle_proxy_scales_impedance_with_explicit_disclosure():
+    epsg = 32650
+    roads = _straight_road()
+    facility = _metric_point(epsg, 113.90, 35.30)
+    demand = _metric_point(epsg, 113.902, 35.30)
+    base_net = build_walking_network(roads, epsg)
+    base_access, base_matrix = compute_walking_accessibility(base_net, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    assert base_net.quality["realTimeTrafficModeled"] is False and base_net.quality["trafficDataStatus"] == "NOT_ENABLED"
+    assert base_access["realTimeTrafficModeled"] is False
+    assert any("实时路况未接入" in item for item in base_access["modelLimitations"])
+
+    snapshot = _traffic_snapshot("CONGESTED", [[113.90, 35.30], [113.902, 35.30]])
+    net = build_walking_network(roads, epsg, traffic_snapshot=snapshot, traffic_match_buffer_meters=30.0)
+    assert net.quality["realTimeTrafficModeled"] is True
+    assert net.quality["trafficDataStatus"] == "AVAILABLE"
+    assert net.quality["trafficStatusEdgeCounts"] == {"CONGESTED": 1}
+    assert net.quality["trafficMatchedEdgeCount"] == 1 and net.quality["trafficFactorAppliedEdgeCount"] == 1
+    assert net.quality["trafficFactorMax"] == pytest.approx(1.35)
+    assert net.quality["trafficModel"] == "VEHICLE_PROXY"
+    assert any("机动车口径代理" in w for w in net.warnings)
+    access, matrix = compute_walking_accessibility(net, demand_xy=[demand], demand_weights=[1.0], facility_xy=[facility], candidate_xy=[], threshold_meters=10000.0)
+    assert matrix["baselineDistancesMeters"][0] == pytest.approx(base_matrix["baselineDistancesMeters"][0] * 1.35, rel=1e-3)
+    assert access["realTimeTrafficModeled"] is True and access["trafficDataStatus"] == "AVAILABLE"
+    assert any("机动车口径代理" in item for item in access["modelLimitations"])
+    assert "车行路况" in access["trafficNote"]
+
+    # 垂直相交的路况（横向道路）不应匹配到纵向步行边
+    perpendicular = _traffic_snapshot("CONGESTED", [[113.901, 35.298], [113.901, 35.302]])
+    perp_net = build_walking_network(roads, epsg, traffic_snapshot=perpendicular)
+    assert perp_net.quality["realTimeTrafficModeled"] is False and perp_net.quality["trafficDataStatus"] == "NO_MATCHED_EDGES"
+    assert any("未匹配到同向步行边" in w for w in perp_net.warnings)
+
+    # 路况不可用 / 无道路：显式披露失败，不改变阻抗
+    unavailable = {**_traffic_snapshot("UNKNOWN", []), "available": False, "status": "UNAVAILABLE", "warnings": ["高德交通态势获取失败（x）"]}
+    failed_net = build_walking_network(roads, epsg, traffic_snapshot=unavailable)
+    assert failed_net.quality["realTimeTrafficModeled"] is False
+    assert any("实时路况未接入" in w for w in failed_net.warnings)
+    u, v = failed_net.edge_nodes[0]
+    assert failed_net.graph[u][v]["weight"] == pytest.approx(base_net.graph[base_net.edge_nodes[0][0]][base_net.edge_nodes[0][1]]["weight"])
+
+    # 路况状态全为未知：不视为已建模，也不改变阻抗
+    unknown_net = build_walking_network(roads, epsg, traffic_snapshot=_traffic_snapshot("UNKNOWN", [[113.90, 35.30], [113.902, 35.30]]))
+    assert unknown_net.quality["realTimeTrafficModeled"] is False
+    assert any("状态均为未知" in w for w in unknown_net.warnings)
+    u2, v2 = unknown_net.edge_nodes[0]
+    assert unknown_net.graph[u2][v2]["weight"] == pytest.approx(base_net.graph[u][v]["weight"])

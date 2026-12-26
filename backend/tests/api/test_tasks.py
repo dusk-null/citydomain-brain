@@ -27,7 +27,6 @@ EXPECTED_LAYER_IDS = {
     "bridges",
     "coverage",
     "uncovered_areas",
-    "demand_proxy",
     "candidates",
     "candidate_service_areas",
 }
@@ -448,6 +447,7 @@ def test_layers_metadata_and_geojson_endpoints(client):
     listing = r.json()["data"]
     ids = {layer["layerId"] for layer in listing["items"]}
     assert EXPECTED_LAYER_IDS <= ids
+    assert not {"demand_proxy", "walking_blind_spots", "walking_after_coverage"} & ids
     assert listing["count"] == len(listing["items"])
     meta = {layer["layerId"]: layer for layer in listing["items"]}
     for layer in listing["items"]:
@@ -459,7 +459,7 @@ def test_layers_metadata_and_geojson_endpoints(client):
         assert layer["url"] == f"/api/v1/tasks/{tid}/layers/{layer['layerId']}"
         assert "geojson" not in layer
 
-    for layer_id in ("region", "facilities", "coverage", "uncovered_areas", "candidates", "demand_proxy"):
+    for layer_id in ("region", "facilities", "coverage", "uncovered_areas", "candidates"):
         lr = client.get(f"/api/v1/tasks/{tid}/layers/{layer_id}")
         assert lr.status_code == 200, lr.text
         body = lr.json()["data"]
@@ -474,7 +474,7 @@ def test_layers_metadata_and_geojson_endpoints(client):
                 assert types <= {"Polygon", "MultiPolygon"}
             elif layer_id in ("region", "uncovered_areas"):
                 assert types <= {"Polygon", "MultiPolygon"}
-            elif layer_id in ("facilities", "candidates", "demand_proxy"):
+            elif layer_id in ("facilities", "candidates"):
                 assert types == {"Point"}
         if layer_id == "candidates":
             props = [f["properties"] for f in geo["features"]]
@@ -495,10 +495,9 @@ def test_layers_metadata_and_geojson_endpoints(client):
         assert cov_features[0]["properties"]["areaSquareMeters"] == pytest.approx(result["metrics"]["coverage"]["coveredAreaSquareMeters"], rel=1e-4)
     if uncov_features:
         assert uncov_features[0]["properties"]["areaSquareMeters"] == pytest.approx(result["metrics"]["coverage"]["uncoveredAreaSquareMeters"], rel=1e-4)
-    demand_layer = client.get(f"/api/v1/tasks/{tid}/layers/demand_proxy").json()["data"]
-    assert demand_layer["isProxy"] is True
-    assert any("真实人口" in w for w in meta["demand_proxy"]["warnings"])
-    assert meta["demand_proxy"]["qualityStatus"] == "DEGRADED"
+    for removed_layer in ("demand_proxy", "walking_blind_spots", "walking_after_coverage"):
+        gone = client.get(f"/api/v1/tasks/{tid}/layers/{removed_layer}")
+        assert gone.status_code == 404 and gone.json()["code"] == "LAYER_NOT_FOUND"
 
     missing = client.get(f"/api/v1/tasks/{tid}/layers/not_a_layer")
     assert missing.status_code == 404 and missing.json()["code"] == "LAYER_NOT_FOUND"

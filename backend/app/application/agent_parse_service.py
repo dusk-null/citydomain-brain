@@ -130,7 +130,7 @@ class AgentParseService:
             if radius is None:
                 return None, self._region_error(
                     "REGION_RADIUS_REQUIRED",
-                    f"已识别地址“{address}”，还需要分析范围半径。请补充，例如“{address}附近 3 公里”。",
+            f"已识别地址“{address}”，还需要分析范围半径（决定地图分析边界）。请补充，例如“{address}附近 3 公里”。",
                 )
             if radius <= 0 or radius > 50_000:
                 return None, self._region_error(
@@ -195,7 +195,8 @@ class AgentParseService:
             }
             base_region_id = req.current_region_id or previous.get("regionId")
 
-        parse_result = self.request_parsing.parse(prompt, "PHARMACY")
+        default_type = self.applications.default_type()
+        parse_result = self.request_parsing.parse(prompt, default_type)
         parsed = parse_result.parsed
         base_response: dict[str, Any] = {
             "sessionId": session_id,
@@ -204,12 +205,16 @@ class AgentParseService:
             "updatedAt": utc_now_iso(),
         }
         if not parse_result.supported:
-            reason = parse_result.unsupported_reason or parsed.unsupportedReason or "当前版本仅支持药店（PHARMACY）场景。"
+            default_strategy = self.applications.get(default_type)
+            reason = parse_result.unsupported_reason or parsed.unsupportedReason or f"当前版本仅支持{self.applications.supported_summary()}场景。"
             base_response.update(
                 {
                     "supported": False,
                     "unsupportedReason": reason,
-                    "reply": f"暂时无法分析该需求：{reason} 你可以改为描述药店（PHARMACY）的覆盖或选址需求。",
+                    "reply": (
+                        f"暂时无法分析该需求：{reason} "
+                        f"你可以改为描述{default_strategy.facilityLabel}（{default_strategy.applicationType}）的覆盖或选址需求。"
+                    ),
                     "regionResolved": None,
                     "parameters": {},
                     "clarifications": [],
@@ -221,7 +226,9 @@ class AgentParseService:
             )
             return base_response
 
-        strategy = self.applications.get("PHARMACY")
+        resolved_type = parsed.applicationType if parsed.applicationType in set(self.applications.supported()) else default_type
+        strategy = self.applications.get(resolved_type)
+        facility_label = strategy.facilityLabel
         new_parsed = self.parameter_governance.extract_new_parameters(
             strategy,
             parsed,
@@ -276,6 +283,7 @@ class AgentParseService:
             saved_params[name] = {"value": item.get("value"), "source": item.get("source")}
         region_intent_dump = intent.model_dump(mode="json")
         draft = {
+            "applicationType": strategy.applicationType,
             "regionId": draft_region_id,
             "regionIntent": region_intent_dump,
             "parameters": saved_params,
@@ -285,15 +293,22 @@ class AgentParseService:
 
         reply_parts: list[str] = []
         if region is not None:
-            reply_parts.append(format_region_reply(region.model_dump(mode="json"), reused=reused_region, user_location_phrase=False))
+            reply_parts.append(
+                format_region_reply(
+                    region.model_dump(mode="json"),
+                    reused=reused_region,
+                    user_location_phrase=False,
+                    facility_label=facility_label,
+                )
+            )
         elif region_error is not None:
             message = region_error["message"].rstrip("。；; ")
             reply_parts.append(f"区域解析未完成：{message}。")
-        params_sentence = format_params_sentence(params_api)
+        params_sentence = format_params_sentence(params_api, facility_label=facility_label)
         if params_sentence:
             reply_parts.append(params_sentence)
         if needs_clarification:
-            reply_parts.append(format_clarification_sentence(clarifications))
+            reply_parts.append(format_clarification_sentence(clarifications, facility_label=facility_label))
         elif can_confirm:
             reply_parts.append("回复“开始分析”或点击「开始分析」确认后，才会创建并执行分析任务。")
         reply = "".join(reply_parts)
@@ -301,6 +316,7 @@ class AgentParseService:
         base_response.update(
             {
                 "supported": True,
+                "applicationType": strategy.applicationType,
                 "regionIntent": region_intent_dump,
                 "regionResolved": region.model_dump(mode="json") if region is not None else None,
                 "regionError": region_error,
