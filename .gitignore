@@ -38,3 +38,6 @@ real-view-failure.png
 
 # WorkBuddy workspace memory
 .workbuddy/
+
+# 压缩包/交付文档（不入库）
+CityDomain-Brain-V3.0-完整开发文档.zip
