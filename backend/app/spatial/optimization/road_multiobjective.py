@@ -120,6 +120,7 @@ def solve_road_multiobjective(
     candidate_candidate_distances: list[list[float | None]] | None = None,
     time_limit_seconds: float = 5.0,
     allow_travel_only: bool = True,
+    eligible_candidates: list[bool] | None = None,
 ) -> McplpSolution:
     from ortools.sat.python import cp_model
 
@@ -226,6 +227,12 @@ def solve_road_multiobjective(
 
     model = cp_model.CpModel()
     y = [model.NewBoolVar(f"y_{j}") for j in range(n_candidates)]
+    if eligible_candidates is not None:
+        if len(eligible_candidates) != n_candidates:
+            raise ValueError(f"eligible_candidates length {len(eligible_candidates)} != candidate count {n_candidates}")
+        for j, is_eligible in enumerate(eligible_candidates):
+            if not is_eligible:
+                model.Add(y[j] == 0)
     if n_candidates:
         model.Add(sum(y) <= int(k))
     cov_terms: list[Any] = []
