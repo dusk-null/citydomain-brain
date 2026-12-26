@@ -107,8 +107,24 @@ export function stageText(stage: string | null | undefined): string {
   return STAGE_LABEL[stage] ?? stage
 }
 
-export function statusText(status: TaskStatus): string {
-  return STATUS_LABEL[status] ?? status
+export function statusText(status: TaskStatus | string): string {
+  return STATUS_LABEL[status as TaskStatus] ?? status
+}
+
+/** Shared badge tone for task lifecycle statuses (used by progress/history cards). */
+export function statusBadgeClass(status: TaskStatus | string | null | undefined): string {
+  switch (status) {
+    case 'COMPLETED':
+      return 'badge-green'
+    case 'FAILED':
+      return 'badge-red'
+    case 'WAITING_CLARIFICATION':
+      return 'badge-amber'
+    case 'CANCELLED':
+      return 'badge-gray'
+    default:
+      return 'badge-blue'
+  }
 }
 
 export function dataModeText(mode: string | null | undefined): string {

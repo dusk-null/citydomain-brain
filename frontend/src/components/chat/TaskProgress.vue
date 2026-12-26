@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 
 import { eventLabel } from '@/api/events'
 import { useTaskStore } from '@/stores/task'
-import { dataModeText, formatDurationMs, formatTime, shortId, stageText, statusText } from '@/utils/format'
+import { dataModeText, formatDurationMs, formatTime, shortId, stageText, statusBadgeClass, statusText } from '@/utils/format'
 
 import ClarificationForm from './ClarificationForm.vue'
 
@@ -15,20 +15,7 @@ const task = computed(() => taskStore.task)
 const status = computed(() => task.value?.status ?? 'QUEUED')
 const canCancel = computed(() => ['QUEUED', 'RUNNING', 'WAITING_CLARIFICATION'].includes(status.value))
 const isRunning = computed(() => ['QUEUED', 'RUNNING'].includes(status.value))
-const statusBadgeClass = computed(() => {
-  switch (status.value) {
-    case 'COMPLETED':
-      return 'badge-green'
-    case 'FAILED':
-      return 'badge-red'
-    case 'CANCELLED':
-      return 'badge-gray'
-    case 'WAITING_CLARIFICATION':
-      return 'badge-amber'
-    default:
-      return 'badge-blue'
-  }
-})
+const statusBadge = computed(() => statusBadgeClass(status.value))
 const visibleEvents = computed(() => {
   const list = taskStore.events
   if (showAllEvents.value) return list
@@ -51,7 +38,7 @@ async function cancel() {
   <section v-if="task" class="task-progress card">
     <header class="tp-head">
       <div class="tp-title-row">
-        <span class="badge" :class="statusBadgeClass">
+        <span class="badge" :class="statusBadge">
           <span v-if="isRunning" class="spinner" style="width: 9px; height: 9px; border-width: 1.5px"></span>
           {{ statusText(status) }}
         </span>

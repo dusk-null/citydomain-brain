@@ -9,20 +9,20 @@
  * - 光标读数的 GCJ-02 坐标在界面转回 WGS84 展示，与结果口径一致。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 
 import type { LayerPayload } from '@/api/types'
-import { useAgentStore } from '@/stores/agent'
 import { useGeolocationStore } from '@/stores/geolocation'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
 import { gcj02ToWgs84, wgs84ToGcj02 } from '@/utils/amapCoords'
 import { errorMessage, loadAmapJsApi } from '@/utils/amapLoader'
+import { AMAP_LINE_STYLES, AMAP_OVERLAY_Z_INDEX, AMAP_POLYGON_STYLES } from '@/utils/amapOverlayStyles'
 import { DEFAULT_MAP_LOCATION } from '@/utils/mapDefaults'
 import { polygonHasArea } from '@/utils/mapDrawing'
 import { slopeColor, slopeTooltip } from '@/utils/slope'
 
+import { useMapContextMenu } from '@/composables/useMapContextMenu'
 import { useMapLayers } from '@/composables/useMapLayers'
 
 import LayerControl from './LayerControl.vue'
@@ -31,11 +31,9 @@ const props = defineProps<{ amapKey: string; securityCode: string }>()
 const emit = defineEmits<{ (e: 'fallback', reason: string): void }>()
 
 const mapStore = useMapStore()
-const router = useRouter()
 const geolocationStore = useGeolocationStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
-const agentStore = useAgentStore()
 const { visibleLayers, legendItems, preferredBbox } = useMapLayers()
 
 const rootRef = ref<HTMLDivElement | null>(null)
@@ -44,15 +42,18 @@ const ready = ref(false)
 const userLocated = ref(false)
 const initialLocationPending = ref(false)
 const defaultViewShown = ref(false)
-const mapContextMenu = ref<{ x: number; y: number; action: 'cancel-drawing' | 'clear-selection' } | null>(null)
-const drawNotice = ref<string | null>(null)
-let drawNoticeTimer: number | null = null
 const userAccuracy = ref(0)
 const mouseToolReady = ref(false)
 const renderedLayerIds = ref<string[]>([])
 const zoomLevel = ref<number>(12)
 const cursorLngLat = ref<[number, number] | null>(null)
 const hoverTooltip = ref<{ x: number; y: number; title: string; lines: string[] } | null>(null)
+const { mapContextMenu, drawNotice, onMapContextMenu, onContextMenuAction, showDrawNotice, dismissMenuOnEscape } =
+  useMapContextMenu({
+    rootRef,
+    cancelDrawing,
+    hideTooltip,
+  })
 
 let unmounted = false
 let amapApi: any = null
@@ -63,37 +64,15 @@ let userAccuracyCircle: any = null
 let focusLocationMarker: any = null
 let bestUserAccuracy = Number.POSITIVE_INFINITY
 let resizeObserver: ResizeObserver | null = null
+let mouseToolSetupTimer: number | null = null
 
 const overlayGroups = new Map<string, any[]>()
 const builtRefs = new Map<string, { payload: LayerPayload; selectedId: string | null }>()
 
 // --------------------------------------------------------------- map engine
-const Z_INDEX: Record<string, number> = {
-  region: 10,
-  coverage: 20,
-  uncovered_areas: 30,
-  waterways: 35,
-  roads: 40,
-  bridges: 50,
-  walking_slopes: 46,
-  candidate_service_areas: 60,
-  facilities: 80,
-  candidates: 90,
-}
-
-const POLYGON_STYLE: Record<string, Record<string, any>> = {
-  region: { strokeColor: '#0f172a', strokeWeight: 2, fillColor: '#0f172a', fillOpacity: 0.02, clickable: false },
-  coverage: { strokeColor: '#2563eb', strokeWeight: 1, strokeOpacity: 0.55, fillColor: '#2563eb', fillOpacity: 0.23, clickable: false },
-  uncovered_areas: { strokeColor: '#ea580c', strokeWeight: 1.3, strokeStyle: 'dashed', fillColor: '#f97316', fillOpacity: 0.25, clickable: false },
-  candidate_service_areas: { strokeColor: '#059669', strokeWeight: 1.2, strokeStyle: 'dashed', fillColor: '#10b981', fillOpacity: 0.08, clickable: false },
-  waterways: { strokeColor: '#38bdf8', strokeWeight: 1, fillColor: '#7dd3fc', fillOpacity: 0.5, clickable: false },
-}
-const LINE_STYLE: Record<string, Record<string, any>> = {
-  roads: { strokeColor: '#94a3b8', strokeWeight: 1.1, strokeOpacity: 0.85 },
-  waterways: { strokeColor: '#38bdf8', strokeWeight: 1.6, strokeOpacity: 0.9 },
-  bridges: { strokeColor: '#7c3aed', strokeWeight: 2.2, strokeOpacity: 0.9 },
-  walking_slopes: { strokeColor: '#eab308', strokeWeight: 2.4, strokeOpacity: 0.95 },
-}
+const Z_INDEX = AMAP_OVERLAY_Z_INDEX
+const POLYGON_STYLE = AMAP_POLYGON_STYLES
+const LINE_STYLE = AMAP_LINE_STYLES
 
 function gcjPath(ring: any[]): [number, number][] {
   return ring.map((point) => wgs84ToGcj02(Number(point[0]), Number(point[1])))
@@ -367,12 +346,19 @@ function setupMouseTool(): Promise<void> {
     const finish = () => {
       if (finished) return
       finished = true
-      window.clearTimeout(timer)
+      if (mouseToolSetupTimer !== null) {
+        window.clearTimeout(mouseToolSetupTimer)
+        mouseToolSetupTimer = null
+      }
       resolve()
     }
-    const timer = window.setTimeout(finish, 10000)
+    mouseToolSetupTimer = window.setTimeout(finish, 10000)
     try {
       amapApi.plugin(['AMap.MouseTool'], () => {
+        if (unmounted) {
+          finish()
+          return
+        }
         try {
           mouseTool = new amapApi.MouseTool(mapInstance)
           mouseTool.on('draw', onMouseToolDraw)
@@ -472,15 +458,6 @@ function onMouseToolDraw(event: any): void {
   void regionStore.resolveDrawing({ type: 'Polygon', coordinates: [ring] }, 'GCJ02')
 }
 
-function showDrawNotice(text: string): void {
-  drawNotice.value = text
-  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
-  drawNoticeTimer = window.setTimeout(() => {
-    drawNotice.value = null
-    drawNoticeTimer = null
-  }, 4000)
-}
-
 function cancelDrawing(): void {
   try {
     mouseTool?.close(true)
@@ -495,64 +472,10 @@ function pickMode(mode: 'browse' | 'rectangle' | 'polygon'): void {
   mapStore.setDrawMode(mode)
 }
 
-function showMapContextMenu(event: MouseEvent, action: 'cancel-drawing' | 'clear-selection'): void {
-  const rect = rootRef.value?.getBoundingClientRect()
-  if (!rect) return
-  mapContextMenu.value = {
-    action,
-    x: Math.max(4, Math.min(event.clientX - rect.left, Math.max(4, rect.width - 92))),
-    y: Math.max(4, Math.min(event.clientY - rect.top, Math.max(4, rect.height - 48))),
-  }
-}
-
-function onMapContextMenu(event: MouseEvent): void {
-  if (mapStore.drawMode !== 'browse') {
-    showMapContextMenu(event, 'cancel-drawing')
-    return
-  }
-  if (agentStore.parsing || agentStore.starting) return
-  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
-  if (!regionStore.current && !agentStore.draft?.regionResolved && !taskFinished) return
-  showMapContextMenu(event, 'clear-selection')
-}
-
-function clearSelectionFromContext(): void {
-  hideTooltip()
-  regionStore.clear()
-  mapStore.selectCandidate(null)
-  agentStore.clearRegionSelection()
-  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
-  if (taskFinished) {
-    // Completed result layers/task must also be cleared; otherwise right-click looks
-    // like a no-op because the old result remains rendered over the workspace.
-    taskStore.resetAll()
-    if (router.currentRoute.value.name === 'task') void router.replace({ name: 'workspace' })
-  }
-}
-
-function onContextMenuAction(): void {
-  const action = mapContextMenu.value?.action
-  mapContextMenu.value = null
-  if (action === 'cancel-drawing') cancelDrawing()
-  else if (action === 'clear-selection') clearSelectionFromContext()
-}
-
-function onGlobalPointerDown(event: PointerEvent): void {
-  if (mapContextMenu.value && !(event.target as Element | null)?.closest?.('.map-context-menu')) {
-    mapContextMenu.value = null
-  }
-}
-
 function onWindowKeyDown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-  if (mapContextMenu.value) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      mapContextMenu.value = null
-    }
-    return
-  }
+  if (dismissMenuOnEscape(event)) return
   if (mapStore.drawMode !== 'browse' && event.key === 'Escape') {
     event.preventDefault()
     cancelDrawing()
@@ -684,7 +607,7 @@ async function locateInitialPosition(): Promise<void> {
     applyLocatedPosition(lng, lat, location.accuracy)
     defaultViewShown.value = false
   } finally {
-    initialLocationPending.value = false
+    if (!unmounted) initialLocationPending.value = false
   }
 }
 
@@ -836,6 +759,7 @@ async function initMap(): Promise<void> {
   fitToContent()
   applyFocusLocation()
   await setupMouseTool()
+  if (unmounted) return
   try {
     mapInstance?.resize?.()
   } catch {
@@ -846,7 +770,6 @@ async function initMap(): Promise<void> {
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeyDown)
-  window.addEventListener('pointerdown', onGlobalPointerDown)
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
     resizeObserver = new ResizeObserver(() => {
       try {
@@ -858,17 +781,26 @@ onMounted(() => {
     resizeObserver.observe(rootRef.value)
   }
   initMap().catch((error) => {
-    emit('fallback', errorMessage(error))
+    if (!unmounted) emit('fallback', errorMessage(error))
   })
 })
 
 onBeforeUnmount(() => {
   unmounted = true
+  if (mouseToolSetupTimer !== null) {
+    window.clearTimeout(mouseToolSetupTimer)
+    mouseToolSetupTimer = null
+  }
   window.removeEventListener('keydown', onWindowKeyDown)
-  window.removeEventListener('pointerdown', onGlobalPointerDown)
-  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
   resizeObserver?.disconnect()
   resizeObserver = null
+  try {
+    mapInstance?.off?.('mousemove', onMapMouseMove)
+    mapInstance?.off?.('mouseout', onMapMouseOut)
+    mapInstance?.off?.('zoomend', onZoomEnd)
+  } catch {
+    /* ignore */
+  }
   overlayGroups.clear()
   builtRefs.clear()
   try {
@@ -891,6 +823,7 @@ onBeforeUnmount(() => {
   focusLocationMarker = null
   try {
     mouseTool?.close(true)
+    mouseTool?.off?.('draw', onMouseToolDraw)
   } catch {
     /* ignore */
   }

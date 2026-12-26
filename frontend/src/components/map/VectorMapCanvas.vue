@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 
 import type { GeoJSONGeometry, LayerPayload } from '@/api/types'
-import { useAgentStore } from '@/stores/agent'
 import { useGeolocationStore } from '@/stores/geolocation'
 import { useMapStore } from '@/stores/map'
 import { useRegionStore } from '@/stores/region'
@@ -11,15 +9,18 @@ import { useTaskStore } from '@/stores/task'
 import { slopeColor, slopeTooltip } from '@/utils/slope'
 import { DEFAULT_MAP_LOCATION } from '@/utils/mapDefaults'
 import { polygonHasArea } from '@/utils/mapDrawing'
+import {
+  clampMapScale,
+  lngLatToWorld,
+  worldToLngLat,
+  type ScreenPoint,
+} from '@/utils/vectorMapProjection'
 
+import { useMapContextMenu } from '@/composables/useMapContextMenu'
 import { useMapLayers } from '@/composables/useMapLayers'
 
 import LayerControl from './LayerControl.vue'
 
-interface ScreenPoint {
-  x: number
-  y: number
-}
 interface RenderPolygon {
   key: string
   d: string
@@ -52,11 +53,9 @@ interface RenderLayer {
 }
 
 const mapStore = useMapStore()
-const router = useRouter()
 const geolocationStore = useGeolocationStore()
 const regionStore = useRegionStore()
 const taskStore = useTaskStore()
-const agentStore = useAgentStore()
 const { visibleLayers, legendItems, preferredBbox } = useMapLayers()
 
 const rootRef = ref<HTMLDivElement | null>(null)
@@ -69,9 +68,6 @@ const userHasMoved = ref(false)
 const userLocated = ref(false)
 const initialLocationPending = ref(false)
 const defaultViewShown = ref(false)
-const mapContextMenu = ref<{ x: number; y: number; action: 'cancel-drawing' | 'clear-selection' } | null>(null)
-const drawNotice = ref<string | null>(null)
-let drawNoticeTimer: number | null = null
 const userLocation = ref<[number, number] | null>(null)
 const userAccuracy = ref(0)
 const panning = ref(false)
@@ -79,31 +75,23 @@ const draggingRect = ref(false)
 let panStart: ScreenPoint | null = null
 let panCenter: ScreenPoint | null = null
 let resizeObserver: ResizeObserver | null = null
-
-const MIN_SCALE = 64
-const MAX_SCALE = 2 ** 32
+let unmounted = false
 
 const draftPolygon = ref<Array<[number, number]>>([])
 const rectStart = ref<[number, number] | null>(null)
 const rectEnd = ref<[number, number] | null>(null)
 const cursorLngLat = ref<[number, number] | null>(null)
 const hoverTooltip = ref<{ x: number; y: number; title: string; lines: string[] } | null>(null)
+const { mapContextMenu, drawNotice, onMapContextMenu, onContextMenuAction, showDrawNotice, dismissMenuOnEscape } =
+  useMapContextMenu({
+    rootRef,
+    cancelDrawing,
+    hideTooltip: () => {
+      hoverTooltip.value = null
+    },
+  })
 
 // ----------------------------------------------------------- map projection
-function lngLatToWorld(lng: number, lat: number): ScreenPoint {
-  const x = (lng + 180) / 360
-  const clampedLat = Math.max(-85.05112878, Math.min(85.05112878, lat))
-  const s = Math.sin((clampedLat * Math.PI) / 180)
-  const y = 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)
-  return { x, y }
-}
-
-function worldToLngLat(wx: number, wy: number): [number, number] {
-  const lng = wx * 360 - 180
-  const lat = (2 * Math.atan(Math.exp((0.5 - wy) * 2 * Math.PI)) - Math.PI / 2) * (180 / Math.PI)
-  return [lng, lat]
-}
-
 function worldToScreen(w: ScreenPoint): ScreenPoint {
   return {
     x: (w.x - center.x) * scale.value + width.value / 2,
@@ -162,7 +150,7 @@ function screenToLngLat(sx: number, sy: number): [number, number] {
 }
 
 function clampScale(value: number): number {
-  return Math.max(MIN_SCALE, Math.min(MAX_SCALE, value))
+  return clampMapScale(value)
 }
 
 function fitBounds(bbox: [number, number, number, number], padding = 56): void {
@@ -216,7 +204,7 @@ async function locateInitialPosition(): Promise<void> {
   initialLocationPending.value = true
   try {
     const location = await geolocationStore.ensurePosition(8000)
-    if (!rootRef.value) return
+    if (unmounted || !rootRef.value) return
     if (!location) {
       // Permission denied / unavailable / timeout: never keep spinning and never fake GPS.
       if (!hasInitialMapContext()) showDefaultBeijingView()
@@ -235,7 +223,7 @@ async function locateInitialPosition(): Promise<void> {
       defaultViewShown.value = false
     }
   } finally {
-    initialLocationPending.value = false
+    if (!unmounted) initialLocationPending.value = false
   }
 }
 
@@ -365,63 +353,6 @@ function cancelDrawing(): void {
   draggingRect.value = false
   panning.value = false
   mapStore.setDrawMode('browse')
-}
-
-function showDrawNotice(text: string): void {
-  drawNotice.value = text
-  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
-  drawNoticeTimer = window.setTimeout(() => {
-    drawNotice.value = null
-    drawNoticeTimer = null
-  }, 4000)
-}
-
-function showMapContextMenu(event: MouseEvent, action: 'cancel-drawing' | 'clear-selection'): void {
-  const rect = rootRef.value?.getBoundingClientRect()
-  if (!rect) return
-  mapContextMenu.value = {
-    action,
-    x: Math.max(4, Math.min(event.clientX - rect.left, Math.max(4, rect.width - 92))),
-    y: Math.max(4, Math.min(event.clientY - rect.top, Math.max(4, rect.height - 48))),
-  }
-}
-
-function onMapContextMenu(event: MouseEvent): void {
-  if (mapStore.drawMode !== 'browse') {
-    showMapContextMenu(event, 'cancel-drawing')
-    return
-  }
-  if (agentStore.parsing || agentStore.starting) return
-  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
-  if (!regionStore.current && !agentStore.draft?.regionResolved && !taskFinished) return
-  showMapContextMenu(event, 'clear-selection')
-}
-
-function clearSelectionFromContext(): void {
-  hoverTooltip.value = null
-  regionStore.clear()
-  mapStore.selectCandidate(null)
-  agentStore.clearRegionSelection()
-  const taskFinished = Boolean(taskStore.result) || ['COMPLETED', 'FAILED', 'CANCELLED'].includes(String(taskStore.task?.status || ''))
-  if (taskFinished) {
-    // Completed result layers/task must also be cleared; otherwise right-click looks
-    // like a no-op because the old result remains rendered over the workspace.
-    taskStore.resetAll()
-    if (router.currentRoute.value.name === 'task') void router.replace({ name: 'workspace' })
-  }
-}
-
-function onContextMenuAction(): void {
-  const action = mapContextMenu.value?.action
-  mapContextMenu.value = null
-  if (action === 'cancel-drawing') cancelDrawing()
-  else if (action === 'clear-selection') clearSelectionFromContext()
-}
-
-function onGlobalPointerDown(event: PointerEvent): void {
-  if (mapContextMenu.value && !(event.target as Element | null)?.closest?.('.map-context-menu')) {
-    mapContextMenu.value = null
-  }
 }
 
 function finishPolygon(): void {
@@ -578,13 +509,7 @@ function zoomBy(factor: number): void {
 function onWindowKeyDown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-  if (mapContextMenu.value) {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      mapContextMenu.value = null
-    }
-    return
-  }
+  if (dismissMenuOnEscape(event)) return
   if (mapStore.drawMode === 'browse') return
   if (event.key === 'Escape') {
     event.preventDefault()
@@ -738,7 +663,6 @@ onMounted(() => {
   void nextTick(() => fitToContent())
   locateInitialPosition()
   window.addEventListener('keydown', onWindowKeyDown)
-  window.addEventListener('pointerdown', onGlobalPointerDown)
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
     resizeObserver = new ResizeObserver(() => {
       updateSize()
@@ -749,9 +673,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('keydown', onWindowKeyDown)
-  window.removeEventListener('pointerdown', onGlobalPointerDown)
-  if (drawNoticeTimer !== null) window.clearTimeout(drawNoticeTimer)
   resizeObserver?.disconnect()
   resizeObserver = null
 })

@@ -3,7 +3,7 @@
  * - 未配置、加载失败或地图初始化失败 → 自动回退内置 WGS84 SVG 矢量地图（离线兜底），并显示回退原因提示。
  */
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { useGeolocationStore } from '@/stores/geolocation'
 import { errorMessage, loadAmapJsApi } from '@/utils/amapLoader'
@@ -21,6 +21,7 @@ const securityCode = (import.meta.env.VITE_AMAP_SECURITY_CODE || '').trim()
 
 const engine = ref<Engine>(amapKey ? 'loading' : 'vector')
 const fallbackReason = ref('')
+let unmounted = false
 const geolocationStore = useGeolocationStore()
 const selectedLocation = computed(() => geolocationStore.selectedLocation)
 const selectedLocationName = computed(() => selectedLocation.value?.name || '我的真实位置')
@@ -42,17 +43,24 @@ onMounted(async () => {
   }
   try {
     await loadAmapJsApi(amapKey, securityCode)
+    if (unmounted) return
     engine.value = 'amap'
   } catch (error) {
+    if (unmounted) return
     fallbackReason.value = errorMessage(error)
     engine.value = 'vector'
   }
 })
 
 function onAmapFallback(reason: string) {
+  if (unmounted) return
   fallbackReason.value = reason
   engine.value = 'vector'
 }
+
+onBeforeUnmount(() => {
+  unmounted = true
+})
 </script>
 
 <template>

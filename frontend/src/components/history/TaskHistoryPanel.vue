@@ -8,6 +8,7 @@ import { listTaskHistory, type TaskHistoryItem } from '@/api/tasks'
 import { useAgentStore } from '@/stores/agent'
 import { useRegionStore } from '@/stores/region'
 import { useTaskStore } from '@/stores/task'
+import { statusBadgeClass, statusText } from '@/utils/format'
 
 const emit = defineEmits<{ (event: 'close'): void }>()
 const router = useRouter()
@@ -21,27 +22,6 @@ const total = ref(0)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const openingId = ref<string | null>(null)
-
-const STATUS_TEXT: Record<string, string> = {
-  QUEUED: '排队中',
-  RUNNING: '执行中',
-  WAITING_CLARIFICATION: '等待补充',
-  COMPLETED: '已完成',
-  FAILED: '失败',
-  CANCELLED: '已取消',
-}
-
-function statusText(value: string): string {
-  return STATUS_TEXT[value] ?? value
-}
-
-function statusClass(value: string): string {
-  if (value === 'COMPLETED') return 'badge-green'
-  if (value === 'FAILED') return 'badge-red'
-  if (value === 'WAITING_CLARIFICATION') return 'badge-amber'
-  if (value === 'CANCELLED') return 'badge-gray'
-  return 'badge-blue'
-}
 
 function formatWhen(value?: string | null): string {
   if (!value) return '—'
@@ -146,7 +126,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
         >
           <div class="hi-top">
             <strong class="hi-region">{{ item.regionName || '分析区域' }}</strong>
-            <span class="badge" :class="statusClass(item.status)">{{ openingId === item.taskId ? '正在打开…' : statusText(item.status) }}</span>
+            <span class="badge" :class="statusBadgeClass(item.status)">{{ openingId === item.taskId ? '正在打开…' : statusText(item.status) }}</span>
           </div>
           <div class="hi-prompt">{{ item.displayPrompt || item.userPrompt || '药店分析' }}</div>
           <div class="hi-meta">
