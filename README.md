@@ -34,11 +34,11 @@
 | Vue 3 + TypeScript 三栏工作台、Agent 对话主入口、区域确认卡/澄清卡/任务卡、高德 JS API 2.0 底图（失败回退内置 SVG 矢量地图）、图层控制/懒加载、What-if、ECharts | 已实现并通过离线确定性 E2E（150/150 checks）与生产构建 |
 | 环境感知：道路密度、水系、桥隧标签、步行路网连通性诊断 | 已实现；旧 `network_coverage` 能力仍 disabled，步行口径由 `walkingNetworkOptimizationEnabled=true` 承担 |
 
-**验证结果（2026-12-25 本机复跑）**：
-- 后端 `689 passed, 1 skipped`（约 60s），Ruff `All checks passed!`，`pip check` 无冲突；1 skipped 为默认不跑的实时 Overpass 集成测试（`RUN_OSM_INTEGRATION=1` 时执行）
-- 前端 `typecheck` / `ESLint --max-warnings=0` / `npm test` **66 passed**（31 Node 单测 + 35 Vitest Store/组件测试）/ `npm run build` 全部通过（已按路由/地图/图表/vendor 分包，ECharts 仅在结果图表出现时异步加载）；交互 E2E **32/32**（`pageErrors=[]`）
-- 浏览器 E2E：`test:e2e:interaction` **32/32** 于 2026-12-25 前端重构后复跑通过（`pageErrors=[]`）；其余离线确定性 E2E（`test:e2e` 33/33、`test:e2e:geo` 22/22、`test:e2e:focus` 27/27、`test:e2e:location` 24/24、`test:e2e:pending` 12/12，2026-12-22 记录）合计 **150/150 checks**（均为无真实外部 Key 的离线确定性测试；`test:e2e` 连接真实上游的分支曾遇到高德日配额 `USER_ABROAD_DAILY_QUERY_OVER_LIMIT`，不属交互回归）
-- 真实任务实测（详见各阶段报告）：REAL 高德 + Overpass + DeepSeek 任务多次 COMPLETED/OPTIMAL；步行路网升级后的真实 2 km / 1 km 对比实验见 `docs/road-walking-multiobjective-upgrade.md` §5; 在线解析评估（2026-12-17，55 条）46/55 三字段精确一致，LLM 工具循环金标集 11/11 PASS（`backend/eval/agent_loop_eval_report.json`）
+**验证结果（2026-12-26 本机复跑）**：
+- 后端 `719 passed, 1 skipped`（约 44s），Ruff `All checks passed!`，`pip check` 无冲突；1 skipped 为默认不跑的实时 Overpass 集成测试（`RUN_OSM_INTEGRATION=1` 时执行）
+- 前端 `typecheck` / `ESLint --max-warnings=0` / `npm test` **68 passed**（31 Node 单测 + 37 Vitest Store/组件测试）/ `npm run build` 全部通过（已按路由/地图/图表/vendor 分包，ECharts 仅在结果图表出现时异步加载）；交互 E2E **59/59**（`pageErrors=[]`）
+- 浏览器 E2E：`test:e2e:interaction` **59/59** 于 2026-12-26 前端地图架构治理后复跑通过（`pageErrors=[]`）；其余离线确定性 E2E（`test:e2e` 33/33、`test:e2e:geo` 22/22、`test:e2e:focus` 27/27、`test:e2e:location` 24/24、`test:e2e:pending` 12/12，2026-12-22 记录）合计 **150/150 checks**（均为无真实外部 Key 的离线确定性测试；`test:e2e` 连接真实上游的分支曾遇到高德日配额 `USER_ABROAD_DAILY_QUERY_OVER_LIMIT`，不属交互回归）
+- 真实任务实测（详见各阶段报告）：REAL 高德 + Overpass + DeepSeek 任务多次 COMPLETED/OPTIMAL；**2026-12-26 真实五源全链路验证**（DeepSeek 解析/解释/任务内编排 + 高德 POI/地理编码/实时路况 + OSM Overpass + Open-Meteo DEM 同一任务参与，`task_59e9e0a606a342bf` COMPLETED/OPTIMAL，导出 md/docx/pdf/json 通过）见 `docs/real-live-chain-verification-2026-12-26.md`；步行路网升级后的真实 2 km / 1 km 对比实验见 `docs/road-walking-multiobjective-upgrade.md` §5; 在线解析评估（2026-12-17，55 条）46/55 三字段精确一致，LLM 工具循环金标集 11/11 PASS（`backend/eval/agent_loop_eval_report.json`）
 
 > 详细文档：开发完成报告 [docs/development-report.md](docs/development-report.md)、测试记录 [docs/test-report.md](docs/test-report.md)、性能 [docs/performance-report.md](docs/performance-report.md)、实现语义与偏离 [docs/implementation-notes.md](docs/implementation-notes.md)；V3.1 三份专题报告见 §8。
 
@@ -352,8 +352,8 @@ node scripts/e2e-real-chat.mjs
 node scripts/e2e-real-view.mjs
 ```
 
-- 后端基线：**689 passed, 1 skipped**（约 60 s；1 skipped 为需要 `RUN_OSM_INTEGRATION=1` 的实时 Overpass 集成测试）。测试分布在 `tests/{spatial,domain,providers,api,agent,application,architecture,core,interaction}`，覆盖区域/坐标/覆盖/候选/多目标优化/步行可达性/数据模式/Agent 图与工具循环/工具注册表与代码沙箱/任务内节点级 LLM 编排（重排/数据源偏好/失败重试）/可行动失败提示/半径语义/会话历史恢复/报告导出（md/docx/pdf/json）/通用行业策略框架/持久化与并发/响应压缩/缓存 TTL/长期记忆跨实例持久化/SQLite 维护脚本/安全与指标/契约同步等。
-- 前端基线：`typecheck`、`ESLint --max-warnings=0`、`npm test` **66 passed**（31 项 Node 单测：SSE 解析、GCJ/WGS 转换、交互、定位、地图聚焦、任务流等 + 35 项 Vitest：task/agent store、MetricSummary、AgentLoopPlanCard、TaskPlanCard（含编排决策展示）、sessionRestore、exportDownload 等）、生产构建通过（分包后 ECharts 异步加载）；交互 E2E 32/32。
+- 后端基线：**719 passed, 1 skipped**（约 44 s；1 skipped 为需要 `RUN_OSM_INTEGRATION=1` 的实时 Overpass 集成测试）。测试分布在 `tests/{spatial,domain,providers,api,agent,application,architecture,core,interaction}`，覆盖区域/坐标/覆盖/候选/多目标优化/步行可达性/数据模式/Agent 图与工具循环/工具注册表与代码沙箱/任务内节点级 LLM 编排（重排/数据源偏好/失败重试）/可行动失败提示/半径语义/会话历史恢复/报告导出（md/docx/pdf/json）/通用行业策略框架/持久化与并发/响应压缩/缓存 TTL/长期记忆跨实例持久化/SQLite 维护脚本/安全与指标/契约同步等。
+- 前端基线：`typecheck`、`ESLint --max-warnings=0`、`npm test` **68 passed**（31 项 Node 单测：SSE 解析、GCJ/WGS 转换、交互、定位、地图聚焦、任务流等 + 37 项 Vitest：task/agent store、MetricSummary、AgentLoopPlanCard、TaskPlanCard（含编排决策展示）、sessionRestore、exportDownload、地图生命周期与工具等）、生产构建通过（分包后 ECharts 异步加载）；交互 E2E 59/59。
 - 浏览器 E2E（2026-12-22 审计报告，离线确定性）：acceptance 33/33、geolocation 22/22、map-focus 27/27、selected-location 24/24、pending-location 12/12、interaction-quality 32/32，共 **150/150 checks**，`pageErrors=[]`。`npm run test:e2e` 在配置真实 Key 时会走真实 LLM/高德分支，可能受外部配额影响，不属离线门禁。
 - 真实数据/评测快照：[docs/samples/real-analysis-snapshot.json](docs/samples/real-analysis-snapshot.json)、[docs/samples/agent-live-eval.json](docs/samples/agent-live-eval.json)（2026-12-17，55 条：类型 54/55、数量 48/55、阈值 54/55、三字段全对 46/55）、[backend/eval/agent_loop_eval_report.json](backend/eval/agent_loop_eval_report.json)（LLM 工具循环金标 11/11 PASS）。
 - 测试细节与缺陷修复记录见 [docs/test-report.md](docs/test-report.md)；阶段验收对照见 [docs/development-report.md](docs/development-report.md)；V3.1 专题见 §8。
@@ -382,7 +382,7 @@ location /api/ {
 
 1. **高德地图 JS API 2.0 依赖 Key/白名单/网络**：地图引擎 `AMapMapCanvas.vue` 使用 `frontend/.env` 的 `VITE_AMAP_JS_KEY + VITE_AMAP_SECURITY_CODE`；所有 WGS84 业务图层逐点纠偏为 GCJ-02 后叠加显示，绘制结果以 `coordinateSystem:"GCJ02"` 提交后端执行专用纠偏。未配置 Key、脚本加载失败或初始化失败时自动回退内置 WGS84 SVG 矢量地图并显示原因提示。部署到其他域名需在高德控制台配置域名白名单。
 2. **MVP 仍为单用户本地形态**：默认无认证（`API_AUTH_ENABLED=false`），`sessionId/userId` 由调用方提供，无多租户/RBAC 用户隔离；可选 API Key 为静态 token，限流/指标/熔断为进程内实现，未做分布式限流、告警或跨厂商模型路由。`/workspace` 刷新会从 `/agent/sessions/{id}/history` 回填对话记录与最近回合审计/计划卡，但不恢复未确认草稿与 `confirmationToken`（仅保留前端区域/选中地点；`/tasks/:id` 刷新可从后端恢复）。
-3. **步行路网口径边界（V3.1，2026-12-25 修订）**：边阻抗（等效步行米）= 几何长度 × 台阶/路面/坡度（OSM `incline` 标签优先，无标签路段按公共 DEM 端点高差估算）系数 + 过街等待（`highway=crossing` 按类型取保守固定值）+ 可选高德实时路况（**机动车口径代理，非实时步行人流**）系数；**坡度使用公共 DEM 而非实测高程（短于 20 m、超过 35% 噪声阈值、采样超限或 DEM 失败时回退平地）、过街等待非实时信号配时、实时路况未含临时施工封闭且仅车行口径、个人步速未建模，无障碍仅通过 `WALKING_WHEELCHAIR_ACCESSIBLE` 模式排除 `wheelchair=no` 与无坡道台阶**；均写入 `modelLimitations` 与 `quality`（`demStatus`/`inclineDataStatus`/`crossingDataStatus`/`realTimeTrafficModeled`/`trafficDataStatus` 等）。不连通分量按 ≤ 80 m 最小几何间隙虚拟桥接（`virtualGapBridge`，非真实道路，计入警告并使质量 DEGRADED）；超过阈值的跨分量需求保留为空并标注 `CROSS_COMPONENT_UNREACHABLE` 等原因计数，不伪造也不用欧氏替代步行口径。OSM 桥梁/隧道/门闸/barrier 标签缺失或几何未共享节点可能断开网络或被过滤（已计数警告）。MOCK 或无步行网络时显式 `EUCLIDEAN_FALLBACK`。候选点为道路边/网格潜在位置，不代表可建设地块、产权或规划许可，不替代实地踏勘。
+3. **步行路网口径边界（V3.1，2026-12-25 修订）**：边阻抗（等效步行米）= 几何长度 × 台阶/路面/坡度（OSM `incline` 标签优先，无标签路段按公共 DEM 端点高差估算）系数 + 过街等待（`highway=crossing` 按类型取保守固定值）+ 可选高德实时路况（**机动车口径代理，非实时步行人流**）系数；**坡度使用公共 DEM 而非实测高程（短于 20 m、超过 35% 噪声阈值、采样超限或 DEM 失败时回退平地）、过街等待非实时信号配时、实时路况未含临时施工封闭且仅车行口径、个人步速未建模，无障碍仅通过 `WALKING_WHEELCHAIR_ACCESSIBLE` 模式排除 `wheelchair=no` 与无坡道台阶**；均写入 `modelLimitations` 与 `quality`（`demStatus`/`inclineDataStatus`/`crossingDataStatus`/`realTimeTrafficModeled`/`trafficDataStatus` 等）。不连通分量按 ≤ 80 m 最小几何间隙虚拟桥接（`virtualGapBridge`，非真实道路，计入警告并使质量 DEGRADED）；超过阈值的跨分量需求保留为空并标注 `CROSS_COMPONENT_UNREACHABLE` 等原因计数，不伪造也不用欧氏替代步行口径。OSM 桥梁/隧道/门闸/barrier 标签缺失或几何未共享节点可能断开网络或被过滤（已计数警告）。MOCK 或无步行网络时显式 `EUCLIDEAN_FALLBACK`。2026-12-26 真实五源全链路验证确认全部经验系数均在结果中逐项披露（`modelLimitations`/`quality`/图层/报告）；实测校准仍需 GPS 轨迹或现场计时数据，当前未做，不把经验参数宣传为实测步行时间。候选点为道路边/网格潜在位置，不代表可建设地块、产权或规划许可，不替代实地踏勘。
 4. **旧网络能力未启用**：`capabilities.network_coverage` 仍 disabled（`/health` 中 `networkCoverageEnabled=false`），旧 `metrics.networkAccessibility` 仅为兼容诊断保留；欧氏面积覆盖仍保留为面积口径，不与路网覆盖混用。独立 p-Median/p-Center 求解器已实现并作为 `standaloneSolvers` 对照披露（时间上限默认 2 s，未证明最优时状态 `FEASIBLE`，超无解为 `TIMEOUT`）。
 5. **需求代理非人口**：均匀网格或住宅类 POI 密度代理，不是人口/真实需求；UI/结果/图层处处标注；不使用“真实人口覆盖率”表述。
 6. **数据不完整披露**：高德分页上限可能截断（DEGRADED 警告）；OSM 为 Overpass 实时拉取（公共镜像可能限流/延迟/超时；实时模式不提供 pyrosm 步行路网连通性诊断）；桥隧标签按 way 计数且缺失不等于现实无桥；道路数据为空时 REAL 显式退化（DEGRADED，不切 MOCK）；水系缺失时公园/湖泊 250 m 缓冲仅为近似排除并警告。
@@ -405,4 +405,11 @@ location /api/ {
   - [docs/agent-interaction-quality-audit-report.md](docs/agent-interaction-quality-audit-report.md) —— 全链路交互质量审计与自动化回归体系（含意图矩阵 `agent-interaction-intent-matrix.json`）
   - [docs/walking-impedance-v3.2-and-standalone-solvers.md](docs/walking-impedance-v3.2-and-standalone-solvers.md) —— 2026-12-25 步行阻抗模型（过街等待/台阶/坡度/无障碍）、连通分量虚拟桥接与独立 p-Median/p-Center 求解器
   - [docs/walking-dem-and-realtime-traffic.md](docs/walking-dem-and-realtime-traffic.md) —— 2026-12-25 步行 DEM 坡度采样（Open-Meteo，缓存/采样上限/噪声剔除/降级）与高德交通态势实时路况（车行口径代理、空间+方向匹配、TTL 缓存与披露）
+- 2026-12-26 代码审计、渐进式架构重构、GIS 深层治理、前端地图架构与生产化预验收：
+  - [docs/code-audit-and-architecture-refactor-2026-12-26.md](docs/code-audit-and-architecture-refactor-2026-12-26.md) —— 依赖分层审计与第一轮重构（地图右键共享 composable、Domain 策略收口、任务历史读模型、状态映射统一）
+  - [docs/architecture-refactor-round2-2026-12-26.md](docs/architecture-refactor-round2-2026-12-26.md) —— 优化节点/步行模块/报告导出拆分与行为等价验证
+  - [docs/gis-deep-governance-round3-2026-12-26.md](docs/gis-deep-governance-round3-2026-12-26.md) —— 步行网络不变量修复（缺失边不再当 0 阻抗、阈值/吸附校验、求解结果校验）
+  - [docs/frontend-map-architecture-round4-2026-12-26.md](docs/frontend-map-architecture-round4-2026-12-26.md) —— AMap 异步初始化/MouseTool 卸载竞争与地图生命周期治理
+  - [docs/production-readiness-round5-2026-12-26.md](docs/production-readiness-round5-2026-12-26.md) —— 生产化预验收（有条件通过：本地通过，容器化/公网安全待补）
+  - [docs/real-live-chain-verification-2026-12-26.md](docs/real-live-chain-verification-2026-12-26.md) —— 真实五源全链路任务验证记录（DeepSeek + 高德 POI/路况 + OSM + DEM 同任务）
 - 其他阶段文档（`docs/agent-*.md`、`docs/agent-chat-phase*.md`）记录了阶段 17–31 与 2026-12-19～22 的每次修复/实验细节与局限说明。
